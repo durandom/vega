@@ -208,6 +208,8 @@ test('rally group nests io sentinels under one ganymede UAC with member actions 
   assert(!texts(header).includes('no UAC'));assert(!texts(header).includes('dirty'));
   const block=nodes.find(n=>n.idValue===`project-block-${coord}`);
   assert(elements(block).includes(header),'member header is inside the coordination block');
+  // Under its member header, the group UAC's own sentinel needs no ↑ parent marker.
+  assert(!texts(nodes.find(n=>n.idValue==='ag-io/t2')).some(x=>String(x).startsWith('↑')));
   assert.equal(nodes.filter(n=>n.idValue==='ag-ganymede/t1j').length,1);
   assert(!nodes.some(n=>typeof n.idValue==='string'&&n.idValue.startsWith('group-uac-')));
   const context=nodes.find(n=>n.idValue==='ag-ganymede/t1j');
@@ -492,7 +494,7 @@ test('sidebar copies share history and handle each broadcast key only once',asyn
 
 test('last navigation keys use mod command argument syntax',()=>{
   const keys=JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json',import.meta.url),'utf8')).global;
-  for(const [key,command] of [['ctrl-s l','last-agent'],['cmd-;','last-agent'],['ctrl-s shift-l','last-space'],['ctrl-s ;','last-pane']])
+  for(const [key,command] of [['ctrl-s l','switch-agent'],['cmd-;','last-agent'],['ctrl-s shift-l','last-space'],['ctrl-s ;','last-pane']])
     assert.equal(keys[key],`vega-sidebar.${command}`);
 });
 

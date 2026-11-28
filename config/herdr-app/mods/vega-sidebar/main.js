@@ -1727,9 +1727,7 @@ export default class Agents extends View {
   // but only into a project with a UAC (the signal behind the "no UAC" marker, vega-0h4c.79).
   foreignChild(k) {
     const own = k.labels?.["vega.project-id"], parent = this.projectLabelOf(k.parent);
-    // A group UAC's sentinel on a member project is its own branch, not foreign.
-    return Boolean(own && parent && own !== parent && this.projectUacs?.has(own)
-      && this.projectUacs.get(own)?.address !== k.parent);
+    return Boolean(own && parent && own !== parent && this.projectUacs?.has(own));
   }
 
   // Live tree-eligible children by parent, so tree() walks subtrees without
@@ -1972,7 +1970,9 @@ export default class Agents extends View {
         .when(this.isPinned(a.address), el => el.child(pinnedAgentIcon(t)))
         .when(uac, el => el.child(div().flex_none().font_semibold().text_color(C.uac).child(l["vega.uac"] || "u▲c")))
         .child(div().flex_none().text_color(color).child(glyph))
-        .when(!depth && this.foreignChild(this.vegaTerminals.get(a.address) ?? {}), el => el.child(div().flex_none().text_size(11).text_color(t.dim)
+        // A group UAC's sentinel on a member project sits under that member's header: no ↑ for its own UAC.
+        .when(!depth && this.foreignChild(this.vegaTerminals.get(a.address) ?? {})
+          && this.projectUacs?.get(this.vegaTerminals.get(a.address).labels?.["vega.project-id"])?.address !== this.vegaTerminals.get(a.address).parent, el => el.child(div().flex_none().text_size(11).text_color(t.dim)
           .tooltip(`Spawned by ${this.vegaTerminals.get(a.address).parent}`).child(`↑ ${this.vegaTerminals.get(a.address).parent.split("/").at(-1)}`)))
         .when(Boolean(name), el => el.child(div().min_w(0).flex_shrink_1().truncate().text_color(a.status === "idle" ? t.muted : t.foreground).child(name)))
         .child(tokens(a.address, uac))
