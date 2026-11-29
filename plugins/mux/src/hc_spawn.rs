@@ -159,7 +159,8 @@ pub fn spawn(
         }
     }
 
-    if let Some(target) = machine().filter(|_| mode == Mode::Headed) {
+    // Headed or headless, a remote child gets a tab on the target so it stays visible.
+    if let Some(target) = machine() {
         match remote_space::prepare(target, &cwd, name) {
             Ok(placement) => remote_placement = Some(placement),
             Err(f) => println!("placement: child remains unplaced ({}); open herdr-app on a saved hc host connected to {target} and retry placement there", cell(&f.message)),

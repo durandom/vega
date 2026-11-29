@@ -24,7 +24,7 @@ task/bug/feature/epic balanced, chore budget. Overrides need `--why`;
 flagship needs it unless labelled `tier:flagship`. Without beads choose `--tier`.
 Lanista resolves models; explicit `-m`/`--model` wins.
 Notes/show: tier/model/reason. Brief: goal, scope, done-when, gate.
-Headed default; unattended: `vega mux spawn <name> --kind claude --bead <id> --headless`.
+Headless default; interactive: `vega mux spawn <name> --headed`.
 
 Reports: mail. Wakes: blocks, questions, stalls, TUI exits.
 Done, gate/CI waits, parks, hc exits add no wake.
