@@ -147,8 +147,20 @@ pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
         ));
     }
     let remote = machine().is_some() || parse(pane).is_some_and(|p| p.machine.is_some());
-    hc_local(&["send", pane, &body(text, footer, remote)?])?;
+    let sent = hc_local(&["send", pane, &body(text, footer, remote)?])?;
+    // vega-rzxt: Codex on Windows ConPTY can keep a long multiline paste in its
+    // composer; hc then reports started:false. One Enter submits it.
+    if unsubmitted(&sent, &info(pane)?) {
+        hc_local(&["keys", pane, "enter"])?;
+    }
     Ok(())
+}
+/// The send did not start a turn and the agent is still idle at that turn.
+fn unsubmitted(sent: &Value, now: &Value) -> bool {
+    sent["started"] == false
+        && sent["status"] != "working"
+        && now["status"]["state"] != "working"
+        && now["turn"] == sent["turn"]
 }
 pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
@@ -265,6 +277,16 @@ pub fn home(all: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_unstarted_send_to_an_idle_agent_needs_one_enter() {
+        let idle = json!({"status":{"state":"idle"},"turn":3});
+        assert!(unsubmitted(&json!({"started":false,"status":"done","turn":3}), &idle));
+        assert!(!unsubmitted(&json!({"started":true,"status":"working","turn":4}), &idle));
+        let working = json!({"status":{"state":"working"},"turn":3});
+        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &working));
+        let next = json!({"status":{"state":"idle"},"turn":4});
+        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &next));
+    }
     #[test]
     fn worktree_cleanup_only_takes_owned_unshared_placeholder() {
         let worker =
