@@ -693,7 +693,10 @@ impl Delivery {
 }
 
 /// Input prompt glyphs: Claude Code (`❯`) and Codex (`›`).
-pub use vega_herdr::draft::{draft, draft_input, Draft};
+pub use vega_herdr::draft::{draft, Draft};
+// The input-region reader serves only the Unix relay (unix.rs).
+#[cfg(unix)]
+pub use vega_herdr::draft::draft_input;
 
 #[cfg(test)]
 mod tests {
