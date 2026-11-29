@@ -464,12 +464,15 @@ fn restore(root: &Path, original: &Snapshot, writes: &Snapshot) -> Result<(), St
 }
 
 /// A completed host checks protocol compatibility, not flag-day membership.
-/// Before completion the audited inventory still bounds migration participants.
+/// Before completion the audited inventory still bounds migration participants,
+/// unless `peers` is set: a late host without a registry projection has no
+/// claims to collide with post-cutover v2 peers (io-win), so it accepts them.
 fn check_live(
     entries: &BTreeMap<String, Value>,
     bundle: &Bundle,
     now: i64,
     completed: bool,
+    peers: bool,
 ) -> Result<(), String> {
     if completed {
         reject_legacy(entries)?;
@@ -481,7 +484,7 @@ fn check_live(
                 .as_i64()
                 .is_some_and(|at| now - at <= vega_registry::FRESH.as_secs() as i64)
             && (v["schema"] != 2
-                || (!completed && !bundle.hosts.iter().any(|p| p.host == owner)))
+                || (!completed && !peers && !bundle.hosts.iter().any(|p| p.host == owner)))
         {
             return Err(format!(
                 "mixed version or unplanned live host: {owner}; stop it before cutover/rejoin"
@@ -1171,7 +1174,7 @@ async fn startup_inner() -> Result<(), String> {
             Ok(c) if !p.inbox_only => {
                 let kv = vega_registry::bucket(&c).await?;
                 let entries = raw_entries(&kv).await?;
-                check_live(&entries, &bundle, now(), true)?;
+                check_live(&entries, &bundle, now(), true, true)?;
             }
             Ok(_) => {}
             Err(e) if e.code == "broker_unreachable" => {}
@@ -1214,7 +1217,7 @@ async fn startup_inner() -> Result<(), String> {
     } else {
         let kv = vega_registry::bucket(&c).await?;
         let live = raw_entries(&kv).await?;
-        check_live(&live, &bundle, now(), false)?;
+        check_live(&live, &bundle, now(), false, p.registry.projection.is_empty())?;
         // An original key may already be absent after an interruption. Existing
         // owned values must still equal either original or planned payloads.
         for (key, value) in &live {
@@ -1307,7 +1310,8 @@ fn completed(root: &Path, host: &str) -> Result<bool, String> {
 pub fn guard(entries: &BTreeMap<String, Value>) -> Result<(), String> {
     let root = crate::service::state_dir().map_err(|e| e.message)?;
     let bundle: Bundle = read(&root.join(BUNDLE))?;
-    check_live(entries, &bundle, now(), completed(&root, &crate::host())?)?;
+    let done = completed(&root, &crate::host())?;
+    check_live(entries, &bundle, now(), done, done)?;
     reject_legacy(entries)
 }
 
@@ -1427,7 +1431,7 @@ fn verify_deployment(
             .map(|p| p.host.clone())
             .collect::<Vec<_>>(),
     )?;
-    check_live(entries, bundle, now, completed)?;
+    check_live(entries, bundle, now, completed, completed)?;
     reject_legacy(entries)?;
     for p in bundle.hosts.iter().filter(|p| !p.inbox_only) {
         let beat = entries
@@ -1628,18 +1632,38 @@ mod tests {
         verify_deployment(&entries, &b, 100, false).unwrap();
         let (legacy, value) = b.hosts[0].registry.backup.first_key_value().unwrap();
         entries.insert(legacy.clone(), value.clone());
-        check_live(&entries, &b, 100, false).unwrap(); // migration may see planned legacy
+        check_live(&entries, &b, 100, false, false).unwrap(); // migration may see planned legacy
         assert!(reject_legacy(&entries).is_err()); // completed publication may not
         entries.remove(legacy);
         entries.insert("old.beat".into(), json!({"schema":2,"at":100}));
-        assert!(check_live(&entries, &b, 100, false).is_err());
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
         entries.remove("old.beat");
         entries.insert("a.beat".into(), json!({"at":100}));
-        assert!(check_live(&entries, &b, 100, false).is_err());
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
         entries.insert("a.beat".into(), json!({"schema":2,"at":1}));
         assert!(verify_deployment(&entries, &b, 1000, false).is_err());
         entries.insert("unplanned.uac.old".into(), json!({"project":"/old"}));
-        assert!(check_live(&entries, &b, 1000, false).is_err());
+        assert!(check_live(&entries, &b, 1000, false, false).is_err());
+    }
+
+    #[test]
+    fn late_host_without_projection_accepts_post_cutover_v2_peers() {
+        // rhea 2026-11-29: io-win, enrolled after the cutover, blocked its rejoin.
+        let b = bundle(fixture("a", "p1"));
+        let mut entries = BTreeMap::from([
+            ("a.beat".into(), json!({"schema":2,"at":100})),
+            ("io-win.beat".into(), json!({"schema":2,"at":100})),
+        ]);
+        check_live(&entries, &b, 100, false, true).unwrap();
+        // A host with a projection keeps the strict inventory bound.
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
+        for beat in [json!({"at":100}), json!({"schema":1,"at":100})] {
+            entries.insert("io-win.beat".into(), beat);
+            assert!(check_live(&entries, &b, 100, false, true).is_err());
+        }
+        entries.insert("io-win.beat".into(), json!({"schema":2,"at":100}));
+        entries.insert("io-win.uac.old".into(), json!({"project":"/old"}));
+        assert!(check_live(&entries, &b, 100, false, true).is_err());
     }
 
     #[test]
@@ -1649,16 +1673,16 @@ mod tests {
             ("a.beat".into(), json!({"schema":2,"at":100})),
             ("io-win.beat".into(), json!({"schema":2,"at":100})),
         ]);
-        assert!(check_live(&entries, &b, 100, false).is_err());
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
         verify_deployment(&entries, &b, 100, true).unwrap();
         for beat in [json!({"at":100}), json!({"schema":1,"at":100}), json!({"schema":3,"at":100})] {
             entries.insert("io-win.beat".into(), beat);
-            assert!(check_live(&entries, &b, 100, true).is_err());
+            assert!(check_live(&entries, &b, 100, true, true).is_err());
         }
         entries.insert("io-win.beat".into(), json!({"schema":2,"at":100}));
         for (key, value) in &b.hosts[0].registry.backup {
             entries.insert(key.clone(), value.clone());
-            assert!(check_live(&entries, &b, 100, true).is_err());
+            assert!(check_live(&entries, &b, 100, true, true).is_err());
             entries.remove(key);
         }
         entries.remove("a.beat");
