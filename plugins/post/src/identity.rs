@@ -1370,11 +1370,13 @@ fn validate_grants(bundle: &Bundle) -> Result<(), String> {
         }
         for subject in &allow.publish {
             if sensitive.iter().any(|pattern| overlaps(subject, pattern)) {
-                // Exact theme reads are unchanged by the project cutover.
+                // Exact theme reads and the reader's own lanista host record
+                // are unchanged by the project cutover.
                 let prefix = "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.";
                 if let Some(key) = subject.strip_prefix(prefix) {
-                    if key.split('.').count() == 2
-                        && key.ends_with(".theme")
+                    let theme = key.split('.').count() == 2 && key.ends_with(".theme");
+                    let own_lanista = key == format!("{}.lanista.host", p.host);
+                    if (theme || own_lanista)
                         && crate::auth::parse_registry_read(&format!("{}={key}", p.host)).is_ok()
                     {
                         continue;
@@ -1743,7 +1745,20 @@ mod tests {
         validate_bundle(&b, &["a".into(), "reader".into()]).unwrap();
         b.hosts[1].registry_reads = saved;
         b.grants.get_mut("reader").unwrap().publish = saved_publish;
+        // The reader's own lanista host record (puck since 2026-11-10) and a
+        // theme read are outside the project cutover.
+        let own = "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.";
+        for ok in [
+            format!("{own}reader.lanista.host"),
+            format!("{own}a.theme"),
+        ] {
+            b.grants.get_mut("reader").unwrap().publish.push(ok.clone());
+            validate_grants(&b).unwrap_or_else(|e| panic!("rejected {ok}: {e}"));
+            b.grants.get_mut("reader").unwrap().publish.pop();
+        }
         for bad in [
+            "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.a.lanista.host",
+            "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.reader.lanista.default",
             ">",
             "$JS.API.>",
             "$KV.VEGA_REGISTRY.reader.>",
