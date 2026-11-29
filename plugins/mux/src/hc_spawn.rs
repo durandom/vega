@@ -41,6 +41,7 @@ pub fn spawn(
     }
     if let Some(m) = machine() {
         vega_herdr::hc::check_direction(m)?;
+        vega_herdr::paused::check(m)?;
         let list = vega_herdr::hc::machines()?;
         if !list
             .as_array()

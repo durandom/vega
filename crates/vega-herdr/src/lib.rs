@@ -23,6 +23,7 @@ pub mod notes;
 pub mod otlp;
 pub mod pane;
 pub mod pane_state;
+pub mod paused;
 pub mod project;
 pub mod prompt;
 pub mod remote_mode;

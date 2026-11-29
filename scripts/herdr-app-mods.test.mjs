@@ -759,6 +759,17 @@ test('remote badges unwrap hc JSON, qualify only local hc waiters, isolate an un
     assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "offline"'));
   } finally { f.close(); }
 });
+test('remote badges skip a paused machine and mark it paused',()=>{
+  const h=load('vega'),f=transportFixture();
+  try {
+    const cfg=path.join(f.dir,'config');fs.mkdirSync(path.join(cfg,'vega'),{recursive:true});
+    fs.writeFileSync(path.join(cfg,'vega','paused-machines'),'# off for now\nganymede\n');
+    const result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]'],{XDG_CONFIG_HOME:cfg});
+    assert(!result.rows.some(r=>r.machine==='ganymede'));
+    assert.equal(result.machines.find(m=>m.name==='ganymede').state,'paused');
+    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "ganymede"'));
+  } finally { f.close(); }
+});
 test('remote action retains Unicode argv, remote cwd and wrapped failure status',()=>{
   const h=load('vega-inbox'),f=transportFixture();
   try {

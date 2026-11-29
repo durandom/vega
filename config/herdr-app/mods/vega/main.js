@@ -42,9 +42,9 @@ const unlockScript = [
   `IFS= read -r enter`,
 ].join("; ");
 
-// Only saved, connected hc machines are read. No reverse link or registry ACL
+// Only saved, connected, unpaused hc machines are read. No reverse link or registry ACL
 // change is needed; hc's SSH connection already authorizes execution there.
-const collectBadges = `import sys,json,subprocess,base64,concurrent.futures
+const collectBadges = `import sys,os,json,subprocess,base64,concurrent.futures
 reader=sys.argv[1]
 def failure(label,e):
  return label+(' slow ('+format(e.timeout,'g')+' s)' if isinstance(e,subprocess.TimeoutExpired) else ' unavailable')
@@ -58,6 +58,11 @@ errors=[]
 try: machines=command(['hc','machine','ls','--json'])['machines']
 except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as e:
  machines=json.loads(sys.argv[2]); errors.append({'source':'machines','message':failure('hc machine ls',e)})
+# vega deploy pause: a paused machine is neither read nor started (~/.config/vega/paused-machines).
+try: paused={l.split('#')[0].strip() for l in open(os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'),'vega','paused-machines'))}-{''}
+except OSError: paused=set()
+for m in machines:
+ if m.get('name') in paused: m['state']='paused'
 def remote(m):
  name=m['name']
  try:
