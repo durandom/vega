@@ -75,6 +75,32 @@ fn outcome(all: &[(Unit, Outcome)], u: Unit) -> &Outcome {
 }
 
 #[test]
+fn hc_config_turns_off_the_key_count_draft_wait_and_keeps_other_keys() {
+    let (_d, ctx) = setup();
+    let path = ctx.env.config.join("herdr-core/config.toml");
+    let none = BTreeSet::new();
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Written(_)
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "draft_wait = 0\n");
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Unchanged
+    ));
+    fs::write(&path, "# mine\nnotes_quiet = 5\ndraft_wait = 60\n").unwrap();
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Written(_)
+    ));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# mine\nnotes_quiet = 5\n"), "{text}");
+    assert!(text.contains("draft_wait = 0"), "{text}");
+    fs::write(&path, "draft_wait = [").unwrap();
+    assert!(apply(&ctx, Unit::HcConfig, &none).failed());
+}
+
+#[test]
 fn dcg_units_override_backup_and_preserve_unmanaged_files() {
     let (_d, ctx) = setup();
     let target = ctx.env.config.join("dcg/packs");

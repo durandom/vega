@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod cutover;
 pub mod daemon_health;
 pub mod dialog;
+pub mod draft;
 pub mod gather;
 pub mod hc;
 pub mod hosts;

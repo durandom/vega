@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 291 · 2026-11-29
+
+- unit: `hc.config` sets `draft_wait = 0` in `$XDG_CONFIG_HOME/herdr-core/config.toml`. hc's key-count draft gate held mail on stale counts (an Esc-cleared input, a dialog answer), and every arrow or scroll key restarted its 60 s. vegad pointers already check the visible input box; `vega mux send` now does too. It waits up to 60 s for an unsent draft to clear, then fails with `draft_pending`.
+
 ## 290 · 2026-11-26
 
 - feature: Native Windows builds include `vega secrets` for scoped environment injection and ACL-protected host identities. See the [io-win delivery steps](docs/design/secrets.md#native-windows-io-win).

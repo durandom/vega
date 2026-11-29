@@ -121,7 +121,7 @@ enum Cmd {
     },
     /// Send a message to another agent; it arrives as a new prompt with a reply footer
     #[command(
-        after_help = "hc machine names must equal registry hosts. Qualified mail (machine/t7) is checked in the registry before sending; unknown hosts fail. Diagnose with vega config infra --fleet.\n\nExamples:\n  vega mux send w3V:p2 \"ping\"\n  vega mux send reviewer \"Review done? Reply with a 1-line status.\"\n  vega mux send rev --file /tmp/review-notes.md\n  printf '%s' \"$msg\" | vega mux send rev -"
+        after_help = "hc targets: an unsent draft in the input box holds the send up to 60 s (VEGA_MUX_DRAFT_WAIT_MS), then fails with draft_pending; vega post send queues instead.\n\nhc machine names must equal registry hosts. Qualified mail (machine/t7) is checked in the registry before sending; unknown hosts fail. Diagnose with vega config infra --fleet.\n\nExamples:\n  vega mux send w3V:p2 \"ping\"\n  vega mux send reviewer \"Review done? Reply with a 1-line status.\"\n  vega mux send rev --file /tmp/review-notes.md\n  printf '%s' \"$msg\" | vega mux send rev -"
     )]
     Send {
         /// Target agent: pane id (e.g. w3V:p2) or unique herdr agent name
