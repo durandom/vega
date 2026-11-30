@@ -469,12 +469,14 @@ export default class Vega extends View {
             const raw = outer.stdout || (outer.code === 1 ? outer.stderr : "");
             return {outer, result: raw ? JSON.parse(raw) : {}};
           };
-          let {outer, result} = await start(["sh", "-c", remoteStart]);
+          // A known Windows machine starts vega-post.exe directly, no sh probe.
+          const known = this.windowsMachines().has(name);
+          let {outer, result} = known ? {outer: {}, result: {}} : await start(["sh", "-c", remoteStart]);
           const missing = (program) => [0, 1].includes(outer.code) && result.error?.kind === "spawn_failed" && result.error?.message === `cannot start ${program}: program not found`;
           // hc encodes stdout in base64. Require both the reserved exit and its marker.
           const marked = (code, stdout) => outer.code === 0 && result.code === code && result.stdout === stdout && !result.timed_out && !result.signal;
           notProvisioned = marked(77, "dmVnYS1ub3QtcHJvdmlzaW9uZWQK");
-          if (missing("sh") || marked(78, "d2luZG93cwo=")) {
+          if (known || missing("sh") || marked(78, "d2luZG93cwo=")) {
             this.markWindows(name);
             ({outer, result} = await start(["vega-post.exe", "relay", "start"]));
             notProvisioned = missing("vega-post.exe");
