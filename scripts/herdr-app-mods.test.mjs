@@ -2969,6 +2969,91 @@ function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',ta
 }
 const click=(url,machine='ganymede')=>({link:{kind:'url',raw:url,url},source:{terminal:'ganymede/t8f',machine,cwd:null,pane:null,tab:null,space:null}});
 
+function loadBeadLink({prefixes = {}, projects = [], badges = [], showCode = 0} = {}) {
+  const h = load('vega-sidebar');
+  h.state.set('vega.badges', badges.map(row => ({...row, at: Date.now()/1000})));
+  h.api.exec = async (command, args, options) => {
+    h.calls.push(['exec', command, args, options]);
+    if (command === 'vega') return {code: 0, stdout: JSON.stringify({projects})};
+    if (args[0] === 'info') {
+      const issue_prefix = prefixes[`${options.on || 'local'}:${options.cwd}`];
+      if (!issue_prefix) throw new Error('checkout unavailable');
+      return {code: 0, stdout: JSON.stringify({config: {issue_prefix}})};
+    }
+    return showCode ? {code: showCode, stderr: 'Issue not found\nMore detail'} :
+      {code: 0, stdout: 'Title\n\n  Description\n'};
+  };
+  const code = fs.readFileSync(new URL('../config/herdr-app/mods/vega-sidebar/link.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace('export async function', 'async function');
+  vm.runInContext(code, h.api);
+  return {...h, handle: vm.runInContext('handleLink', h.api)};
+}
+
+test('bead links use the clicked remote checkout and open read-only output', async () => {
+  const h = loadBeadLink({prefixes: {'ganymede:/a worktree': 'web-app'}});
+  const c = click('vega-bead:web-app-0h4c.107');
+  c.source.cwd = '/a worktree';
+  assert.equal(await h.handle(c), 'handled');
+  assert.deepEqual(h.calls.map(call => call[0]), ['exec', 'exec', 'open']);
+  const [, program, args, location] = h.calls[1];
+  assert.equal(program, 'bd');
+  assert.deepEqual(Array.from(args), ['show', '--readonly', '--no-color', '--long', '--', 'web-app-0h4c.107']);
+  assert.equal(location.on, 'ganymede');
+  assert.equal(location.cwd, '/a worktree');
+  const overlay = h.calls[2][1];
+  assert.equal(overlay.mod, 'vega-sidebar');
+  assert.equal(overlay.kind, 'dialog');
+  h.setProps({...overlay.props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  const view = h.render();
+  assert.match(JSON.stringify(view), /Description/);
+  view.items[0].items[1].handlers.on_click();
+  assert.deepEqual(h.calls.at(-1), ['close', 'window']);
+});
+
+test('bead links resolve against registered prefixes on either machine', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'vega', 'puck:/remote': 'sk'},
+    projects: [{project: 'team/vega', checkout: '/local'}],
+    badges: [{project: 'team/spellkave', machine: 'puck', checkout: '/remote'}],
+  });
+  for (const [url, cwd, machine] of [
+    ['vega-bead://vega-lhc.1.2', '/local', null],
+    ['vega-bead:sk-jay0', '/remote', 'puck'],
+  ]) {
+    assert.equal(await h.handle(click(url)), 'handled');
+    const [,, args, location] = h.calls.at(-2);
+    assert.equal(args[0], 'show');
+    assert.equal(location.cwd, cwd);
+    assert.equal(location.on, machine);
+  }
+});
+
+test('bead links pass other schemes and toast for invalid, unknown, ambiguous, or missing beads', async () => {
+  const unknown = loadBeadLink();
+  assert.equal(await unknown.handle(click('https://example.com/')), 'pass');
+  for (const url of ['vega-bead:--help', 'vega-bead:vega-123?query', 'vega-bead:vega-123\n']) {
+    assert.equal(await unknown.handle(click(url)), 'handled');
+    assert.equal(unknown.calls.at(-1)[1].title, 'Invalid Beads link');
+  }
+  assert(unknown.calls.every(call => call[0] === 'toast'));
+  assert.equal(await unknown.handle(click('vega-bead:missing-123')), 'handled');
+  assert.match(unknown.calls.at(-1)[1].body, /No reachable project/);
+
+  const ambiguous = loadBeadLink({
+    prefixes: {'local:/a': 'dup', 'local:/b': 'dup'},
+    projects: [{project: 'team/a', checkout: '/a'}, {project: 'team/b', checkout: '/b'}],
+  });
+  assert.equal(await ambiguous.handle(click('vega-bead:dup-123')), 'handled');
+  assert.match(ambiguous.calls.at(-1)[1].body, /More than one project/);
+
+  const missing = loadBeadLink({prefixes: {'local:/a': 'vega'}, showCode: 1});
+  const c = click('vega-bead:vega-123', null);
+  c.source.cwd = '/a';
+  assert.equal(await missing.handle(c), 'handled');
+  assert.equal(missing.calls.at(-1)[1].body, 'Issue not found');
+});
+
 test('loopback links parse and rewrite to the local forward port', () => {
   const h=loadLink();
   const parse=vm.runInContext('loopbackLink',h.api), rewrite=vm.runInContext('rewriteLink',h.api);

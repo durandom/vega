@@ -174,7 +174,7 @@ fn mod_files(name: &str) -> &[&str] {
     if name == "vega" {
         &["main.js", "mod.json", "lock.svg"]
     } else if name == "vega-sidebar" {
-        &["main.js", "mod.json", "pin.svg"]
+        &["main.js", "link.js", "mod.json", "pin.svg"]
     } else if name == "vega-window-tabs" {
         &[
             "main.js",

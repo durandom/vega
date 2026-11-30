@@ -175,7 +175,8 @@
     }
   ],
   "link_handlers": [
-    "vega-services"
+    "vega-services",
+    "vega-sidebar"
   ],
   "cloned_from": {
     "name": "main",

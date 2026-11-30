@@ -374,6 +374,15 @@ with `total` and newest-first `messages`, full text and a boolean `read`).
 Notification windows consume the existing newline-delimited `post notes --json`.
 Neither changes acknowledgements. Empty archives and errors remain explicit.
 
+The sidebar mod handles `vega-bead:<id>` links from agent Markdown and the bd shim's
+OSC 8 terminal output. It checks the clicked terminal's checkout first, then
+matches the Beads prefix against checkouts from `vega bd status --json` and
+project badges no older than 60 seconds. For multiple checkouts of the same project,
+it prefers the clicked machine. A prefix shared by separate projects requires
+clicking from the intended checkout. A scrollable dialog renders the output of
+`bd show --readonly --no-color --long` on the selected machine. The app shows a toast
+when the link is invalid or the bead cannot be resolved or read.
+
 The inbox closes itself on refresh when its selected project has no decision
 cards and no live waiting panes. Unrelated projects do not keep a filtered window
 open; an in-flight action prevents closing. Successful Answer/Dismiss removes its

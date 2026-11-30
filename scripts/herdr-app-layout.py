@@ -89,8 +89,12 @@ def generate(app_home, version):
             return True
         return any(services_dock(child) for child in children)
 
-    if services_dock(tree):
-        tree["link_handlers"] = ["vega-services"]
+    handlers = tree.setdefault("link_handlers", [])
+    if services_dock(tree) and "vega-services" not in handlers:
+        handlers.append("vega-services")
+    # Bead links also work in layouts without a Services dock.
+    if "vega-sidebar" not in handlers:
+        handlers.append("vega-sidebar")
     tree["cloned_from"] = {"name": "main", "version": version}
     tree["vega_source"] = {
         "installed_hash": fingerprint,
