@@ -2925,7 +2925,7 @@ test('clicked-link forwards sit under their space and fold the scanned row of th
   Object.assign(h.mod,{rows:[scanned],errors:[],forwards:new Map(),pending:new Set(),targets:new Map([['ganymede','ganymede']])});
   h.state.set('vega.services.links',{'ganymede|127.0.0.1|5173':{id:'1',local:5173,machine:'ganymede',host:'127.0.0.1',port:5173,url:'http://localhost:5173/',terminal:'ganymede/t8f',space:'ganymede/s1'}});
   const text=JSON.stringify(h.render());
-  assert(text.includes('"org/a"'));assert(text.includes('Rally · ganymede'));
+  assert(text.includes('"a"'));assert(text.includes('Rally · ganymede'));
   assert(text.includes('Vite :5173')); assert(text.includes('Forwarded · clicked link in ganymede/t8f'));
   assert(!text.includes('address-scan-5173'),'scanned row is folded into the link row');
   assert(!text.includes('Clicked links'));
@@ -3008,7 +3008,9 @@ test('services lists every project, expands the focused one and folds scan error
   assert(text.includes('2 hosts or reads failed'));assert(!text.includes('"io-win: Unexpected end of JSON input"'),'errors collapsed');
   assert(find('errors-toggle').tooltipValue.includes('io-win'));
   find('errors-toggle').handlers.on_click({},h.cx);assert(JSON.stringify(h.render()).includes('"io-win: Unexpected end of JSON input"'));
-  assert(find('group-org/b'),'other projects stay listed');assert(!find('address-b'),'but collapsed');
+  assert(find('group-org/b'),'other projects stay listed');
+  assert(text.includes('"a"'),'repo name as in the sidebar');assert.equal(find('group-org/a').items[1].tooltipValue,'org/a');
+  h.mod.projectNames={'org/b':{name:'Bravo'}};assert(JSON.stringify(h.render()).includes('"Bravo"'),'configured name wins');assert(!find('address-b'),'but collapsed');
   assert(JSON.stringify(find('group-org/a')).includes('"2"'),'project count');
   assert(find('address-a')&&find('address-a2'));assert(text.includes('Main · local')&&text.includes('Side · local'));
   find('group-org/a').handlers.on_click({},h.cx);assert(!find('address-a'),'a click collapses the focused project');

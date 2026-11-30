@@ -69,6 +69,14 @@ export default class Services extends View {
         } catch (e) { this.browserError = String(e.message ?? e); }
         setShared("vega.browsers", this.browsers ?? {at: Date.now() / 1000, sessions: []});
       });
+      // Project names as the sidebar shows them (`vega project config`).
+      const names = cx.spawn(async () => {
+        try {
+          const r = await exec("vega", ["project", "config", "--json"], {timeout: 15000});
+          const projects = r.code ? null : JSON.parse(r.stdout)?.projects;
+          if (projects && typeof projects === "object") this.projectNames = projects;
+        } catch {}
+      });
       try {
         const script = await readTextFile(this.helper);
         const inventory = await hc(["machine", "ls", "--json"]);
@@ -101,7 +109,7 @@ export default class Services extends View {
         this.rows = rows.sort((a,b) => a.project.localeCompare(b.project) || a.space.localeCompare(b.space) || a.port - b.port);
         // Keep forwards visible after a listener disappears, so Stop remains available.
         for (const [key, f] of this.forwards) if (!rows.some(r => r.key === key)) this.rows.push({...f.row, gone: true});
-        await browsers;
+        await browsers; await names;
       } catch (e) { errors.push(String(e.message ?? e)); }
       this.errors = errors; this.reading = false;
       if (!this.closed) cx.notify();
@@ -202,6 +210,10 @@ export default class Services extends View {
     const color = f ? t.accent : row.gone ? t.dim : (t.done ?? t.foreground);
     const action = (f || (allowed && !row.gone)) ? button(`forward-${row.key}`, busy ? "Working…" : f ? f.row?.also_forward?.length ? "Stop bundle" : "Stop" : "Forward", cx => this.toggle(row, cx)) : null;
     return this.line(t, `address-${row.key}`, color, `${row.title || row.name} :${row.port}`, tip, cx => this.activate(row, cx), action);
+  }
+  // The sidebar's project label: its configured name, else the repo name.
+  projectLabel(project) {
+    return this.projectNames?.[project]?.name || project.replace(/\/$/, "").split("/").at(-1).replace(/\.git$/, "");
   }
   // Projects open by focus, like the left sidebar: the focused project (all
   // for a focused uber) is expanded; a click overrides until focus returns.
@@ -316,7 +328,8 @@ export default class Services extends View {
       if (!g) groups.push(g = {project, global: Boolean(row.global), rows: []});
       g.rows.push(row);
     }
-    groups.sort((a, b) => Number(b.global) - Number(a.global));
+    for (const g of groups) g.label = g.global ? g.project : this.projectLabel(g.project);
+    groups.sort((a, b) => Number(b.global) - Number(a.global) || Number(a.project === "Other spaces") - Number(b.project === "Other spaces") || a.label.localeCompare(b.label));
     const browsers = this.browserSection(t, scope);
     const errors = [...this.errors, ...(this.browserError ? [`browsers: ${this.browserError}`] : [])];
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
@@ -336,11 +349,11 @@ export default class Services extends View {
           const open = this.opened.get(g.project) ?? (g.global || current);
           let sub = "";
           return v_flex().flex_none().gap(1)
-            .child(h_flex().id(`group-${g.project}`).pt(8).pb(2).gap(6).items_center().font_semibold()
+            .child(h_flex().id(`group-${g.project}`).pt(8).h(30).px(2).gap(6).items_center().rounded(6).font_semibold().hover(x => x.bg(t.hover))
               .text_color(current ? t.foreground : t.muted)
               .on_click((_e, cx) => this.toggleGroup(g.project, open, cx))
               .child(div().flex_none().text_color(current ? t.accent : t.dim).child(open ? "▾" : "▸"))
-              .child(div().flex_1().min_w(0).truncate().child(g.project))
+              .child(div().flex_1().min_w(0).truncate().tooltip(g.project).child(g.label))
               .child(div().flex_none().text_color(t.dim).child(String(g.rows.length))))
             .when(open, el => el.children(g.rows.flatMap(row => {
               const label = g.global ? null : `${row.spaceName} · ${row.machine ?? "local"}`;
