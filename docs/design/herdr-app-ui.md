@@ -815,3 +815,12 @@ Core status plus harness/program/report evidence supplies an agent row without
 adopting a pane. Native rows win on address; existing project labels, group
 claims and ancestor project/space resolution decide placement. The same view,
 Active and pin filters apply, and input changes invalidate the render cache.
+
+## Terminals panel for machines without the vega layout (vega-c8oj)
+
+`vega-terminals` lists every live hc terminal the app sees, grouped by space, and
+the ones without a space (started with plain `hc run`, so no pane anywhere) on
+top with Peek (`terminal.show`) and Open tab (`terminal.keep`). It is a standalone
+mod for app installs on the stock layout (io-win): `place: right` docks it once,
+and a palette entry ("Terminals (all hc sessions)") opens it as an overlay. No
+vega config unit deploys it yet; it is copied with `hc file write --on <machine>`.

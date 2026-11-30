@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 296 · 2026-11-30
+
+- feature: New herdr-app mod `vega-terminals` (config/herdr-app/mods/vega-terminals) lists all hc terminals, including those without a space, with Peek and Open tab. Not deployed by `vega config`; copy it into `~/.config/herdr-app/mods/vega-terminals` on a machine with the stock layout (installed on io-win). Open it with Ctrl+Shift+P → "Terminals (all hc sessions)".
+
 ## 295 · 2026-11-30
 
 - feature: Services is now its own always-open column on the right (like the sidebar on the left). It lists every project; the focused project and space are expanded and highlighted, others are collapsed. The Services button in the tab bar hides or shows the column. `herdr-app.layouts` no longer rejects the layout when a machine is offline (`cannot reach`).

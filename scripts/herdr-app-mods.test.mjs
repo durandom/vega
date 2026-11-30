@@ -3019,3 +3019,23 @@ test('services lists every project, expands the focused one and folds scan error
   assert(find('address-a'),'focus returning to a project expands it again');
   assert.equal(h.calls.length,0);
 });
+
+test('terminals lists every live hc terminal and offers Peek and Open tab for ones without a space', () => {
+  const h=load('vega-terminals');
+  h.api.terminals=()=>[
+    {address:'t9p',name:'pimax-rbr',state:'live',labels:{'herdr.space':'s1'}},
+    {address:'t10h',name:'stall-fable',state:'live',parent:'proteus/t1by',cwd:'G:\\stall',labels:{}},
+    {address:'t9t',argv:['C:\\Windows\\powershell.exe'],state:'live',labels:{}},
+    {address:'t8',name:'gone',state:'exited',labels:{}},
+    {address:'w1',name:'window',state:'live',labels:{'vega.window':'1'}}];
+  h.api.panes=()=>[{pane:'p1',terminal:'t9p',focused:true},{pane:'p2',terminal:null,mod:'files'}];
+  h.api.spaces=()=>[{id:'s1',name:'pimax-rbr'}];
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const tree=h.render(), text=JSON.stringify(tree), find=id=>nodes(h.render()).find(n=>n.idValue===id);
+  assert(text.includes('Without space (2)'));assert(text.includes('stall-fable'));assert(text.includes('powershell.exe'));
+  assert(!text.includes('"gone"')&&!text.includes('"window"'),'finished and window terminals are left out');
+  assert(text.includes('pimax-rbr (1)'));
+  find('keep-t10h').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','terminal.keep',{terminal:'t10h'}]));
+  find('peek-t9t').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','terminal.show',{terminal:'t9t'}]));
+  find('placed-t9p').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','pane.focus',{pane:'p1'}]));
+});
