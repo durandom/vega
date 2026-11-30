@@ -934,6 +934,26 @@ fn commands_relay_status_without_registry_rights() {
                     {"pane":"hc:t7","name":"Agent","title":"Ready?","attention":"asking"}
                 ]}]
             });
+            let cache = dir.path().join("badges");
+            let filename = format!(
+                "{}.json",
+                vega_herdr::project::encode_component("example.test/team/repo")
+            );
+            std::fs::create_dir_all(cache.join("v2")).unwrap();
+            std::fs::write(cache.join("v2").join(&filename), badge["rows"][0].to_string())
+                .unwrap();
+            use crate::badge_relay::Publisher;
+            assert_eq!(
+                Publisher::publish(&p, "puck", "puck", &cache).await.unwrap_err(),
+                "invalid private control host"
+            );
+            assert_eq!(
+                Publisher::publish(&r, "proteus", "proteus", &cache).await.unwrap_err(),
+                "badge relay refused status"
+            );
+            Publisher::publish(&p, "proteus", "puck", &cache).await.unwrap();
+            let relayed = vega_registry::get_one(&r, &badge_key).await.unwrap().unwrap();
+            assert_eq!(relayed["rows"], badge["rows"]);
             probe.publish_denied(
                 &format!("$KV.VEGA_REGISTRY.{badge_key}"),
                 async_nats::HeaderMap::new(),
@@ -964,9 +984,7 @@ fn commands_relay_status_without_registry_rights() {
             let view = vega_registry::read(&r, &kv).await.unwrap();
             assert!(view.keys.contains(&badge_key));
             assert!(!view.entries.contains_key(&badge_key), "badge payloads use the dedicated pull");
-            let cache = dir.path().join("badges");
-            let row_path = cache.join("remote/puck").join(format!("{}.json",
-                vega_herdr::project::encode_component("example.test/team/repo")));
+            let row_path = cache.join("remote/puck").join(filename);
             crate::badges::pull(&cache, &kv, &view, "proteus", at as i64).await.unwrap();
             let got: Value = serde_json::from_slice(&std::fs::read(&row_path).unwrap()).unwrap();
             assert_eq!(got, badge["rows"][0]);

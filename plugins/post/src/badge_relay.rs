@@ -239,7 +239,13 @@ impl Publisher {
             return;
         }
         let started = Instant::now();
-        let result = self.publish(client, host).await;
+        let result = async {
+            let env = vega_theme_sync::Env::from_env().ok_or("no theme config environment")?;
+            let control = vega_theme_sync::prefs::load(&env)?.control;
+            let root = crate::badges::root().ok_or("no state directory")?;
+            Self::publish(client, &control, host, &root).await
+        }
+        .await;
         self.next = Some(
             started
                 + if result.is_ok() {
@@ -256,23 +262,22 @@ impl Publisher {
         self.failed = result.is_err();
     }
 
-    async fn publish(&self, client: &async_nats::Client, host: &str) -> Result<(), String> {
-        let env = vega_theme_sync::Env::from_env().ok_or("no theme config environment")?;
-        let control = vega_theme_sync::prefs::load(&env)?.control;
+    pub(crate) async fn publish(
+        client: &async_nats::Client,
+        control: &str,
+        host: &str,
+        root: &Path,
+    ) -> Result<(), String> {
         if control.is_empty()
-            || control != registry::token(&control)
-            || state::is_inbox_only(&control)
+            || control != registry::token(control)
+            || state::is_inbox_only(control)
         {
             return Err("invalid private control host".into());
         }
-        let root = crate::badges::root().ok_or("no state directory")?;
-        let payload = sample(&root, host, vega_ci_watch::unix_now())?;
+        let payload = sample(root, host, vega_ci_watch::unix_now())?;
         tokio::time::timeout(Duration::from_secs(5), async {
             let answer = client
-                .request(
-                    crate::cmd::subject(&control, "badges", host),
-                    payload.into(),
-                )
+                .request(crate::cmd::subject(control, "badges", host), payload.into())
                 .await
                 .map_err(|e| e.to_string())?;
             let reply: Value =
