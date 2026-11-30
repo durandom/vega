@@ -374,14 +374,19 @@ with `total` and newest-first `messages`, full text and a boolean `read`).
 Notification windows consume the existing newline-delimited `post notes --json`.
 Neither changes acknowledgements. Empty archives and errors remain explicit.
 
-The sidebar mod handles `vega-bead:<id>` links from agent Markdown and the bd shim's
-OSC 8 terminal output. It checks the clicked terminal's checkout first, then
-matches the Beads prefix against checkouts from `vega bd status --json` and
-project badges no older than 60 seconds. For multiple checkouts of the same project,
-it prefers the clicked machine. A prefix shared by separate projects requires
-clicking from the intended checkout. A scrollable dialog renders the output of
-`bd show --readonly --no-color --long` on the selected machine. The app shows a toast
-when the link is invalid or the bead cannot be resolved or read.
+The sidebar mod handles Ctrl/Cmd-clicks on `vega-bead:<id>` links from agent Markdown
+and the bd shim's OSC 8 terminal output. It checks the clicked terminal's checkout,
+then matches the Beads prefix against checkouts from `vega bd status --json` and
+project badges no older than 60 seconds. It prefers the clicked machine and uses
+the shared Beads store to identify linked worktrees. A prefix shared by separate
+projects requires clicking from the intended checkout.
+
+The link opens the project's Board in the same window as the footer's Beads
+segment. The Board reads `bd show <id> --readonly --json` in the resolved checkout
+and displays an expanded Linked row with its status, including for closed beads.
+It highlights the matching row if it also appears below. The × beside Linked
+clears the pin, and clicking another link for the same project replaces it. Invalid
+or unresolved links show a toast. A failed bead lookup appears in the Linked section.
 
 The inbox closes itself on refresh when its selected project has no decision
 cards and no live waiting panes. Unrelated projects do not keep a filtered window
@@ -489,7 +494,7 @@ context, the project window holds details and actions.
   `vega-project-follow`; each second the window reopens in place on the focused terminal's
   project, keeping the tab). The window owns a focus handle so Esc closes it.
   Tabs: Overview (UAC, needs-you tiles, beads counts, sentinels with beads, CI watches,
-  capacity bars), Inbox (in progress / ready / blocked from `bd`, expandable rows),
+  capacity bars), Board (linked bead and expandable in progress / ready / blocked rows from `bd`),
   Decisions (answer via `vega uac answer`, dismiss via `bd close --reason`), Asks
   (`vega notify list --json --project <id>`, read locally for every project because the list
   comes from the registry; Ack and Resolve run `vega notify ack|resolve <host>=<id>`, which

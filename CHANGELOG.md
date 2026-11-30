@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 302 · 2026-11-30
+
+- feature: Ctrl/Cmd-click a bead link in herdr-app to open the project's Board and pin the expanded bead, including closed beads. Links reuse the project window, and the × beside Linked clears the pin.
+
 ## 301 · 2026-11-30
 
 - feature: Ctrl/Cmd-click a bead ID in human-facing Markdown or interactive `bd` output in herdr-app. The Vega layout opens a read-only bead viewer in the clicked project's checkout or a registered checkout with that Beads prefix.
