@@ -2969,19 +2969,30 @@ function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',ta
 }
 const click=(url,machine='ganymede')=>({link:{kind:'url',raw:url,url},source:{terminal:'ganymede/t8f',machine,cwd:null,pane:null,tab:null,space:null}});
 
-function loadBeadLink({prefixes = {}, projects = [], badges = [], showCode = 0} = {}) {
-  const h = load('vega-sidebar');
+function loadBeadLink({prefixes = {}, databases = {}, projects = [], badges = [], beads = [], ready = [], showCode = 0} = {}) {
+  const h = load('vega-sidebar', {allowFocus: true});
   h.state.set('vega.badges', badges.map(row => ({...row, at: Date.now()/1000})));
+  const bd = (args, machine, cwd) => {
+    const key = `${machine || 'local'}:${cwd}`;
+    if (args[0] === 'info') {
+      const issue_prefix = prefixes[key];
+      if (!issue_prefix) return {code: 1, stderr: 'checkout unavailable'};
+      return {code: 0, stdout: JSON.stringify({config: {issue_prefix}, database_path: databases[key]})};
+    }
+    if (args[0] === 'show') {
+      return showCode ? {code: showCode, stderr: 'Issue not found\nMore detail'} :
+        {code: 0, stdout: JSON.stringify(beads.filter(b => b.id === args[1]))};
+    }
+    return {code: 0, stdout: JSON.stringify(args[0] === 'ready' ? ready : [])};
+  };
   h.api.exec = async (command, args, options) => {
     h.calls.push(['exec', command, args, options]);
-    if (command === 'vega') return {code: 0, stdout: JSON.stringify({projects})};
-    if (args[0] === 'info') {
-      const issue_prefix = prefixes[`${options.on || 'local'}:${options.cwd}`];
-      if (!issue_prefix) throw new Error('checkout unavailable');
-      return {code: 0, stdout: JSON.stringify({config: {issue_prefix}})};
+    if (command === 'vega' && args[0] === 'bd') return {code: 0, stdout: JSON.stringify({projects})};
+    if (command === 'bd') return bd(args, options.on, options.cwd);
+    if (command === 'python3' && args[4] === 'bd') {
+      return {code: 0, stdout: JSON.stringify(bd(args.slice(5), args[2], args[3]))};
     }
-    return showCode ? {code: showCode, stderr: 'Issue not found\nMore detail'} :
-      {code: 0, stdout: 'Title\n\n  Description\n'};
+    return {code: 0, stdout: '{}'};
   };
   const code = fs.readFileSync(new URL('../config/herdr-app/mods/vega-sidebar/link.js', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace('export async function', 'async function');
@@ -2989,26 +3000,78 @@ function loadBeadLink({prefixes = {}, projects = [], badges = [], showCode = 0} 
   return {...h, handle: vm.runInContext('handleLink', h.api)};
 }
 
-test('bead links use the clicked remote checkout and open read-only output', async () => {
-  const h = loadBeadLink({prefixes: {'ganymede:/a worktree': 'web-app'}});
-  const c = click('vega-bead:web-app-0h4c.107');
+const linkedReady = {id: 'web-app-0h4c.107', title: 'Ready issue', status: 'open', description: 'Ready details', priority: 2};
+const linkedClosed = {id: 'web-app-0h4c.108', title: 'Closed issue', status: 'closed', description: 'Closed details', priority: 1};
+const withId = (view, id) => elements(view).find(node => node.idValue === id);
+
+test('bead links open the remote Board with the worktree bead expanded and highlighted', async () => {
+  const h = loadBeadLink({
+    prefixes: {'ganymede:/a worktree': 'web-app', 'ganymede:/main': 'web-app', 'local:/other': 'web-app'},
+    databases: {'ganymede:/a worktree': '/store', 'ganymede:/main': '/store', 'local:/other': '/other-store'},
+    badges: [{project: 'team/web-app', machine: 'ganymede', checkout: '/main'}],
+    projects: [{project: 'team/other', checkout: '/other'}],
+    beads: [linkedReady], ready: [linkedReady],
+  });
+  h.api.terminals = () => [{address: 'ganymede/t1', state: 'live',
+    labels: {'vega.role': 'uac', 'vega.project-id': 'team/web-app'}}];
+  h.api.theme = () => ({raised: 'raised', accent: 'accent', surface: 'surface'});
+  const c = click(`vega-bead:${linkedReady.id}`);
   c.source.cwd = '/a worktree';
   assert.equal(await h.handle(c), 'handled');
-  assert.deepEqual(h.calls.map(call => call[0]), ['exec', 'exec', 'open']);
-  const [, program, args, location] = h.calls[1];
-  assert.equal(program, 'bd');
-  assert.deepEqual(Array.from(args), ['show', '--readonly', '--no-color', '--long', '--', 'web-app-0h4c.107']);
-  assert.equal(location.on, 'ganymede');
-  assert.equal(location.cwd, '/a worktree');
-  const overlay = h.calls[2][1];
+  const overlay = h.calls.at(-1)[1];
   assert.equal(overlay.mod, 'vega-sidebar');
-  assert.equal(overlay.kind, 'dialog');
+  assert.equal(overlay.kind, 'window');
+  assert.equal(overlay.key, 'vega-project-team/web-app');
+  assert.equal(overlay.props.uac, 'ganymede/t1');
+  assert.equal(overlay.props.tab, 'board');
+  assert.equal(overlay.props.bead, linkedReady.id);
   h.setProps({...overlay.props, overlay: 'window'});
   h.mod.init({}, h.cx);
+  await h.flush();
+  const show = h.calls.find(([kind, command, args]) => kind === 'exec' && command === 'python3' && args[5] === 'show');
+  assert.deepEqual(Array.from(show[2].slice(2)), ['ganymede', '/a worktree', 'bd', 'show', linkedReady.id, '--readonly', '--json']);
   const view = h.render();
-  assert.match(JSON.stringify(view), /Description/);
-  view.items[0].items[1].handlers.on_click();
-  assert.deepEqual(h.calls.at(-1), ['close', 'window']);
+  assert(withId(view, 'project-body-board'));
+  assert(texts(view).includes('LINKED'));
+  assert(texts(view).indexOf('LINKED') < texts(view).indexOf('IN PROGRESS 0'));
+  assert(texts(withId(view, `linked-bead-${linkedReady.id}`)).includes('Ready details'));
+  assert.equal(withId(view, `bead-${linkedReady.id}`).bgValue, 'raised');
+  withId(view, 'clear-linked-bead').handlers.on_click(null, h.cx);
+  const cleared = h.render();
+  assert(!texts(cleared).includes('LINKED'));
+  assert(!Object.hasOwn(withId(cleared, `bead-${linkedReady.id}`), 'bgValue'));
+});
+
+test('bead links switch an existing project window to Board and can pin a closed bead', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+    beads: [linkedReady, linkedClosed],
+  });
+  const clickBead = async bead => {
+    assert.equal(await h.handle(click(`vega-bead:${bead.id}`, null)), 'handled');
+    const overlay = h.calls.at(-1)[1];
+    assert.equal(overlay.key, 'vega-project-team/web-app');
+    h.setProps({...overlay.props, overlay: 'window'});
+  };
+  await clickBead(linkedReady);
+  h.mod.init({}, h.cx);
+  await h.flush();
+  withId(h.render(), 'project-tab-overview').handlers.on_click(null, h.cx);
+  assert(withId(h.render(), 'project-body-overview'));
+
+  await clickBead(linkedClosed);
+  assert(withId(h.render(), 'project-body-board'));
+  await h.flush();
+  const updated = h.render();
+  assert(!withId(updated, `linked-bead-${linkedReady.id}`));
+  assert(texts(withId(updated, `linked-bead-${linkedClosed.id}`)).includes('closed'));
+  assert(texts(updated).includes('Closed details'));
+  withId(updated, 'clear-linked-bead').handlers.on_click(null, h.cx);
+  assert(!texts(h.render()).includes('LINKED'));
+  await clickBead(linkedClosed);
+  h.render();
+  await h.flush();
+  assert(texts(h.render()).includes('Closed details'));
 });
 
 test('bead links resolve against registered prefixes on either machine', async () => {
@@ -3017,19 +3080,47 @@ test('bead links resolve against registered prefixes on either machine', async (
     projects: [{project: 'team/vega', checkout: '/local'}],
     badges: [{project: 'team/spellkave', machine: 'puck', checkout: '/remote'}],
   });
-  for (const [url, cwd, machine] of [
-    ['vega-bead://vega-lhc.1.2', '/local', null],
-    ['vega-bead:sk-jay0', '/remote', 'puck'],
+  for (const [url, project, checkout, machine] of [
+    ['vega-bead://vega-lhc.1.2', 'team/vega', '/local', null],
+    ['vega-bead:sk-jay0', 'team/spellkave', '/remote', 'puck'],
   ]) {
     assert.equal(await h.handle(click(url)), 'handled');
-    const [,, args, location] = h.calls.at(-2);
-    assert.equal(args[0], 'show');
-    assert.equal(location.cwd, cwd);
-    assert.equal(location.on, machine);
+    const { props, key } = h.calls.at(-1)[1];
+    assert.equal(key, `vega-project-${project}`);
+    assert.equal(props.boardSource.checkout, checkout);
+    assert.equal(props.boardSource.machine, machine);
   }
 });
 
-test('bead links pass other schemes and toast for invalid, unknown, ambiguous, or missing beads', async () => {
+test('bead links use the clicked terminal project label for a worktree without a local badge', async () => {
+  const project = 'team/web-app';
+  const h = loadBeadLink({
+    prefixes: {'ganymede:/worktree': 'web-app', 'local:/main': 'web-app'},
+    projects: [{project, checkout: '/main'}],
+  });
+  const c = click(`vega-bead:${linkedReady.id}`);
+  c.source.cwd = '/worktree';
+  h.api.terminals = () => [{address: c.source.terminal, labels: {'vega.project-id': project}}];
+  assert.equal(await h.handle(c), 'handled');
+  const { props } = h.calls.at(-1)[1];
+  assert.equal(props.projectConfig, project);
+  assert.equal(props.boardSource.machine, 'ganymede');
+  assert.equal(props.boardSource.checkout, '/worktree');
+
+  h.api.terminals = () => [];
+  assert.equal(await h.handle(c), 'handled');
+  const fallback = h.calls.at(-1)[1].props;
+  assert.equal(fallback.projectConfig, project);
+  assert.equal(fallback.boardSource.machine, null);
+  assert.equal(fallback.boardSource.checkout, '/main');
+
+  const unregistered = loadBeadLink({prefixes: {'ganymede:/worktree': 'web-app'}});
+  assert.equal(await unregistered.handle(c), 'handled');
+  assert.equal(unregistered.calls.at(-1)[0], 'toast');
+  assert.match(unregistered.calls.at(-1)[1].body, /No reachable project uses the Beads prefix/);
+});
+
+test('bead links toast for invalid or unresolved links and show lookup failures on the Board', async () => {
   const unknown = loadBeadLink();
   assert.equal(await unknown.handle(click('https://example.com/')), 'pass');
   for (const url of ['vega-bead:--help', 'vega-bead:vega-123?query', 'vega-bead:vega-123\n']) {
@@ -3047,11 +3138,16 @@ test('bead links pass other schemes and toast for invalid, unknown, ambiguous, o
   assert.equal(await ambiguous.handle(click('vega-bead:dup-123')), 'handled');
   assert.match(ambiguous.calls.at(-1)[1].body, /More than one project/);
 
-  const missing = loadBeadLink({prefixes: {'local:/a': 'vega'}, showCode: 1});
+  const missing = loadBeadLink({
+    prefixes: {'local:/a': 'vega'}, projects: [{project: 'team/vega', checkout: '/a'}], showCode: 1,
+  });
   const c = click('vega-bead:vega-123', null);
   c.source.cwd = '/a';
   assert.equal(await missing.handle(c), 'handled');
-  assert.equal(missing.calls.at(-1)[1].body, 'Issue not found');
+  missing.setProps(missing.calls.at(-1)[1].props);
+  missing.mod.init({}, missing.cx);
+  await missing.flush();
+  assert(texts(missing.render()).includes('vega-123 · Issue not found'));
 });
 
 test('loopback links parse and rewrite to the local forward port', () => {

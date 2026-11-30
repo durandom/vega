@@ -113,7 +113,7 @@ DIAG.flush = diagFlush;
 // Which copy is running: the main sidebar or one of its popup/window views.
 const copyKind = () => {
   const p = props();
-  return p?.bead ? "bead" : p?.switcher ? "switcher" : p?.globalConfig ? "settings" : p?.mail ? "mail" : p?.attentionProject ? "attention"
+  return p?.switcher ? "switcher" : p?.globalConfig ? "settings" : p?.mail ? "mail" : p?.attentionProject ? "attention"
     : p?.projectConfig ? "project" : p?.viewMenu ? "views" : p?.spaceMenu ? "space-menu"
     : p?.agentMenu ? "agent-menu" : "main";
 };
@@ -225,6 +225,12 @@ async function inCheckout(machine, cwd, program, args) {
   return r.code === 0 ? JSON.parse(r.stdout) : r;
 }
 const jsonOf = out => JSON.parse(out.slice(Math.min(...["[", "{"].map(c => out.indexOf(c)).filter(i => i >= 0))));
+async function readBoardJson({ machine, checkout }, args) {
+  if (!checkout) throw new Error("No checkout known for this project.");
+  const r = await inCheckout(machine, checkout, "bd", [...args, "--json"]);
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || `bd ${args[0]} failed`).trim().split("\n")[0]);
+  return jsonOf(r.stdout);
+}
 const values = input => [...new Set(input.split(",").map(s => s.trim()).filter(Boolean))];
 // An input inside the project window: the window refocuses its own handle on every left press
 // (for Esc), so the press must stop here or the input loses the focus it just took.
@@ -394,7 +400,6 @@ export default class Agents extends View {
   }
 
   initBody(_props, cx) {
-    if (props()?.bead) return;
     this.dismissBusy = new Set(); this.dismissResults = new Map();
     if (props()?.switcher) {
       this.switcherIndex = props().switcher.index ?? 0;
@@ -487,6 +492,7 @@ export default class Agents extends View {
         cx.timer.every(1000, cx => { if (this.syncDecisionInputs()) cx.notify(); });
         this.askBusy = new Set(); this.askResults = new Map();
         this.expanded = new Set(); this.readyLimit = 12;
+        this.syncProjectTab(cx);
       }
       return;
     }
@@ -1227,21 +1233,42 @@ export default class Agents extends View {
     return { machine: machine || null, checkout: row?.checkout ?? uac?.cwd ?? null, row };
   }
 
+  syncProjectTab(cx) {
+    const { projectConfig, tab, bead, beadClick, boardSource } = props();
+    const request = JSON.stringify([projectConfig, tab, bead, beadClick, boardSource]);
+    if (request === this.projectTabRequest) return;
+    this.projectTabRequest = request;
+    this.projectTab = tab;
+    const source = JSON.stringify([projectConfig, boardSource]);
+    if (source !== this.boardSourceKey) {
+      this.boardSourceKey = source;
+      this.board = this.boardSig = this.readingBoard = undefined;
+    }
+    const linked = this.linkedBead = bead ? { id: bead } : null;
+    if (linked) cx.spawn(cx => this.readLinkedBead(linked, boardSource ?? this.badgeRow(), cx));
+    if (this.currentTab() === "board") cx.spawn(cx => this.readBoard(cx));
+  }
+
+  async readLinkedBead(linked, source, cx) {
+    try {
+      const beads = await readBoardJson(source, ["show", linked.id, "--readonly"]);
+      linked.data = beads.find(bead => bead.id === linked.id);
+      if (!linked.data) throw new Error("Issue not found");
+    } catch (e) { linked.error = String(e.message ?? e); }
+    if (this.linkedBead === linked) cx.notify();
+  }
+
   async readBoard(cx) {
     if (this.readingBoard) return;
-    const { machine, checkout } = this.badgeRow();
-    this.readingBoard = true;
-    const bd = async args => {
-      const r = await inCheckout(machine, checkout, "bd", [...args, "--json"]);
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `bd ${args[0]} failed`).trim().split("\n")[0]);
-      return jsonOf(r.stdout);
-    };
+    const request = this.readingBoard = {};
+    const source = props()?.boardSource ?? this.badgeRow();
+    const bd = args => readBoardJson(source, args);
     let board;
     try {
-      if (!checkout) throw new Error("No checkout known for this project.");
       const [progress, ready, blocked] = await Promise.all([bd(["list", "--status", "in_progress"]), bd(["ready", "--limit", "50"]), bd(["blocked"])]);
       board = { progress, ready, blocked };
     } catch (e) { board = String(e.message ?? e); }
+    if (this.readingBoard !== request) return;
     this.readingBoard = false;
     const sig = JSON.stringify(board);
     if (sig !== this.boardSig) { this.boardSig = sig; this.board = board; cx.notify(); }
@@ -1249,32 +1276,44 @@ export default class Agents extends View {
 
   boardTab(t) {
     const section = (label, n) => h_flex().gap(8).items_center().pt(4)
-      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()} ${n}`))
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()}${n === undefined ? "" : ` ${n}`}`))
       .child(div().flex_1().h(1).bg(t.border));
-    if (this.board === undefined) return div().text_color(t.dim).child("Reading beads…");
-    if (typeof this.board === "string") return v_flex().items_center().gap(6).py(12)
-      .child(div().child("Beads unavailable")).child(div().text_size(11).text_color(t.dim).child(this.board.slice(0, 160)))
-      .child(div().id("board-retry").px(10).py(4).rounded(6).cursor_pointer().bg(t.raised)
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { this.boardSig = null; cx.spawn(cx => this.readBoard(cx)); }).child("Retry"));
-    const bead = (b, extra, color) => {
-      const open = this.expanded.has(b.id);
-      return v_flex().id(`bead-${b.id}`).px(8).py(4).rounded(6).cursor_pointer().when(open, el => el.bg(t.surface))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { open ? this.expanded.delete(b.id) : this.expanded.add(b.id); cx.notify(); })
+    const linked = this.linkedBead;
+    const bead = (b, extra, color, pinned = false) => {
+      const open = pinned || this.expanded.has(b.id);
+      const highlighted = !pinned && linked?.id === b.id;
+      return v_flex().id(`${pinned ? "linked-bead" : "bead"}-${b.id}`).px(8).py(4).rounded(6)
+        .when(open || highlighted, el => el.bg(highlighted ? t.raised : t.surface))
+        .when(!pinned, el => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { open ? this.expanded.delete(b.id) : this.expanded.add(b.id); cx.notify(); }))
         .child(h_flex().gap(8).items_center()
           .child(div().w(8).h(8).rounded(4).flex_none().bg(color))
           .child(div().w(22).flex_none().text_color(t.dim).child(`P${b.priority ?? "?"}`))
-          .child(div().w(110).flex_none().text_color(t.dim).whitespace_nowrap().child(b.id))
+          .child(div().w(110).flex_none().text_color(highlighted ? t.accent : t.dim).whitespace_nowrap().child(b.id))
           .child(div().flex_1().min_w(0).whitespace_nowrap().child(b.title ?? ""))
           .when(Boolean(extra), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra))))
         .when(open, el => el.child(v_flex().gap(4).pt(6).pl(16).text_size(11.5)
           .child(div().text_color(t.foreground).child((b.description ?? "").slice(0, 600)))
           .when(Boolean(b.acceptance_criteria), el => el.child(div().text_color(t.dim).child(`Done when: ${b.acceptance_criteria.slice(0, 300)}`)))));
     };
+    const body = v_flex().id("board-body").gap(4);
+    if (linked) {
+      const dismiss = div().id("clear-linked-bead").px(6).rounded(4).cursor_pointer().text_color(t.dim).tooltip("Clear linked bead")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.linkedBead = null; cx.notify(); }).child("✕");
+      body.child(section("Linked").child(dismiss))
+        .child(linked.data ? bead(linked.data, linked.data.status, t[linked.data.status] ?? t.dim, true)
+          : div().px(8).text_color(t.dim).child(linked.error ? `${linked.id} · ${linked.error.slice(0, 160)}` : `Reading ${linked.id}…`));
+    }
+    if (this.board === undefined) return body.child(div().text_color(t.dim).child("Reading beads…"));
+    if (typeof this.board === "string") return body.child(v_flex().items_center().gap(6).py(12)
+      .child(div().child("Beads unavailable")).child(div().text_size(11).text_color(t.dim).child(this.board.slice(0, 160)))
+      .child(div().id("board-retry").px(10).py(4).rounded(6).cursor_pointer().bg(t.raised)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.boardSig = null; cx.spawn(cx => this.readBoard(cx)); }).child("Retry")));
     const { progress = [], ready = [], blocked = [] } = this.board;
     const shown = ready.slice(0, this.readyLimit);
-    return v_flex().id("board-body").gap(4)
+    return body
       .child(section("In progress", progress.length))
       .children(progress.length ? progress.map(b => bead(b, (b.assignee ?? "").split(".").pop(), t.working)) : [div().px(8).text_size(11).text_color(t.dim).child("Nothing in progress.")])
       .child(section("Ready", ready.length))
@@ -1427,7 +1466,7 @@ export default class Agents extends View {
   }
 
   projectOverlay(t) {
-    const tab = PROJECT_TABS.find(tab => tab.id === (this.projectTab ?? props()?.tab)) ?? PROJECT_TABS[0];
+    const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
     const name = this.preferences?.projects?.[props().projectConfig]?.name || uac?.labels?.["vega.project"] || props().projectConfig.split("/").pop();
     const stop = el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
@@ -2517,12 +2556,6 @@ export default class Agents extends View {
 
   renderBody(cx) {
     const t = theme();
-    if (props()?.bead) return v_flex().size_full().p(16).gap(12).bg(t.chrome).text_color(t.foreground)
-      .child(h_flex().justify_between().child(props().bead)
-        .child(div().id("close-bead").cursor_pointer().child("Close").on_click(() => closeOverlay(props().overlay))))
-      .child(v_flex().id("bead-body").flex_1().min_h(0).overflow_y_scrollbar()
-        .children(props().beadText.trimEnd().split(/\r?\n/).map(line =>
-          div().min_h(16).text_size(12).font_family("monospace").child(line))));
     if (props()?.mail) return v_flex().size_full().p(16).gap(12).bg(t.chrome).text_color(t.foreground)
       .child(h_flex().justify_between().child(`Mail · ${props().mail}`)
         .child(div().id("close-mail").cursor_pointer().child("Close").on_click(() => closeOverlay(props().overlay))))
@@ -2534,7 +2567,10 @@ export default class Agents extends View {
     if (props()?.switcher) return this.switcher(t);
     if (props()?.attentionProject) return this.attentionPopover(t);
     if (props()?.globalConfig) return this.settingsOverlay(t);
-    if (props()?.projectConfig) return this.projectOverlay(t);
+    if (props()?.projectConfig) {
+      this.syncProjectTab(cx);
+      return this.projectOverlay(t);
+    }
     if (props()?.viewMenu) return this.viewMenu(t);
     if (props()?.spaceMenu) return this.spaceMenu(t);
     if (props()?.agentMenu) return this.agentMenu(t);
