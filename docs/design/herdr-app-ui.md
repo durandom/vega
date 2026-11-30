@@ -314,19 +314,20 @@ Neither acknowledges an agent's mail.
 
 ## Remote machines (vega-0h4c.26)
 
-The status mod reads the same badge files from every connected `hc machine ls`
-machine with `hc exec --on <machine> --json -- python3 -c <reader>`, every 15 seconds.
-Reads are bounded (8 seconds remotely, 12 seconds for each local subprocess), with
-up to eight parallel readers. This uses the app host's existing hc access and needs
-no additional NATS publication or ACL. Python 3 must be on PATH on both ends.
-Machine names equal registry hosts by convention. Disconnected machines are not
-read; their cards disappear. A failing reader does not hide local or other hosts'
-rows. The status line shows a short error only after three consecutive failures
-for that source; a successful read resets its count (decision 7). Failed sources
-retain their last good rows, whose original timestamps still expire after 60
-seconds; reads never renew them. When `hc machine ls` fails or times out,
-collection continues using the last cached machine inventory. Hosts need
-synchronized clocks.
+The status mod reads one local badge cache every 15 seconds. vegad publishes the
+host's v2 rows through the registry and mirrors peers under
+`$XDG_STATE_HOME/vega/badges/remote/<host>/`. The folder supplies the source
+machine. The mod uses its local `hc machine ls` inventory to show rows only
+for connected machines, skipping paused and known Windows machines. When the
+inventory command fails or times out after 12 seconds, the mod uses the last
+successful list. Badge reads start no remote commands.
+
+A failed source keeps its last good rows until their original timestamps are
+more than 60 seconds old. The status line shows a short error after three
+consecutive failures for that source (decision 7). Empty successful snapshots
+clear their old rows. Hosts need synchronized clocks. Inbox-only hosts with a
+configured badge relay supply counts and waiting-pane details. Their decision
+cards and checkout paths stay on the source host (see [vegad](vegad.md#badges)).
 
 Rows carry the source machine independently of project ID; decision seen/input/result
 keys include that machine, so identical project and bead IDs on two hosts do not

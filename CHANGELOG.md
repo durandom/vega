@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 300 · 2026-11-30
+
+- required: Update vegad on badge sources and viewers along with the herdr-app Vega mod. The status mod reads the local registry cache for remote project badges and no longer runs remote Python badge polls. Inbox-only puck can relay counts and waiting panes through its private control host after the approved titan auth-config update (`--cmd-grant puck=vega.cmd.proteus.badges.puck`). Its decision cards stay on puck.
+
 ## 299 · 2026-11-30
 
 - feature: `vega post identity verify --retired <host>` skips a planned host that is switched off for good (io, the WSL on io-win, off since 2026-11-27) and names it in the output. It fails if that host publishes a fresh beat after all.

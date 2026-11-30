@@ -290,7 +290,7 @@ pub fn parse_registry_read(s: &str) -> Result<(String, String), Failure> {
 /// the human, never as mail (quarantine.rs).
 /// `registry_read` (inbox-only hosts) grants one last-by-subject direct get
 /// of one registry key each; no stream info, put, delete or watch.
-/// A keychain command grant also gives its private recipient one exact
+/// A keychain or badges command grant also gives its private recipient one exact
 /// foreign status-key publish right; the inbox-only sender gets none.
 /// Every host reads the lanista catalog by direct get (catalog.rs, no
 /// consumer); `lanista_writer` (not inbox-only) also puts it.
@@ -370,7 +370,7 @@ pub fn render(
                 String::new(),
                 format!(
                     "\n          \"vega.inbox.*.*.{h}\",\n          \"vega.cmd.*.*.{h}\",\n          \"$KV.VEGA_REGISTRY.{h}.>\",\n          \"$JS.API.STREAM.INFO.KV_VEGA_REGISTRY\",\n          \"$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.>\",{}{}",
-                    catalog_grants(h, lanista_writer), keychain_relay_grants(h, inbox_only, cmd_grants)
+                    catalog_grants(h, lanista_writer), relay_grants(h, inbox_only, cmd_grants)
                 ),
                 // Serves quarantined replies to itself; answers them via
                 // `allow_responses`.
@@ -415,15 +415,16 @@ fn catalog_grants(host: &str, writer: Option<&str>) -> String {
         .collect()
 }
 
-/// Only the private recipient of an explicit keychain command grant may
-/// write that inbox-only sender's status key. The sender gets no KV rights.
-fn keychain_relay_grants(host: &str, inbox_only: &[String], grants: &[(String, String)]) -> String {
+/// Only the private recipient of an explicit relay command grant may
+/// write that inbox-only sender's matching key. The sender gets no KV rights.
+fn relay_grants(host: &str, inbox_only: &[String], grants: &[(String, String)]) -> String {
     grants
         .iter()
         .filter_map(|(sender, subject)| {
             let (to, kind, from) = crate::cmd::parse_subject(subject)?;
             let suffix = match kind {
                 "keychain" => "status.keychain",
+                "badges" => "status.badges",
                 "lanista" => "lanista.host",
                 _ => return None,
             };
@@ -883,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn keychain_command_grants_only_private_recipient_the_status_write() {
+    fn commands_grant_only_private_recipient_the_matching_status_write() {
         let e = vec![
             Entry {
                 host: "proteus".into(),
@@ -898,14 +899,15 @@ mod tests {
                 key: key(),
             },
         ];
-        let grant = parse_grant("puck=vega.cmd.proteus.keychain.puck").unwrap();
+        let grants = ["keychain", "badges"]
+            .map(|kind| parse_grant(&format!("puck=vega.cmd.proteus.{kind}.puck")).unwrap());
         let out = render(
             &e,
             None,
             &[],
             &["puck".into()],
             None,
-            &[grant],
+            &grants,
             &[],
             &[],
             None,
@@ -915,6 +917,9 @@ mod tests {
         let p = out.find("# puck").unwrap();
         assert!(out[..g].contains("\"$KV.VEGA_REGISTRY.puck.status.keychain\""));
         assert!(!out[g..p].contains("puck.status.keychain"));
+        assert!(out[..g].contains("\"$KV.VEGA_REGISTRY.puck.status.badges\""));
+        assert!(!out[g..p].contains("puck.status.badges"));
+        assert!(out[p..].contains("\"vega.cmd.proteus.badges.puck\""));
         assert!(!out[p..].contains("REGISTRY"));
         assert!(out[p..].contains("\"vega.cmd.proteus.keychain.puck\""));
         assert!(!out.contains("\"$KV.VEGA_REGISTRY.puck.>\""));
@@ -932,6 +937,7 @@ mod tests {
             &[],
         );
         assert!(!plain.contains("puck.status.keychain"));
+        assert!(!plain.contains("puck.status.badges"));
         for to in ["ganymede", "puck", "unknown"] {
             let result = crate::auth_config(
                 &e.iter()
@@ -942,7 +948,7 @@ mod tests {
                 &[],
                 &["puck".into()],
                 None,
-                &[format!("puck=vega.cmd.{to}.keychain.puck")],
+                &[format!("puck=vega.cmd.{to}.badges.puck")],
                 &[],
                 &[],
                 None,

@@ -642,14 +642,13 @@ reported, waiting and held children do not inflate that set.
 2. M2 (done, vega-lhc.20/.21/.23): `vega post done --outcome`, attention in vegad, waking the parent,
    the attention column and next commands in `vega uac`, quiet UAC, `vega uac status`, `ask`/gather.
 3. M3 (done, vega-lhc.25, vega-lhc.18): `vega mux send` through post (with `--now` and the direct
-   fallback), one-line footer; the command channel `vega post cmd` (`open` handler: vega-6qj).
+   fallback), one-line footer, and the `vega post cmd` command channel.
 4. M4 (done, vega-lhc.12): registry in NATS KV with reconcile (crates/vega-registry), supervision,
    `uac claim` and `adopt --machine` across machines; sidebar metadata; the herdr startup hook.
 
-Live on titan after the Slayer applies the regenerated auth config (commands + registry rights,
-`--cmd-grant puck=vega.cmd.proteus.open.puck`) and runs `vega post provision registry`; until
-then every vegad logs "commands: not served" and "registry: off" and keeps mail and local
-supervision running.
+vegad uses the command and registry rights in titan's authorization. Until those rights and
+the provisioned registry are available, it logs "commands: not served" and "registry: off"
+and keeps mail and local supervision running.
 
 ## Registry (M4)
 
@@ -714,8 +713,8 @@ private recipient publish on `$KV.VEGA_REGISTRY.puck.status.keychain`; other pri
 no extra write right. No inbox-only host gets KV publish, stream info, new reads or watch rights.
 Never grant an inbox-only host even one KV subject: NATS authorizes subjects rather than headers,
 and `Nats-Rollup: all` on any allowed key can erase the shared bucket. The relay reconstructs the
-write, ignoring hostile Rollup, KV-Operation and TTL headers. Readers accept only the known
-keychain status key in an inbox-only host's status namespace; unknown status keys are ignored.
+write, ignoring hostile Rollup, KV-Operation and TTL headers. Readers allowlist the exact
+keychain and badge status keys in an inbox-only host's status namespace.
 Regenerating and applying titan's authorization is a separate Slayer step.
 
 ## Reachability (vega-lhc.129)
@@ -920,6 +919,22 @@ Colours and herdr sidebar tokens).
 - Waiting: local panes only (vegad knows remote panes' mode and attention only through their host).
 - vegad saves each project's counts to `$XDG_STATE_HOME/vega/badges/v2/<hex(ProjectId)>.json` every 15 s;
   the herdr-app inbox reads them for its top bar (stale after 60 s: no badges while vegad is down).
+- Each private vegad reconciles fresh saved rows as `<host>.badges.v2.<hex(ProjectId)>`.
+  The registry puts changed rows and renews the beat. The ordinary registry read
+  lists the keys. vegad separately pulls peers with a beat no older than 60 s
+  and atomically mirrors their rows under `badges/remote/<host>/`; rows keep
+  the source timestamp and expire after 60 s as well.
+- An inbox-only vegad sends its bounded snapshot to its existing private theme
+  control host via `vega.cmd.<control>.badges.<host>`. Deploy with
+  `--cmd-grant puck=vega.cmd.proteus.badges.puck` added to titan's existing
+  `vega post auth-config` arguments, retaining puck in `--inbox-only`.
+  Only the granted receiver can write `$KV.VEGA_REGISTRY.puck.status.badges`.
+  It validates the sender, schema, freshness, limits, local hc pane IDs and
+  display text, and creates a fresh publish. The snapshot carries counts and
+  waiting details. Checkout paths and decision cards stay on puck. The cache
+  expires the snapshot and its rows by their timestamps since puck has no
+  registry beat. Applying the regenerated authorization is a separate
+  Slayer-approved operation.
 
 ## CI watch
 
