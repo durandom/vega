@@ -850,7 +850,7 @@ fn registry_ttl_removal_and_owner_cleanup() {
 /// An inbox-only host cannot mutate the shared registry, even using rollup
 /// headers. Its one command grant delegates a validated, header-free write.
 #[test]
-fn keychain_command_relays_status_without_registry_rights() {
+fn commands_relay_status_without_registry_rights() {
     use futures_util::StreamExt;
     let dir = tempfile::tempdir().unwrap();
     let (admin_seed, admin) = user();
@@ -871,7 +871,8 @@ fn keychain_command_relays_status_without_registry_rights() {
         &["registry".into()],
         &["puck".into()],
         None,
-        &[auth::parse_grant("puck=vega.cmd.proteus.keychain.puck").unwrap()],
+        &["keychain", "badges"]
+            .map(|kind| auth::parse_grant(&format!("puck=vega.cmd.proteus.{kind}.puck")).unwrap()),
         &[],
         &[("puck".into(), "proteus.theme".into())],
         None,
@@ -926,6 +927,52 @@ fn keychain_command_relays_status_without_registry_rights() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
+            let badge_key = vega_registry::relayed_badges_key("puck");
+            let badge = json!({
+                "schema":2,"at":at,"rows":[{"schema":2,"project":"example.test/team/repo",
+                "at":at,"notes":2,"decisions":1,"waiting":1,"waiting_panes":[
+                    {"pane":"hc:t7","name":"Agent","title":"Ready?","attention":"asking"}
+                ]}]
+            });
+            probe.publish_denied(
+                &format!("$KV.VEGA_REGISTRY.{badge_key}"),
+                async_nats::HeaderMap::new(),
+                &badge.to_string(),
+            ).await;
+            let badge_command = "vega.cmd.proteus.badges.puck";
+            let mut headers = async_nats::HeaderMap::new();
+            headers.insert("Nats-Rollup", "all");
+            headers.insert("KV-Operation", "PURGE");
+            let answer = p.request_with_headers(badge_command, headers, badge.to_string().into())
+                .await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&answer.payload).unwrap()["ok"], true);
+            let badge_entry = kv.entry(&badge_key).await.unwrap().unwrap();
+            assert_eq!(badge_entry.operation, jetstream::kv::Operation::Put);
+            let stored = r.request(vega_registry::direct_get_subject(&badge_key), "".into()).await.unwrap();
+            assert!(stored.headers.as_ref().unwrap().get("Nats-Rollup").is_none());
+            for (field, value) in [
+                ("checkout", json!("/wrong")),
+                ("waiting_panes", json!([{"pane":"hc:proteus/t7","name":"Agent","title":"Ready?","attention":"asking"}])),
+                ("project", json!("../".repeat(60))),
+            ] {
+                let mut invalid = badge.clone();
+                invalid["rows"][0][field] = value;
+                let answer = p.request(badge_command, invalid.to_string().into()).await.unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&answer.payload).unwrap()["code"], "denied");
+            }
+            assert_eq!(kv.entry(&badge_key).await.unwrap().unwrap().revision, badge_entry.revision);
+            let view = vega_registry::read(&r, &kv).await.unwrap();
+            assert!(view.keys.contains(&badge_key));
+            assert!(!view.entries.contains_key(&badge_key), "badge payloads use the dedicated pull");
+            let cache = dir.path().join("badges");
+            let row_path = cache.join("remote/puck").join(format!("{}.json",
+                vega_herdr::project::encode_component("example.test/team/repo")));
+            crate::badges::pull(&cache, &kv, &view, "proteus", at as i64).await.unwrap();
+            let got: Value = serde_json::from_slice(&std::fs::read(&row_path).unwrap()).unwrap();
+            assert_eq!(got, badge["rows"][0]);
+            crate::badges::pull(&cache, &kv, &view, "proteus", at as i64 + 61).await.unwrap();
+            assert!(!row_path.exists(), "the inbox-only sample expires without a beat");
+
             let key = "puck.status.keychain";
             let value = json!({"state":"locked","since":at,"at":at});
             let mut publisher = crate::keychain::Publisher::default();

@@ -20,6 +20,8 @@ include!("client_common.rs");
 mod agents;
 mod archive;
 mod auth;
+mod badge_relay;
+mod badges;
 mod bdsync;
 mod capacity;
 mod catalog;
@@ -171,7 +173,7 @@ enum Cmd {
     },
     /// Send a command to another machine's vegad and wait for its answer (JSON on stdin)
     #[command(
-        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: open, orchestration (authenticated wait updates), notify (origin ask ack/resolve), keychain (validated inbox-only status relay).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"kind\":\"open\",\"choice\":\"vscode\",\"path\":\"/Users/me/src/x/README.md\"}' | vega post cmd open --to proteus",
+        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: open, orchestration (authenticated wait updates), notify (origin ask ack/resolve), keychain and badges (validated inbox-only status relays).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"kind\":\"open\",\"choice\":\"vscode\",\"path\":\"/Users/me/src/x/README.md\"}' | vega post cmd open --to proteus",
         name = "cmd"
     )]
     Command {
@@ -819,12 +821,12 @@ fn auth_config(
         ));
     }
     for (_, subject) in &grants {
-        if let Some((to, "keychain" | "lanista", _)) = cmd::parse_subject(subject) {
+        if let Some((to, "keychain" | "badges" | "lanista", _)) = cmd::parse_subject(subject) {
             if inbox_only.iter().any(|h| h == to) || !entries.iter().any(|e| e.host == to) {
                 return Err(Failure::new(
                     "usage",
                     "relay command recipient must be a configured private host",
-                    "grant host=vega.cmd.<private-host>.<keychain|lanista>.<host>",
+                    "grant host=vega.cmd.<private-host>.<keychain|badges|lanista>.<host>",
                 ));
             }
         }
@@ -2070,6 +2072,7 @@ async fn serve(
         // REGISTRY_EVERY, and the other hosts' view back for supervision.
         let mut registry = Registry::default();
         let mut status_publisher = keychain::Publisher::default();
+        let mut badge_publisher = badge_relay::Publisher::default();
         let mut meta_next: Option<Instant> = None;
         // Parks whose bead bd could not show (logged once each).
         let mut park_failing: HashSet<String> = HashSet::new();
@@ -2142,6 +2145,8 @@ async fn serve(
             }
             if !once && up && st::is_inbox_only(&host) {
                 let run = status_publisher.run(&client, &host);
+                let _ = while_up(&client, REGISTRY_CALL, run).await;
+                let run = badge_publisher.run(&client, &host);
                 let _ = while_up(&client, REGISTRY_CALL, run).await;
             }
             if !once && up && registry.due() {
@@ -4783,6 +4788,15 @@ impl Registry {
                 if let Some(v) = &self.view {
                     observe_remote(sup, v, &mut self.turns);
                 }
+                if let (Some(kv), Some(view), Some(root)) = (&self.kv, &self.view, badges::root()) {
+                    let t = Instant::now();
+                    if let Err(e) =
+                        badges::pull(&root, kv, view, host, vega_ci_watch::unix_now()).await
+                    {
+                        log(&format!("badges: pull failed: {e}"));
+                    }
+                    slow("badge pull", t);
+                }
                 self.pull_janitor(host).await;
             }
             Ok(RegistryUpdate::IdentityBlocked(why)) => {
@@ -4859,6 +4873,20 @@ impl Registry {
         if let Some((k, v)) = janitor::registry_entry(host) {
             desired.insert(k, v);
         }
+        if let Some(root) = badges::root() {
+            match badges::local_entries(&root, host, vega_ci_watch::unix_now()) {
+                Ok(rows) => desired.extend(rows),
+                Err(e) => {
+                    log(&format!("badges: local scan failed: {e}"));
+                    desired.extend(
+                        self.last
+                            .iter()
+                            .filter(|(k, _)| vega_registry::parse_badge_key(k).is_some())
+                            .map(|(k, v)| (k.clone(), v.clone())),
+                    );
+                }
+            }
+        }
         let n = desired.len();
         loop_budget::observe("registry read", read_elapsed, SLOW_STEP);
         if read_elapsed > SLOW_STEP {
@@ -4888,6 +4916,7 @@ impl Registry {
             .filter(|k| {
                 vega_registry::is_note(k)
                     || vega_registry::is_janitor(k)
+                    || vega_registry::parse_badge_key(k).is_some()
                     || view.entries.contains_key(*k)
             })
             .cloned()

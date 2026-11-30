@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 299 · 2026-11-30
+
+- required: Update vegad on badge sources and viewers along with the herdr-app Vega mod. The status mod reads the local registry cache for remote project badges and no longer runs remote Python badge polls. Inbox-only puck can relay counts and waiting panes through its private control host after the approved titan auth-config update (`--cmd-grant puck=vega.cmd.proteus.badges.puck`). Its decision cards stay on puck.
+
 ## 298 · 2026-11-30
 
 - required: Update every machine that runs herdr-app with the vega layout (`scripts/install-cli.sh`, then `vega config apply`). The status line no longer starts `python3` on Windows machines (io-win) for badges, and the Services scan skips them. There `python3` is often the Microsoft Store alias, and each start leaked a kernel scheduling group: after ~50 h, every CPU stalled 2–3 ms every 594 ms (io-win VR stutter). Windows machines are recognised by the badge reader's `os.name` or by the vegad starter's marker, and remembered.

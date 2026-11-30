@@ -720,8 +720,7 @@ test('each agent icon stops row propagation and routes its own action',()=>{
   assert(h.calls.some(c=>c[0]==='run'&&c[1]==='agent.focus'));
 });
 
-// Exercise the Python transport against a real subprocess fake, including hc's
-// base64 wrapper. The fake never contacts a core or runs a decision command.
+// Exercise local badge files and the action transport against a subprocess fake.
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -738,52 +737,59 @@ if args[:2]==['machine','ls']:
 else:
  name=args[args.index('--on')+1]
  if name=='broken': print('not JSON'); sys.exit(0)
- program=args[args.index('--')+1]
- if program=='python3':
-  row=json.loads(os.environ['TEST_BADGE_ROW'])
-  row['waiting_panes']=[{'pane':'hc:t7','name':'Remote','attention':'asking'},{'pane':'w1:p1'},{'pane':'other/t8'}]
-  body=json.dumps({'rows':[row],'os':os.environ.get('TEST_REMOTE_OS','posix')})
-  code=0
- else:
-  body='answer received: '+args[-1]
-  code=int(os.environ.get('TEST_REMOTE_CODE','0'))
+ body='answer received: '+args[-1]
+ code=int(os.environ.get('TEST_REMOTE_CODE','0'))
  print(json.dumps({'stdout':base64.b64encode(body.encode()).decode(),'stderr':base64.b64encode('remote diagnostic'.encode()).decode(),'code':code}))
 `,{mode:0o755});
-  const env={...process.env,PATH:dir+':'+process.env.PATH,TEST_HC_LOG:log,TEST_BADGE_ROW:JSON.stringify(row()),XDG_STATE_HOME:path.join(dir,'state')};
+  const env={...process.env,PATH:dir+':'+process.env.PATH,TEST_HC_LOG:log,XDG_STATE_HOME:path.join(dir,'state')};
   return {dir,env,log,run(script,args=[],extra={}){return JSON.parse(execFileSync('python3',['-c',script,...args],{env:{...env,...extra},encoding:'utf8'}));},close(){fs.rmSync(dir,{recursive:true,force:true});}};
 }
-test('remote badges unwrap hc JSON, qualify only local hc waiters, isolate an unavailable machine',()=>{
+function badgeFile(f, machine, value=row()) {
+  const base=path.join(f.env.XDG_STATE_HOME,'vega','badges');
+  const dir=machine ? path.join(base,'remote',machine) : path.join(base,'v2');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,Buffer.from(value.project).toString('hex')+'.json'),JSON.stringify(value));
+}
+test('badges read local cache, qualify remote hc waiters and run no hc exec',async()=>{
   const h=load('vega'),f=transportFixture();
   try {
-    const result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]']);
-    assert.equal(result.rows.length,1);
-    assert.equal(result.rows[0].machine,'ganymede');
-    assert.equal(result.rows[0].decision_texts[0].question,'What next?');
-    assert.equal(result.rows[0].checkout,'/repo with spaces');
-    assert.deepEqual(result.rows[0].waiting_panes,[{pane:'hc:ganymede/t7',name:'Remote',attention:'asking'}]);
-    assert(result.errors.some(e=>e.source==='broken' && e.message==='hc broken badges unavailable'));
-    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "offline"'));
+    badgeFile(f, '', {...row(),project:'local'});
+    badgeFile(f, 'ganymede', {...row(),machine:'spoofed',waiting_panes:[
+      {pane:'hc:t7',name:'Remote',attention:'asking'},{pane:'w1:p1'},{pane:'other/t8'},{pane:'t7 --flag'}]});
+    badgeFile(f, 'ganymede', {...row(),project:'stale',at:Date.now()/1000-61});
+    badgeFile(f, 'offline');
+    badgeFile(f, 'broken');
+    const cache=path.join(f.env.XDG_STATE_HOME,'vega','badges','remote');
+    fs.writeFileSync(path.join(cache,'broken','bad.json'),'{');
+    fs.writeFileSync(path.join(cache,'errors.json'),JSON.stringify({at:Date.now()/1000,errors:{ganymede:'KV timeout',offline:'KV timeout'}}));
+    let result;
+    h.api.exec=async(bin,args)=>{
+      assert.equal(bin,'python3');
+      result=f.run(args[1],args.slice(2));
+      return {code:0,stdout:JSON.stringify(result)};
+    };
+    h.mod.seen=new Set();h.mod.watching=true;
+    await h.mod.badges(h.cx);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.log,'utf8').trim()),['machine','ls','--json']);
+    assert.deepEqual(result.errors.map(e=>e.source).sort(),['broken','ganymede']);
+    const rows=h.state.get('vega.badges');
+    assert.deepEqual(Array.from(rows,r=>r.machine),['','broken','ganymede']);
+    const remote=rows.find(r=>r.machine==='ganymede');
+    assert.equal(remote.decision_texts[0].question,'What next?');
+    assert.equal(remote.checkout,'/repo with spaces');
+    assert.deepEqual(JSON.parse(JSON.stringify(remote.waiting_panes)),[{pane:'hc:ganymede/t7',name:'Remote',attention:'asking'}]);
   } finally { f.close(); }
 });
-test('remote badges skip a paused machine and mark it paused',()=>{
+test('remote badges skip paused and known Windows machines',()=>{
   const h=load('vega'),f=transportFixture();
   try {
+    badgeFile(f,'ganymede');badgeFile(f,'broken');
     const cfg=path.join(f.dir,'config');fs.mkdirSync(path.join(cfg,'vega'),{recursive:true});
     fs.writeFileSync(path.join(cfg,'vega','paused-machines'),'# off for now\nganymede\n');
-    const result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]'],{XDG_CONFIG_HOME:cfg});
-    assert(!result.rows.some(r=>r.machine==='ganymede'));
+    const result=f.run(vm.runInContext('readBadges',h.api),['[]','["broken"]'],{XDG_CONFIG_HOME:cfg});
+    assert.deepEqual(result.rows,[]);
     assert.equal(result.machines.find(m=>m.name==='ganymede').state,'paused');
-    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "ganymede"'));
-  } finally { f.close(); }
-});
-test('remote badges never start python3 on a known Windows machine and report new ones',()=>{
-  const h=load('vega'),f=transportFixture();
-  try {
-    let result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]','["ganymede"]']);
-    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "ganymede"'),'known Windows machine is skipped');
-    assert(!result.rows.some(r=>r.machine==='ganymede'));
-    result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]','[]'],{TEST_REMOTE_OS:'nt'});
-    assert.deepEqual(result.windows,['ganymede'],'a reader reporting os nt marks the machine');
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.log,'utf8').trim()),['machine','ls','--json']);
   } finally { f.close(); }
   h.mod.markWindows('io-win');
   assert.equal(JSON.stringify(h.state.get('vega.windows-machines')),'["io-win"]');
@@ -1166,8 +1172,9 @@ test('timed-out machine list uses the last inventory and still reads connected r
   const h=load('vega'),f=transportFixture();
   try {
     // Shorten the transport deadline for the fake slow command; no real hc/core is used.
-    const script=vm.runInContext('collectBadges',h.api).replace('timeout=12','timeout=1.5');
-    const result=f.run(script,[vm.runInContext('readBadges',h.api),JSON.stringify([{name:'ganymede',state:'connected'}])],{TEST_MACHINE_SLOW:'1'});
+    badgeFile(f,'ganymede');
+    const script=vm.runInContext('readBadges',h.api).replace('timeout=12','timeout=1.5');
+    const result=f.run(script,[JSON.stringify([{name:'ganymede',state:'connected'}]),'[]'],{TEST_MACHINE_SLOW:'1'});
     assert.deepEqual(result.errors,[{source:'machines',message:'hc machine ls slow (1.5 s)'}]);
     assert.equal(result.machines[0].name,'ganymede');
     assert.equal(result.rows[0].machine,'ganymede');
