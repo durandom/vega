@@ -38,6 +38,7 @@ export default class Services extends View {
   init(_props, cx) {
     this.showAgentPorts = false;
     this.rows = []; this.errors = []; this.forwards = new Map(); this.pending = new Set();
+    this.collapsed = new Set(); this.showErrors = false; this.showBrowsers = false;
     this.browsers = null; this.browserError = null; this.browserClosing = new Set(); this.browserConfirm = new Set();
     this.owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     this.next = 0; this.targets = new Map();
@@ -172,15 +173,39 @@ export default class Services extends View {
         space: space?.id ?? "", spaceName: space?.name ?? "Clicked links", title: match?.title || match?.name || "Clicked link"};
     });
   }
+  // One line per service (status dot, name, action); the details move to the
+  // tooltip so a long project list stays scannable.
+  line(t, id, color, label, tip, onClick, action) {
+    return h_flex().id(`row-${id}`).flex_none().gap(6).items_center().px(4).py(2).rounded(4).hover(s => s.bg(t.hover))
+      .child(div().w(7).h(7).rounded(4).flex_none().bg(color))
+      .child(div().id(id).flex_1().min_w(0).truncate().tooltip(tip).on_click((_e, cx) => onClick(cx)).child(label))
+      .when(Boolean(action), el => el.child(action));
+  }
   linkCard(t, button, row) {
     const {f} = row, link = loopbackLink(f.url), url = link ? rewriteLink(link, f.local) : f.url;
-    return v_flex().p(10).gap(5).rounded(6).border(1).border_color(t.border)
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().font_semibold().child(`${row.title} :${f.port}`))
-        .child(button(`link-stop-${row.link}`, this.pending.has(row.link) ? "Working…" : "Stop", cx => this.stopLink(row.link, cx))))
-      .child(div().text_color(t.accent).child(`Forwarded · clicked link${f.terminal ? " in " + f.terminal : ""}`))
-      .child(div().text_color(t.muted).child(`Local forward → ${f.machine}:${f.port}`))
-      .child(button(`link-open-${row.link}`, url, cx => cx.open_url(url)));
+    const tip = [`Forwarded · clicked link${f.terminal ? " in " + f.terminal : ""}`, `Local forward → ${f.machine}:${f.port} · stays open after the panel closes`, url].join("\n");
+    return this.line(t, `link-open-${row.link}`, t.accent, `${row.title} :${f.port}`, tip, cx => cx.open_url(url),
+      button(`link-stop-${row.link}`, this.pending.has(row.link) ? "Working…" : "Stop", cx => this.stopLink(row.link, cx)));
+  }
+  serviceLine(t, button, row) {
+    const f = this.forwardFor(row), busy = this.pending.has(row.key) || this.pending.has(this.forwardKey(row));
+    const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
+    const url = serviceAddress(row, f);
+    const tip = [
+      `${f ? "Forwarded" : row.gone ? "Stopped" : "Running"} · ${row.machine ?? "local"}${f && row.gone ? " · remote listener stopped" : ""}`,
+      row.description,
+      row.also_forward?.length ? `Bundle · ${[row.port, ...row.also_forward].join(" + ")} · same local ports` : null,
+      f ? `Local forward → ${row.machine}:${row.port}` : row.machine ? `Remote port · ${row.machine}:${row.port}` : `Local port · ${row.port}`,
+      url,
+      row.machine && !allowed ? "Read only · private SSH hosts only" : null,
+    ].filter(Boolean).join("\n");
+    const color = f ? t.accent : row.gone ? t.dim : (t.done ?? t.foreground);
+    const action = (f || (allowed && !row.gone)) ? button(`forward-${row.key}`, busy ? "Working…" : f ? f.row?.also_forward?.length ? "Stop bundle" : "Stop" : "Forward", cx => this.toggle(row, cx)) : null;
+    return this.line(t, `address-${row.key}`, color, `${row.title || row.name} :${row.port}`, tip, cx => this.activate(row, cx), action);
+  }
+  toggleGroup(key, cx) {
+    if (this.collapsed.has(key)) this.collapsed.delete(key); else this.collapsed.add(key);
+    cx.notify();
   }
   async close() {
     this.closed = true;
@@ -232,41 +257,46 @@ export default class Services extends View {
     const stateColor = s => s === "live" ? t.foreground : s === "stale" ? (t.ansi3 ?? t.working) : t.dim;
     const button = (id, text, action) => div().id(id).px(7).py(3).rounded(4).text_color(t.accent).hover(s => s.bg(t.hover))
       .on_mouse_down("left", (_e,cx) => cx.stop_propagation()).on_click((_e,cx) => action(cx)).child(text);
+    const count = sessions.length + loose.length;
+    const open = this.showBrowsers;
+    const header = h_flex().id("browsers-toggle").gap(6).pt(8).pb(2).items_center().font_semibold().text_color(t.muted)
+      .on_click((_e, cx) => { this.showBrowsers = !this.showBrowsers; cx.notify(); })
+      .child(div().child(`${open ? "▾" : "▸"} Browsers (${count})`))
+      .when(Boolean(this.browserError), el => el.child(div().text_color(t.dim).tooltip(this.browserError).child("⚠")));
+    if (!open) return v_flex().id("browsers").flex_none().pt(8).child(header);
     const rows = sessions.map(s => {
       const {term, project} = owner(s);
       const confirming = this.browserConfirm.has(s.session);
       const shape = s.headed == null ? "attached" : s.headed ? "headed" : "headless";
       const where = term ? " · " + term.address : "";
       const age = s.age != null ? " · " + browserAge(s.age) + " old" : "";
-      return v_flex().id(`browser-${s.session}`).p(10).gap(5).rounded(6).border(1).border_color(t.border)
-        .child(h_flex().gap(6).items_center()
+      const tip = `${s.state} · ${shape} · ${project ?? "no owner"}${where}${age}\n` +
+        (s.pane ? `Owner pane ${s.pane}` : "No owner record; vega browser close is explicit");
+      return v_flex().id(`browser-${s.session}`).flex_none()
+        .child(h_flex().gap(6).items_center().px(4).py(2).rounded(4).hover(x => x.bg(t.hover))
           .child(div().w(8).h(8).rounded(4).flex_none().bg(s.colour))
-          .child(div().flex_1().font_semibold().min_w(0).truncate().child(s.session))
+          .child(div().flex_1().min_w(0).truncate().text_color(stateColor(s.state)).tooltip(tip).child(`${s.session} · ${shape}`))
           .child(button(`browser-close-${s.session}`,
             this.browserClosing.has(s.session) ? "Closing…" : confirming ? "Close session?" : "Close",
             cx => confirming ? this.closeBrowser(s.session, cx)
-              : (this.browserConfirm.clear(), this.browserConfirm.add(s.session), cx.notify()))))
-        .child(div().text_color(t.foreground)
-          .child(`${s.state} · ${shape} · ${project ?? "no owner"}${where}${age}`))
-        .child(div().text_color(t.muted)
-          .child(s.pane ? `Owner pane ${s.pane}` : "No owner record; vega browser close is explicit"));
+              : (this.browserConfirm.clear(), this.browserConfirm.add(s.session), cx.notify()))));
     });
     const looseRows = loose.map(b => {
       const extra = b.n > 1 ? " (" + (b.n - 1) + " more)" : "";
-      return v_flex().id(`browser-loose-${b.pid}`).p(10).gap(5).rounded(6).border(1).border_color(t.border)
-        .child(h_flex().gap(6).items_center()
-          .child(div().w(8).h(8).rounded(4).flex_none().border(1).border_color(t.dim))
-          .child(div().flex_1().font_semibold().child("unowned browser · pid " + b.pid + extra)))
-        .child(div().text_color(t.muted).child(b.headed ? "headed · no session; not closed by vega" : "headless · no session; not closed by vega"));
+      return h_flex().id(`browser-loose-${b.pid}`).flex_none().gap(6).items_center().px(4).py(2)
+        .child(div().w(8).h(8).rounded(4).flex_none().border(1).border_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
+          .tooltip(b.headed ? "headed · no session; not closed by vega" : "headless · no session; not closed by vega")
+          .child("unowned browser · pid " + b.pid + extra));
     });
-    return v_flex().id("browsers").flex_none().pt(8)
-      .child(div().pt(8).pb(2).font_semibold().text_color(t.muted).child("Browsers"))
-      .when(Boolean(this.browserError), el => el.child(div().py(4).text_color(t.blocked).child(this.browserError)))
+    return v_flex().id("browsers").flex_none().pt(8).gap(2)
+      .child(header)
       .children([...rows, ...looseRows]);
   }
   render() {
     const t = theme();
-    const button = (id, text, action) => div().id(id).px(7).py(3).rounded(4).text_color(t.accent).hover(s => s.bg(t.hover))
+    this.collapsed ??= new Set();
+    const button = (id, text, action) => div().id(id).flex_none().px(7).py(1).rounded(4).text_color(t.accent).hover(s => s.bg(t.hover))
       .on_mouse_down("left", (_e,cx) => cx.stop_propagation()).on_click((_e,cx) => action(cx)).child(text);
     const scope = selectedProject(focused(), terminals());
     const linkRows = this.linkRows(this.rows);
@@ -276,40 +306,37 @@ export default class Services extends View {
       ...linkRows.filter(inScope)];
     // Scanned rows arrive sorted from refresh; place link rows by the same order.
     if (linkRows.length) rows.sort((a,b) => a.project.localeCompare(b.project) || a.space.localeCompare(b.space) || a.port - b.port);
+    const groups = [];
+    for (const row of rows) {
+      const header = row.global ? "Global services (owner unknown)" : `${row.project} · ${row.spaceName} · ${row.machine ?? "local"}`;
+      if (groups.at(-1)?.header !== header) groups.push({header, rows: []});
+      groups.at(-1).rows.push(row);
+    }
     const browsers = this.browserSection(t, scope);
-    let group = "";
+    const errors = [...this.errors, ...(this.browserError ? [`browsers: ${this.browserError}`] : [])];
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
       .child(h_flex().px(12).h(40).items_center().child(div().flex_1().child("Services"))
         .child(button("agent-ports", this.showAgentPorts ? "Hide agent ports" : "Show agent ports", cx => { this.showAgentPorts = !this.showAgentPorts; cx.notify(); }))
         .child(button("refresh", this.reading ? "Reading…" : "Refresh", cx => this.refresh(cx))))
-      .children(this.errors.map(e => div().px(12).py(4).text_color(t.blocked).child(e)))
-      .child(v_flex().id("services-list").flex_1().min_h(0).overflow_y_scroll().p(10).gap(6)
-        .children(rows.map(row => {
-          const header = row.global ? "Global services (owner unknown)" : `${row.project} · ${row.spaceName} · ${row.machine ?? "local"}`;
-          const changed = group !== header; group = header;
-          if (row.link) return v_flex().gap(4).flex_none()
-            .when(changed, el => el.child(div().pt(8).font_semibold().text_color(t.muted).child(header)))
-            .child(this.linkCard(t, button, row));
-          const f = this.forwardFor(row), busy = this.pending.has(row.key) || this.pending.has(this.forwardKey(row));
-          const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
-          const url = serviceAddress(row, f);
-          return v_flex().gap(4).flex_none()
-            .when(changed, el => el.child(div().pt(8).font_semibold().text_color(t.muted).child(header)))
-            .child(v_flex().p(10).gap(5).rounded(6).border(1).border_color(t.border)
-            .child(h_flex().gap(6).items_center()
-              .child(div().flex_1().font_semibold().child(`${row.title || row.name} :${row.port}`))
-              .when(Boolean(f || (allowed && !row.gone)), el => el.child(button(`forward-${row.key}`, busy ? "Working…" : f ? f.row?.also_forward?.length ? "Stop bundle" : "Stop" : "Forward", cx => this.toggle(row,cx)))))
-            .child(div().text_color(f ? t.accent : row.gone ? t.dim : t.foreground)
-              .child(`${f ? "Forwarded" : row.gone ? "Stopped" : "Running"} · ${row.machine ?? "local"}${f && row.gone ? " · remote listener stopped" : ""}`))
-            .when(Boolean(row.description), el => el.child(div().text_color(t.muted).child(row.description)))
-            .when(Boolean(row.also_forward?.length), el => el.child(div().text_color(t.muted)
-              .child(`Bundle · ${[row.port, ...row.also_forward].join(" + ")} · same local ports`)))
-            .child(div().text_color(t.muted).child(f ? `Local forward → ${row.machine}:${row.port}` : row.machine ? `Remote port · ${row.machine}:${row.port}` : `Local port · ${row.port}`))
-            .child(button(`address-${row.key}`, url, cx => this.activate(row,cx)))
-            .when(Boolean(row.machine && !allowed), el => el.child(div().text_color(t.dim).child("Read only · private SSH hosts only"))));
+      // Scan failures (a host offline, a slow scan) are not the user's to fix
+      // here: one quiet line, expandable, instead of red blocks.
+      .when(errors.length > 0, el => el.child(v_flex().px(12).pb(4).text_color(t.dim)
+        .child(div().id("errors-toggle").truncate().tooltip(errors.join("\n"))
+          .on_click((_e, cx) => { this.showErrors = !this.showErrors; cx.notify(); })
+          .child(`${this.showErrors ? "▾" : "▸"} ${errors.length} ${errors.length === 1 ? "host or read" : "hosts or reads"} failed`))
+        .when(Boolean(this.showErrors), el => el.children(errors.map(e => div().pl(12).child(e))))))
+      .child(v_flex().id("services-list").flex_1().min_h(0).overflow_y_scroll().px(10).pb(10).gap(1)
+        .children(groups.map(g => {
+          const shut = this.collapsed.has(g.header);
+          return v_flex().flex_none().gap(1)
+            .child(h_flex().id(`group-${g.header}`).pt(8).pb(2).gap(6).items_center().font_semibold().text_color(t.muted)
+              .on_click((_e, cx) => this.toggleGroup(g.header, cx))
+              .child(div().flex_1().min_w(0).truncate().child(`${shut ? "▸" : "▾"} ${g.header}`))
+              .child(div().flex_none().text_color(t.dim).child(String(g.rows.length))))
+            .when(!shut, el => el.children(g.rows.map(row => row.link ? this.linkCard(t, button, row) : this.serviceLine(t, button, row))));
         }))
-        .when(!rows.length, el => el.child(div().text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
+        .when(!rows.length, el => el.child(div().pt(8).text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
         .when(Boolean(browsers), el => el.child(browsers)))
-      .child(div().p(10).text_color(t.dim).child("Manual refresh · click to open or copy · panel forwards end on close, clicked-link forwards stay open"));
+      .child(div().px(10).py(6).text_color(t.dim).child("Hover for details · click to open or copy"));
   }
 }

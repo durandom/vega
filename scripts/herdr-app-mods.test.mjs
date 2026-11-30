@@ -2794,6 +2794,8 @@ test('services shows a Browsers group with colours, scope and a two-step close',
       {session:'no-owner',colour:'#3d73cc',state:'unowned',pane:null,project:null,headed:null,age:null}],
       loose:[{pid:900,headed:true,n:3}]}});
   const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  assert(JSON.stringify(h.render()).includes('Browsers (3)'));assert(!JSON.stringify(h.render()).includes('mine-live'),'collapsed by default');
+  nodes(h.render()).find(n=>n.idValue==='browsers-toggle').handlers.on_click({},h.cx);
   const text=JSON.stringify(h.render());
   assert(text.includes('Browsers'));
   assert(text.includes('mine-live'));assert(text.includes('headed'));
@@ -2983,4 +2985,23 @@ test('local, non-private and non-loopback clicks pass to the default opener', as
   const unknown=loadLink({machines:[]});
   assert.equal(await unknown.handle(click('http://localhost:5173/')),'pass');
   assert.equal(h.calls.length+unknown.calls.length,0);
+});
+
+test('services groups collapse with a count and scan errors fold into one quiet line', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[{address:'t1',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
+  h.api.focused=()=>({terminal:'t1',space:'s1'});
+  Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:['io-win: Unexpected end of JSON input','local: timeout'],rows:[
+    {key:'a',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:80,name:'web'},
+    {key:'b',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:81,name:'api'}]});
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const find=id=>nodes(h.render()).find(n=>n.idValue===id);
+  let text=JSON.stringify(h.render());
+  assert(text.includes('2 hosts or reads failed'));assert(!text.includes('"io-win: Unexpected end of JSON input"'),'errors collapsed');
+  assert(find('errors-toggle').tooltipValue.includes('io-win'));
+  find('errors-toggle').handlers.on_click({},h.cx);assert(JSON.stringify(h.render()).includes('"io-win: Unexpected end of JSON input"'));
+  const group=find('group-org/a · Main · local');assert(JSON.stringify(group).includes('"2"'),'group count');
+  assert(find('address-a'));group.handlers.on_click({},h.cx);
+  assert(!find('address-a'),'collapsed group hides its rows');
+  find('group-org/a · Main · local').handlers.on_click({},h.cx);assert(find('address-b'));
 });

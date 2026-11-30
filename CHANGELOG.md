@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 294 · 2026-11-30
+
+- feature: The Services panel shows one line per service (status dot, name :port, Forward/Stop); details are in the tooltip. Project · space groups show a count and collapse on click. Clicked-link forwards sit under their terminal's space. Scan failures are one grey, expandable line. Browsers start collapsed. macOS scans no longer use `lsof` (it hung on SMB mounts); Windows machines are skipped.
+
 ## 293 · 2026-11-30
 
 - optional: `~/.config/vega/browser-vpn.json` takes `"chromium"`, an absolute browser binary for the VPN profile only (before `CDP_CHROMIUM`). For example Helium (`brew install --cask helium-browser`) gives the VPN browser its own Dock icon; pair it with a fresh `profile` such as `~/.local/share/vega-chromium-vpn-helium`, then `vega browser vpn stop` and `start`.
