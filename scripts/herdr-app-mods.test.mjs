@@ -43,6 +43,11 @@ function load(name, {allowFocus=false,crlf=false}={}) {
   if (crlf) code=code.replace(/\r?\n/g,'\r\n');
   code=code.replace(/^import .*;\r?\n/gm,'').replace('export default class','globalThis.Mod = class');
   const context=vm.createContext(api);
+  if (name === 'vega' || name === 'vega-sidebar') {
+    const helper = fs.readFileSync(new URL('../config/herdr-app/mods/vega-sidebar/project-window.js', import.meta.url), 'utf8')
+      .replace(/^import .*;\r?\n/gm, '').replaceAll('export function', 'function');
+    vm.runInContext(helper, context);
+  }
   if(['vega-window-tabs','vega-services'].includes(name)) for(const file of name==='vega-services'?['model.js']:['navigation.js','tabs.js','diff.js']) {
     const helper=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/${file}`,import.meta.url),'utf8')
       .replace(/^import .*;\r?\n/gm,'').replaceAll('export function','function').replaceAll('export const','const');
@@ -3003,6 +3008,78 @@ function loadBeadLink({prefixes = {}, databases = {}, projects = [], badges = []
 const linkedReady = {id: 'web-app-0h4c.107', title: 'Ready issue', status: 'open', description: 'Ready details', priority: 2};
 const linkedClosed = {id: 'web-app-0h4c.108', title: 'Closed issue', status: 'closed', description: 'Closed details', priority: 1};
 const withId = (view, id) => elements(view).find(node => node.idValue === id);
+
+test('project window size cycles in place and preserves the active tab and linked bead', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+    beads: [linkedReady],
+  });
+  const latest = () => h.calls.filter(([kind]) => kind === 'open').at(-1)[1];
+  await h.handle(click(`vega-bead:${linkedReady.id}`, null));
+  const original = latest();
+  assert.deepEqual([original.width, original.height], [640, 0.7]);
+  h.setProps({...original.props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  await h.flush();
+  withId(h.render(), 'project-tab-overview').handlers.on_click(null, h.cx);
+  const sizes = [['Normal', 'Wide', 0.6, 0.8], ['Wide', 'Near full', 0.9, 0.9], ['Near full', 'Normal', 640, 0.7]];
+  for (const [current, next, width, height] of sizes) {
+    const button = withId(h.render(), 'project-size');
+    assert(texts(button).includes(current));
+    button.handlers['on_mouse_down:left'](null, h.cx);
+    assert.equal(h.calls.at(-1)[0], 'stop');
+    button.handlers.on_click(null, h.cx);
+    const resized = latest();
+    assert.equal(resized.key, original.key);
+    assert.deepEqual([resized.width, resized.height], [width, height]);
+    assert.deepEqual({...resized.props}, {...original.props, tab: 'overview', projectWindowSize: next});
+    assert.equal(h.storage.get('project-window-size'), next);
+    h.setProps({...resized.props, overlay: 'window'});
+    assert(withId(h.render(), 'project-body-overview'));
+    await h.flush();
+  }
+  assert(!h.calls.some(([kind]) => kind === 'close'));
+  withId(h.render(), 'project-tab-board').handlers.on_click(null, h.cx);
+  assert(withId(h.render(), `linked-bead-${linkedReady.id}`));
+  withId(h.render(), 'clear-linked-bead').handlers.on_click(null, h.cx);
+  withId(h.render(), 'project-size').handlers.on_click(null, h.cx);
+  assert.equal(latest().props.tab, 'board');
+  assert.equal(latest().props.bead, null);
+});
+
+test('project window opens at the viewer preference from the footer, sidebar, and bead links', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+  });
+  const footer = load('vega');
+  footer.api.shared = h.api.shared;
+  const project = 'team/web-app';
+  const latest = target => target.calls.filter(([kind]) => kind === 'open').at(-1)[1];
+  h.storage.set('project-window-size', 'invalid');
+  h.mod.openProject(project, null, 'overview', true);
+  assert.equal(latest(h).props.projectWindowSize, 'Normal');
+  h.storage.set('project-window-size', 'Wide');
+  h.mod.openProject(project, null, 'overview', true);
+  assert.equal(latest(h).props.projectWindowSize, 'Wide');
+  h.setProps({...latest(h).props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  h.api.localStorage = {getItem() { throw new Error('unavailable'); }, setItem() { throw new Error('unavailable'); }};
+  h.mod.openProject(project, null);
+  assert.equal(latest(h).props.projectWindowSize, 'Normal');
+  withId(h.render(), 'project-size').handlers.on_click(null, h.cx);
+  assert.equal(latest(h).key, 'vega-project-follow');
+  assert.equal(latest(h).props.projectWindowSize, 'Near full');
+  footer.mod.ctx = {project, uac: {address: 't7'}};
+  footer.mod.openProject('overview');
+  h.mod.openProject(project, null);
+  assert.equal(latest(h).props.projectWindowSize, 'Near full');
+  await h.handle(click(`vega-bead:${linkedReady.id}`, null));
+  for (const target of [footer, h]) {
+    const spec = latest(target);
+    assert.equal(spec.key, `vega-project-${project}`);
+    assert.deepEqual([spec.width, spec.height], [0.9, 0.9]);
+  }
+});
 
 test('bead links open the remote Board with the worktree bead expanded and highlighted', async () => {
   const h = loadBeadLink({

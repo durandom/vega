@@ -1041,6 +1041,12 @@ fn app_layout_selects_once_via_supported_command_and_rejects_false_success() {
         fs::read_to_string(home.join("mods/vega-sidebar/pin.svg")).unwrap(),
         sources::default("herdr-app/mods/vega-sidebar/pin.svg").unwrap()
     );
+    for name in ["vega", "vega-sidebar"] {
+        assert_eq!(
+            fs::read_to_string(home.join("mods").join(name).join("project-window.js")).unwrap(),
+            sources::default("herdr-app/mods/vega-sidebar/project-window.js").unwrap()
+        );
+    }
     for file in [
         "main.js",
         "mod.json",

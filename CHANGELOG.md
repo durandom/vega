@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 303 · 2026-11-30
+
+- feature: The herdr-app project window can cycle through Normal, Wide, and Near full sizes from its title bar. The active tab and linked bead stay selected, and the footer, sidebar, and bead links reuse your size preference. Apply the updated mods with `vega config apply herdr-app`.
+
 ## 302 · 2026-11-30
 
 - feature: Ctrl/Cmd-click a bead link in herdr-app to open the project's Board and pin the expanded bead, including closed beads. Links reuse the project window, and the × beside Linked clears the pin.

@@ -172,9 +172,15 @@ const MOD_FILES: [&str; 2] = ["main.js", "mod.json"];
 
 fn mod_files(name: &str) -> &[&str] {
     if name == "vega" {
-        &["main.js", "mod.json", "lock.svg"]
+        &["main.js", "mod.json", "lock.svg", "project-window.js"]
     } else if name == "vega-sidebar" {
-        &["main.js", "link.js", "mod.json", "pin.svg"]
+        &[
+            "main.js",
+            "link.js",
+            "mod.json",
+            "pin.svg",
+            "project-window.js",
+        ]
     } else if name == "vega-window-tabs" {
         &[
             "main.js",
@@ -254,7 +260,13 @@ pub fn plan(ctx: &crate::Ctx, unit: crate::Unit) -> Result<crate::Plan, String> 
         let dir = home(&ctx.env).join("mods").join(mod_name);
         let files = mod_files(mod_name);
         for name in files {
-            let src = sources::get(&ctx.env, &format!("herdr-app/mods/{mod_name}/{name}"))?;
+            // Herdr resolves imports inside each mod directory.
+            let source_mod = if *name == "project-window.js" {
+                "vega-sidebar"
+            } else {
+                mod_name
+            };
+            let src = sources::get(&ctx.env, &format!("herdr-app/mods/{source_mod}/{name}"))?;
             p.files.push(whole(dir.join(name), src.text.clone())?);
             p.sources.push(src);
         }

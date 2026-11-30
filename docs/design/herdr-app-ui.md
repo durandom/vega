@@ -143,7 +143,7 @@ password is typed only there, without echo, never in argv), waits for Enter, the
 echo off, retries on a failure after the next Enter, and on success says so and waits for the
 window to be closed.
 
-Development stays in the worktree: run `herdr-app check config/herdr-app/mods/vega` and
+Development stays in the worktree: run `nice -n 10 scripts/check-mods.sh` and
 `node --test scripts/herdr-app-mods.test.mjs`. For a live tour use an isolated `HERDR_APP_HOME`
 and scratch hc core as in [slice 5b verification](#slice-5b-verification-2026-11-07), with fake
 keychain data and a harmless terminal script. Never copy mods into the user's app home or apply
@@ -494,6 +494,12 @@ context, the project window holds details and actions.
   pinned (key `vega-project-<project id>`, one window per project) and follow (key
   `vega-project-follow`; each second the window reopens in place on the focused terminal's
   project, keeping the tab). The window owns a focus handle so Esc closes it.
+  The size button cycles Normal (640 px × 70%), Wide (60% × 80%), and Near full (90% × 90%).
+  It reopens the same key with the active tab and linked bead. The viewer's preference is
+  stored in localStorage and shared across the footer, sidebar, and bead link handler.
+  The sizing helper lives in `vega-sidebar/project-window.js` and is also staged in the
+  `vega` mod directory because Herdr resolves imports within each mod. Remove the toggle
+  when [herdr-app #353](https://github.com/herdrdev/herdr-app/issues/353) ships native resizing.
   Tabs: Overview (UAC, needs-you tiles, beads counts, sentinels with beads, CI watches,
   capacity bars), Board (linked bead and expandable in progress / ready / blocked rows from `bd`),
   Decisions (answer via `vega uac answer`, dismiss via `bd close --reason`), Asks
