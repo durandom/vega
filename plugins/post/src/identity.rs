@@ -90,6 +90,10 @@ pub enum Action {
         /// completed owners' UACs and pins drift once writers resume
         #[arg(long)]
         host: Vec<String>,
+        /// A planned host that is switched off for good (e.g. io, WSL off since
+        /// 2026-11-27): not required to publish; an error if it is live after all
+        #[arg(long)]
+        retired: Vec<String>,
     },
     /// Restore this host's journal; writers must stay stopped until old deploy
     Rollback,
@@ -684,7 +688,7 @@ fn run_inner(action: Action) -> Result<(), String> {
             );
             Ok(())
         }
-        Action::Verify { host } => {
+        Action::Verify { host, retired } => {
             let root = crate::service::state_dir().map_err(|e| e.message)?;
             let bundle: Bundle = read(&root.join(BUNDLE))?;
             let plans = projection_hosts(&bundle, &host)?;
@@ -692,13 +696,16 @@ fn run_inner(action: Action) -> Result<(), String> {
                 let c = vega_registry::connect("identity verify").await?;
                 let kv = vega_registry::bucket(&c).await?;
                 let entries = raw_entries(&kv).await?;
-                verify_deployment(&entries, &bundle, now(), completed(&root, &crate::host())?)?;
+                verify_deployment(&entries, &bundle, now(), completed(&root, &crate::host())?, &retired)?;
                 for p in &plans {
                     p.registry.verify(&c, &kv).await?;
                 }
                 Ok::<_, String>(())
             })?;
             println!("identity: all planned owners publish v2; no legacy keys remain");
+            if !retired.is_empty() {
+                println!("retired (not required to publish): {}", retired.join(", "));
+            }
             if !host.is_empty() {
                 println!("projection: verified for {}", host.join(", "));
             }
@@ -1422,7 +1429,11 @@ fn verify_deployment(
     bundle: &Bundle,
     now: i64,
     completed: bool,
+    retired: &[String],
 ) -> Result<(), String> {
+    if let Some(h) = retired.iter().find(|h| !bundle.hosts.iter().any(|p| &p.host == *h)) {
+        return Err(format!("retired host {h} is not in the audited bundle"));
+    }
     validate_bundle(
         bundle,
         &bundle
@@ -1434,6 +1445,15 @@ fn verify_deployment(
     check_live(entries, bundle, now, completed, completed)?;
     reject_legacy(entries)?;
     for p in bundle.hosts.iter().filter(|p| !p.inbox_only) {
+        if retired.contains(&p.host) {
+            let live = entries.get(&vega_registry::beat_key(&p.host)).is_some_and(|b| {
+                b["at"].as_i64().is_some_and(|at| now - at <= vega_registry::FRESH.as_secs() as i64)
+            });
+            if live {
+                return Err(format!("{} is marked retired but publishes a fresh beat", p.host));
+            }
+            continue;
+        }
         let beat = entries
             .get(&vega_registry::beat_key(&p.host))
             .ok_or_else(|| format!("{} has not republished", p.host))?;
@@ -1629,7 +1649,7 @@ mod tests {
     fn old_or_unplanned_offline_host_cannot_rejoin_and_completion_needs_every_owner() {
         let b = bundle(fixture("a", "p1"));
         let mut entries = BTreeMap::from([("a.beat".into(), json!({"schema":2,"at":100}))]);
-        verify_deployment(&entries, &b, 100, false).unwrap();
+        verify_deployment(&entries, &b, 100, false, &[]).unwrap();
         let (legacy, value) = b.hosts[0].registry.backup.first_key_value().unwrap();
         entries.insert(legacy.clone(), value.clone());
         check_live(&entries, &b, 100, false, false).unwrap(); // migration may see planned legacy
@@ -1641,9 +1661,28 @@ mod tests {
         entries.insert("a.beat".into(), json!({"at":100}));
         assert!(check_live(&entries, &b, 100, false, false).is_err());
         entries.insert("a.beat".into(), json!({"schema":2,"at":1}));
-        assert!(verify_deployment(&entries, &b, 1000, false).is_err());
+        assert!(verify_deployment(&entries, &b, 1000, false, &[]).is_err());
         entries.insert("unplanned.uac.old".into(), json!({"project":"/old"}));
         assert!(check_live(&entries, &b, 1000, false, false).is_err());
+    }
+
+    #[test]
+    fn retired_host_is_skipped_only_while_it_stays_offline() {
+        // io (WSL on io-win) is off for good since 2026-11-27 (orr-l6c9).
+        let mut b = bundle(fixture("a", "p1"));
+        let mut io = fixture("io", "p2");
+        // A second host claiming no project (no duplicate claim with "a").
+        io.registry = RegistryPlan::prepare("io", &BTreeMap::new(), &BTreeMap::new(), BTreeMap::new()).unwrap();
+        io.original = Snapshot::new();
+        io.writes = Snapshot::new();
+        io.mappings.clear();
+        b.hosts.push(io);
+        let mut entries = BTreeMap::from([("a.beat".into(), json!({"schema":2,"at":100}))]);
+        assert!(verify_deployment(&entries, &b, 100, false, &[]).unwrap_err().contains("io"));
+        verify_deployment(&entries, &b, 100, false, &["io".into()]).unwrap();
+        assert!(verify_deployment(&entries, &b, 100, false, &["nope".into()]).unwrap_err().contains("not in the audited bundle"));
+        entries.insert("io.beat".into(), json!({"schema":2,"at":100}));
+        assert!(verify_deployment(&entries, &b, 100, false, &["io".into()]).unwrap_err().contains("marked retired"));
     }
 
     #[test]
@@ -1674,7 +1713,7 @@ mod tests {
             ("io-win.beat".into(), json!({"schema":2,"at":100})),
         ]);
         assert!(check_live(&entries, &b, 100, false, false).is_err());
-        verify_deployment(&entries, &b, 100, true).unwrap();
+        verify_deployment(&entries, &b, 100, true, &[]).unwrap();
         for beat in [json!({"at":100}), json!({"schema":1,"at":100}), json!({"schema":3,"at":100})] {
             entries.insert("io-win.beat".into(), beat);
             assert!(check_live(&entries, &b, 100, true, true).is_err());
@@ -1686,7 +1725,7 @@ mod tests {
             entries.remove(key);
         }
         entries.remove("a.beat");
-        assert!(verify_deployment(&entries, &b, 100, true).is_err());
+        assert!(verify_deployment(&entries, &b, 100, true, &[]).is_err());
     }
 
     #[test]
