@@ -3092,6 +3092,34 @@ test('bead links resolve against registered prefixes on either machine', async (
   }
 });
 
+test('bead links use the clicked terminal project label for a worktree without a local badge', async () => {
+  const project = 'team/web-app';
+  const h = loadBeadLink({
+    prefixes: {'ganymede:/worktree': 'web-app', 'local:/main': 'web-app'},
+    projects: [{project, checkout: '/main'}],
+  });
+  const c = click(`vega-bead:${linkedReady.id}`);
+  c.source.cwd = '/worktree';
+  h.api.terminals = () => [{address: c.source.terminal, labels: {'vega.project-id': project}}];
+  assert.equal(await h.handle(c), 'handled');
+  const { props } = h.calls.at(-1)[1];
+  assert.equal(props.projectConfig, project);
+  assert.equal(props.boardSource.machine, 'ganymede');
+  assert.equal(props.boardSource.checkout, '/worktree');
+
+  h.api.terminals = () => [];
+  assert.equal(await h.handle(c), 'handled');
+  const fallback = h.calls.at(-1)[1].props;
+  assert.equal(fallback.projectConfig, project);
+  assert.equal(fallback.boardSource.machine, null);
+  assert.equal(fallback.boardSource.checkout, '/main');
+
+  const unregistered = loadBeadLink({prefixes: {'ganymede:/worktree': 'web-app'}});
+  assert.equal(await unregistered.handle(c), 'handled');
+  assert.equal(unregistered.calls.at(-1)[0], 'toast');
+  assert.match(unregistered.calls.at(-1)[1].body, /No reachable project uses the Beads prefix/);
+});
+
 test('bead links toast for invalid or unresolved links and show lookup failures on the Board', async () => {
   const unknown = loadBeadLink();
   assert.equal(await unknown.handle(click('https://example.com/')), 'pass');

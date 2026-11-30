@@ -387,6 +387,7 @@ and displays an expanded Linked row with its status, including for closed beads.
 It highlights the matching row if it also appears below. The × beside Linked
 clears the pin, and clicking another link for the same project replaces it. Invalid
 or unresolved links show a toast. A failed bead lookup appears in the Linked section.
+Click the link again to retry that lookup.
 
 The inbox closes itself on refresh when its selected project has no decision
 cards and no live waiting panes. Unrelated projects do not keep a filtered window
