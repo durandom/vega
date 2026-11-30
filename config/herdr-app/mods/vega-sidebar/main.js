@@ -1470,6 +1470,15 @@ export default class Agents extends View {
     cycleProjectWindow({ ...project, tab: this.currentTab(), bead: this.linkedBead?.id ?? null });
   }
 
+  titleIcon(t, id, icon, tip, action, color = null) {
+    return div().id(id).flex_none().p(3).rounded(4).cursor_pointer().text_color(color ?? t.dim)
+      .hover(s => s.bg(t.hover).text_color(color ?? t.foreground))
+      .tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(); })
+      .child(svg(icon).size(14));
+  }
+
   projectOverlay(t) {
     const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
@@ -1485,14 +1494,14 @@ export default class Agents extends View {
         .child(div().font_semibold().child(name))
         .child(div().min_w(0).text_size(11).text_color(t.dim).truncate().child(props().projectConfig))
         .child(div().flex_1())
-        .child(stop(div().id("project-size").flex_none().px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
-          .tooltip("Cycle window size: Normal, Wide, Near full")
-          .on_click(() => this.cycleProjectSize()).child(props().projectWindowSize ?? "Normal")))
-        .child(stop(div().id("project-pin").flex_none().px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
-          .tooltip(props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus")
-          .on_click(() => this.togglePin()).child(props().follow ? "↺ follow" : "📌 pinned")))
-        .child(stop(div().id("close-project").flex_none().px(6).py(2).rounded(4).cursor_pointer()
-          .tooltip("Close (Esc)").on_click(() => closeOverlay(props().overlay)).child("✕"))))
+        // Icon buttons styled like the built-in pane header (mods/pane: p 3, rounded 4, 14px icons).
+        .child(h_flex().gap(2).items_center()
+          .child(this.titleIcon(t, "project-size", props().projectWindowSize === "Near full" ? "mods/pane/unzoom.svg" : "mods/pane/zoom.svg",
+            `Window size: ${props().projectWindowSize ?? "Normal"} (click: Normal, Wide, Near full)`, () => this.cycleProjectSize()))
+          .child(this.titleIcon(t, "project-pin", props().follow ? "mods/workspace-chrome/pin-off.svg" : "mods/workspace-chrome/pin.svg",
+            props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus",
+            () => this.togglePin(), props().follow ? null : t.accent))
+          .child(this.titleIcon(t, "close-project", "mods/pane/close.svg", "Close (Esc)", () => closeOverlay(props().overlay)))))
       .child(h_flex().gap(8).children(PROJECT_TABS.map(item => div().id(`project-tab-${item.id}`)
         .px(8).py(5).rounded(6).cursor_pointer().when(item.id === tab.id, el => el.bg(t.raised))
         .on_click((_e, cx) => { this.projectTab = item.id; if (item.id === "models") cx.spawn(cx => this.readModels(cx)); if (item.id === "board") cx.spawn(cx => this.readBoard(cx)); if (item.id === "notes") cx.spawn(cx => this.readNotes(cx)); cx.notify(); })

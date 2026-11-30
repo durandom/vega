@@ -3025,7 +3025,7 @@ test('project window size cycles in place and preserves the active tab and linke
   const sizes = [['Normal', 'Wide', 0.6, 0.8], ['Wide', 'Near full', 0.9, 0.9], ['Near full', 'Normal', 640, 0.7]];
   for (const [current, next, width, height] of sizes) {
     const button = withId(h.render(), 'project-size');
-    assert(texts(button).includes(current));
+    assert(button.tooltipValue.includes(`Window size: ${current}`));
     button.handlers['on_mouse_down:left'](null, h.cx);
     assert.equal(h.calls.at(-1)[0], 'stop');
     button.handlers.on_click(null, h.cx);
