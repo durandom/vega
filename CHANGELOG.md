@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 293 · 2026-11-30
+
+- optional: `~/.config/vega/browser-vpn.json` takes `"chromium"`, an absolute browser binary for the VPN profile only (before `CDP_CHROMIUM`). For example Helium (`brew install --cask helium-browser`) gives the VPN browser its own Dock icon; pair it with a fresh `profile` such as `~/.local/share/vega-chromium-vpn-helium`, then `vega browser vpn stop` and `start`.
+
 ## 292 · 2026-11-30
 
 - feature: Ctrl/Cmd-clicking a `localhost`/`127.0.0.1` URL in a terminal on another private machine forwards that port over SSH (same local port when free) and opens it here. The Services panel lists these under "Clicked links" with Stop; they stay open until stopped. Needs herdr-app 0.1.17+.
