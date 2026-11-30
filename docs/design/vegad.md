@@ -642,14 +642,13 @@ reported, waiting and held children do not inflate that set.
 2. M2 (done, vega-lhc.20/.21/.23): `vega post done --outcome`, attention in vegad, waking the parent,
    the attention column and next commands in `vega uac`, quiet UAC, `vega uac status`, `ask`/gather.
 3. M3 (done, vega-lhc.25, vega-lhc.18): `vega mux send` through post (with `--now` and the direct
-   fallback), one-line footer; the command channel `vega post cmd` (`open` handler: vega-6qj).
+   fallback), one-line footer, and the `vega post cmd` command channel.
 4. M4 (done, vega-lhc.12): registry in NATS KV with reconcile (crates/vega-registry), supervision,
    `uac claim` and `adopt --machine` across machines; sidebar metadata; the herdr startup hook.
 
-Live on titan after the Slayer applies the regenerated auth config (commands + registry rights,
-`--cmd-grant puck=vega.cmd.proteus.open.puck`) and runs `vega post provision registry`; until
-then every vegad logs "commands: not served" and "registry: off" and keeps mail and local
-supervision running.
+vegad uses the command and registry rights in titan's authorization. Until those rights and
+the provisioned registry are available, it logs "commands: not served" and "registry: off"
+and keeps mail and local supervision running.
 
 ## Registry (M4)
 

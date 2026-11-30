@@ -173,11 +173,11 @@ enum Cmd {
     },
     /// Send a command to another machine's vegad and wait for its answer (JSON on stdin)
     #[command(
-        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: open, orchestration (authenticated wait updates), notify (origin ask ack/resolve), lanista (relay host pins), keychain and badges (validated inbox-only status relays).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"kind\":\"open\",\"choice\":\"vscode\",\"path\":\"/Users/me/src/x/README.md\"}' | vega post cmd open --to proteus",
+        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: orchestration (authenticated wait updates), notify (origin ask ack/resolve), lanista (relay host pins), keychain and badges (validated inbox-only status relays).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"id\":123,\"ack\":true}' | vega post cmd notify --to proteus",
         name = "cmd"
     )]
     Command {
-        /// Command kind, e.g. open
+        /// Command kind, e.g. notify
         kind: String,
         /// Target host
         #[arg(long)]
