@@ -889,7 +889,8 @@ case "$1" in
     echo status >> "$HERDR_APP_HOME/layout-calls"
     if test -f "$HERDR_APP_HOME/layout-error"; then echo '{"layout":"vega","errors":["rejected update"]}'; exit 0; fi
     if test -f "$HERDR_APP_HOME/offline"; then echo '{"error":"not running"}'; exit 1; fi
-    if test -f "$HERDR_APP_HOME/selected"; then echo '{"layout":"vega","errors":[]}'
+    if test -f "$HERDR_APP_HOME/selected" && test -f "$HERDR_APP_HOME/machine-offline"; then echo '{"layout":"vega","errors":["layout io: cannot reach io-wsl: ssh: timeout"]}'
+    elif test -f "$HERDR_APP_HOME/selected"; then echo '{"layout":"vega","errors":[]}'
     else echo '{"layout":"main","errors":[]}'; fi;;
   do)
     echo "$*" >> "$HERDR_APP_HOME/layout-calls"
@@ -1226,6 +1227,32 @@ fn app_first_layout_apply_retries_fresh_mod_discovery() {
     );
     let calls = fs::read_to_string(home.join("layout-calls")).unwrap();
     assert_eq!(calls.matches("do layout.switch --name vega").count(), 2);
+    assert!(home.join("selected").exists());
+}
+
+#[test]
+fn app_layout_accepts_an_offline_machine_error() {
+    let (d, mut ctx) = setup();
+    ctx.herdr_app = fake_app(d.path());
+    let home = herdr_app::home(&ctx.env);
+    fs::create_dir_all(&home).unwrap();
+    let managed = BTreeSet::new();
+    for unit in [
+        Unit::HerdrAppMods,
+        Unit::HerdrAppSidebar,
+        Unit::HerdrAppInbox,
+        Unit::HerdrAppWindowTabs,
+        Unit::HerdrAppTabs,
+        Unit::HerdrAppPane,
+        Unit::HerdrAppServices,
+    ] {
+        assert_eq!(apply(&ctx, unit, &managed).kind(), "written");
+    }
+    fs::write(home.join("machine-offline"), "").unwrap();
+    assert_eq!(
+        apply(&ctx, Unit::HerdrAppLayouts, &managed).kind(),
+        "written"
+    );
     assert!(home.join("selected").exists());
 }
 

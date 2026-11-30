@@ -382,7 +382,7 @@ test('tabs follow the leading agent live title and preserve custom names and gen
   assert.equal(title(),'tb42','explicit names resembling old automatic IDs stay');
 });
 
-test('tabs recover invalid saved panels and retain the Services choice per space',()=>{
+test('tabs recover invalid saved panels, retain the panel choice per space and toggle the Services column',()=>{
   for(const saved of ['{bad','null','[]','"text"','42','false',null]) {
     const h=load('vega-tabs');
     if(saved!==null) h.storage.set('panels',saved);
@@ -391,16 +391,22 @@ test('tabs recover invalid saved panels and retain the Services choice per space
     h.render();
   }
   const h=load('vega-tabs');
-  h.storage.set('panels','{"s1":"services"}');
+  h.storage.set('panels','{"s1":"changes"}');
   h.api.spaces=()=>[{id:'s1',active:true,tabs:[]}];
-  h.api.layout=()=>({children:[{id:'panel',hidden:true},{id:'panel-body',active:'files'},{id:'services'}]});
-  h.state.set('workspace.panels',[]);
+  const dock={id:'services-dock',hidden:false};
+  h.api.layout=()=>({children:[{id:'panel',hidden:true},{id:'panel-body',active:'files'},dock]});
   h.mod.init();
-  const tree=h.render();
-  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.select'&&c[2].child==='services'));
+  let tree=h.render();
+  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.select'&&c[2].child==='changes'));
   assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.show'&&c[2].id==='panel'));
-  assert(elements(tree).some(n=>n.idValue==='panel-services'));
-  assert.equal(JSON.parse(h.storage.get('panels')).s1,'services','pending restore is not overwritten');
+  assert.equal(JSON.parse(h.storage.get('panels')).s1,'changes','pending restore is not overwritten');
+  // The Services column is independent of the per-space panel: its button only hides or shows it.
+  h.calls.length=0;
+  elements(tree).find(n=>n.idValue==='panel-services').handlers.on_click();
+  assert.deepEqual(h.calls.filter(c=>c[0]==='run').map(c=>[c[1],c[2].id]),[['layout.hide','services-dock']]);
+  dock.hidden=true;h.calls.length=0;tree=h.render();
+  elements(tree).find(n=>n.idValue==='panel-services').handlers.on_click();
+  assert.deepEqual(h.calls.filter(c=>c[0]==='run').map(c=>[c[1],c[2].id]),[['layout.show','services-dock']]);
 });
 
 test('tabs wheel notches switch once and smooth swipes accumulate with pacing and resets',()=>{
@@ -2919,7 +2925,7 @@ test('clicked-link forwards sit under their space and fold the scanned row of th
   Object.assign(h.mod,{rows:[scanned],errors:[],forwards:new Map(),pending:new Set(),targets:new Map([['ganymede','ganymede']])});
   h.state.set('vega.services.links',{'ganymede|127.0.0.1|5173':{id:'1',local:5173,machine:'ganymede',host:'127.0.0.1',port:5173,url:'http://localhost:5173/',terminal:'ganymede/t8f',space:'ganymede/s1'}});
   const text=JSON.stringify(h.render());
-  assert(text.includes('org/a · Rally · ganymede'));
+  assert(text.includes('"org/a"'));assert(text.includes('Rally · ganymede'));
   assert(text.includes('Vite :5173')); assert(text.includes('Forwarded · clicked link in ganymede/t8f'));
   assert(!text.includes('address-scan-5173'),'scanned row is folded into the link row');
   assert(!text.includes('Clicked links'));
@@ -2987,21 +2993,27 @@ test('local, non-private and non-loopback clicks pass to the default opener', as
   assert.equal(h.calls.length+unknown.calls.length,0);
 });
 
-test('services groups collapse with a count and scan errors fold into one quiet line', () => {
+test('services lists every project, expands the focused one and folds scan errors into one quiet line', () => {
   const h=load('vega-services');
-  h.api.terminals=()=>[{address:'t1',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
-  h.api.focused=()=>({terminal:'t1',space:'s1'});
+  h.api.terminals=()=>[{address:'t1',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
+    {address:'t2',state:'live',labels:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
+  let focus={terminal:'t1',space:'s1'};h.api.focused=()=>focus;
   Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:['io-win: Unexpected end of JSON input','local: timeout'],rows:[
     {key:'a',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:80,name:'web'},
-    {key:'b',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:81,name:'api'}]});
+    {key:'a2',project:'org/a',space:'s3',spaceName:'Side',host:'127.0.0.1',port:81,name:'api'},
+    {key:'b',project:'org/b',space:'s2',spaceName:'Other',host:'127.0.0.1',port:82,name:'db'}]});
   const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
   const find=id=>nodes(h.render()).find(n=>n.idValue===id);
   let text=JSON.stringify(h.render());
   assert(text.includes('2 hosts or reads failed'));assert(!text.includes('"io-win: Unexpected end of JSON input"'),'errors collapsed');
   assert(find('errors-toggle').tooltipValue.includes('io-win'));
   find('errors-toggle').handlers.on_click({},h.cx);assert(JSON.stringify(h.render()).includes('"io-win: Unexpected end of JSON input"'));
-  const group=find('group-org/a · Main · local');assert(JSON.stringify(group).includes('"2"'),'group count');
-  assert(find('address-a'));group.handlers.on_click({},h.cx);
-  assert(!find('address-a'),'collapsed group hides its rows');
-  find('group-org/a · Main · local').handlers.on_click({},h.cx);assert(find('address-b'));
+  assert(find('group-org/b'),'other projects stay listed');assert(!find('address-b'),'but collapsed');
+  assert(JSON.stringify(find('group-org/a')).includes('"2"'),'project count');
+  assert(find('address-a')&&find('address-a2'));assert(text.includes('Main · local')&&text.includes('Side · local'));
+  find('group-org/a').handlers.on_click({},h.cx);assert(!find('address-a'),'a click collapses the focused project');
+  find('group-org/b').handlers.on_click({},h.cx);assert(find('address-b'),'and expands another');
+  focus={terminal:'t2',space:'s2'};h.render();focus={terminal:'t1',space:'s1'};
+  assert(find('address-a'),'focus returning to a project expands it again');
+  assert.equal(h.calls.length,0);
 });

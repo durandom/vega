@@ -55,13 +55,18 @@ class GeneratorTest(unittest.TestCase):
                 {"id": "spaces", "content": {"mod": "spaces"}},
                 {"id": "sidebar-footer"},
                 {"id": "tabs", "content": {"mod": "tabs"}},
-                {"id": "panel-body", "type": "stack", "children": []},
+                {"id": "work-body", "type": "row", "children": [
+                    {"id": "panel", "type": "column", "children": [{"id": "panel-body", "type": "stack", "children": []}]}]},
                 {"content": {"tab": "active", "pane": {"header": {"content": {"mod": "pane"}}}}}]}
             (home / "layouts/main.json").write_text(json.dumps(main))
             (home / "installed.json").write_text('{"layout:main":{"json":"hash"}}')
             result = json.loads(generator.generate(home, "0.1.15"))
             self.assertEqual(result["children"][2]["content"]["mod"], "vega-tabs")
-            self.assertEqual(result["children"][3]["children"][0]["content"]["mod"], "vega-services")
+            dock = result["children"][3]["children"][1]
+            self.assertEqual(dock["id"], "services-dock", "services sits beside the panel, always open")
+            self.assertEqual(dock["children"][0]["content"]["mod"], "vega-services")
+            self.assertEqual(result["children"][3]["children"][0]["children"][0]["children"], [], "not in the panel stack")
+            self.assertEqual(result["link_handlers"], ["vega-services"])
             self.assertEqual(result["children"][4]["content"]["pane"]["header"]["content"]["mod"], "vega-pane")
 
 

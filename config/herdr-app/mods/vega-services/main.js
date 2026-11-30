@@ -38,7 +38,7 @@ export default class Services extends View {
   init(_props, cx) {
     this.showAgentPorts = false;
     this.rows = []; this.errors = []; this.forwards = new Map(); this.pending = new Set();
-    this.collapsed = new Set(); this.showErrors = false; this.showBrowsers = false;
+    this.opened = new Map(); this.showErrors = false; this.showBrowsers = false;
     this.browsers = null; this.browserError = null; this.browserClosing = new Set(); this.browserConfirm = new Set();
     this.owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     this.next = 0; this.targets = new Map();
@@ -203,8 +203,10 @@ export default class Services extends View {
     const action = (f || (allowed && !row.gone)) ? button(`forward-${row.key}`, busy ? "Working…" : f ? f.row?.also_forward?.length ? "Stop bundle" : "Stop" : "Forward", cx => this.toggle(row, cx)) : null;
     return this.line(t, `address-${row.key}`, color, `${row.title || row.name} :${row.port}`, tip, cx => this.activate(row, cx), action);
   }
-  toggleGroup(key, cx) {
-    if (this.collapsed.has(key)) this.collapsed.delete(key); else this.collapsed.add(key);
+  // Projects open by focus, like the left sidebar: the focused project (all
+  // for a focused uber) is expanded; a click overrides until focus returns.
+  toggleGroup(key, open, cx) {
+    this.opened.set(key, !open);
     cx.notify();
   }
   async close() {
@@ -295,23 +297,26 @@ export default class Services extends View {
   }
   render() {
     const t = theme();
-    this.collapsed ??= new Set();
+    this.opened ??= new Map();
     const button = (id, text, action) => div().id(id).flex_none().px(7).py(1).rounded(4).text_color(t.accent).hover(s => s.bg(t.hover))
       .on_mouse_down("left", (_e,cx) => cx.stop_propagation()).on_click((_e,cx) => action(cx)).child(text);
-    const scope = selectedProject(focused(), terminals());
+    const focus = focused(), scope = selectedProject(focus, terminals());
+    if (scope.project !== this.focusProject) { this.focusProject = scope.project; this.opened.delete(scope.project); }
     const linkRows = this.linkRows(this.rows);
     const folded = new Set(linkRows.map(r => r.match?.key).filter(Boolean));
-    const inScope = row => row.global || scope.all || (scope.project && row.project === scope.project);
-    const rows = [...this.rows.filter(row => !folded.has(row.key) && inScope(row) && (this.showAgentPorts || !row.agent || row.title || this.forwards.has(row.key))),
-      ...linkRows.filter(inScope)];
+    // Every project is listed (the column stays open); focus decides what is expanded.
+    const rows = [...this.rows.filter(row => !folded.has(row.key) && (this.showAgentPorts || !row.agent || row.title || this.forwards.has(row.key))),
+      ...linkRows];
     // Scanned rows arrive sorted from refresh; place link rows by the same order.
     if (linkRows.length) rows.sort((a,b) => a.project.localeCompare(b.project) || a.space.localeCompare(b.space) || a.port - b.port);
     const groups = [];
     for (const row of rows) {
-      const header = row.global ? "Global services (owner unknown)" : `${row.project} · ${row.spaceName} · ${row.machine ?? "local"}`;
-      if (groups.at(-1)?.header !== header) groups.push({header, rows: []});
-      groups.at(-1).rows.push(row);
+      const project = row.global ? "Global services (owner unknown)" : row.project;
+      let g = groups.find(x => x.project === project);
+      if (!g) groups.push(g = {project, global: Boolean(row.global), rows: []});
+      g.rows.push(row);
     }
+    groups.sort((a, b) => Number(b.global) - Number(a.global));
     const browsers = this.browserSection(t, scope);
     const errors = [...this.errors, ...(this.browserError ? [`browsers: ${this.browserError}`] : [])];
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
@@ -327,15 +332,25 @@ export default class Services extends View {
         .when(Boolean(this.showErrors), el => el.children(errors.map(e => div().pl(12).child(e))))))
       .child(v_flex().id("services-list").flex_1().min_h(0).overflow_y_scroll().px(10).pb(10).gap(1)
         .children(groups.map(g => {
-          const shut = this.collapsed.has(g.header);
+          const current = !g.global && (scope.all || g.project === scope.project);
+          const open = this.opened.get(g.project) ?? (g.global || current);
+          let sub = "";
           return v_flex().flex_none().gap(1)
-            .child(h_flex().id(`group-${g.header}`).pt(8).pb(2).gap(6).items_center().font_semibold().text_color(t.muted)
-              .on_click((_e, cx) => this.toggleGroup(g.header, cx))
-              .child(div().flex_1().min_w(0).truncate().child(`${shut ? "▸" : "▾"} ${g.header}`))
+            .child(h_flex().id(`group-${g.project}`).pt(8).pb(2).gap(6).items_center().font_semibold()
+              .text_color(current ? t.foreground : t.muted)
+              .on_click((_e, cx) => this.toggleGroup(g.project, open, cx))
+              .child(div().flex_none().text_color(current ? t.accent : t.dim).child(open ? "▾" : "▸"))
+              .child(div().flex_1().min_w(0).truncate().child(g.project))
               .child(div().flex_none().text_color(t.dim).child(String(g.rows.length))))
-            .when(!shut, el => el.children(g.rows.map(row => row.link ? this.linkCard(t, button, row) : this.serviceLine(t, button, row))));
+            .when(open, el => el.children(g.rows.flatMap(row => {
+              const label = g.global ? null : `${row.spaceName} · ${row.machine ?? "local"}`;
+              const changed = label && label !== sub; sub = label ?? sub;
+              const here = focus?.space && row.space === focus.space;
+              const line = row.link ? this.linkCard(t, button, row) : this.serviceLine(t, button, row);
+              return changed ? [div().pl(14).pt(2).text_size(11).text_color(here ? t.accent : t.dim).child(label), line] : [line];
+            })));
         }))
-        .when(!rows.length, el => el.child(div().pt(8).text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
+        .when(!rows.length, el => el.child(div().pt(8).text_color(t.dim).child("No services found. Refresh after starting a service.")))
         .when(Boolean(browsers), el => el.child(browsers)))
       .child(div().px(10).py(6).text_color(t.dim).child("Hover for details · click to open or copy"));
   }

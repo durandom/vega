@@ -614,8 +614,9 @@ until the reviewed profile is installed/applied and the local overlay reset.
 
 ## Services right panel (vega-0h4c.95)
 
-`vega-services` is a child of `panel-body` beside Files and Changes, toggled by
-vega-tabs. Apply its new `herdr-app.vega-services` whole-folder config unit before
+`vega-services` is its own column (`services-dock`, 260 px) right of the
+Files/Changes panel and always open, like the sidebar on the left; the Services
+button in vega-tabs only hides and shows that column. Apply its new `herdr-app.vega-services` whole-folder config unit before
 the layout; no shipped layout or mod is edited in place. The original small
 implementation and prior-art licenses are documented in its UPSTREAM.md.
 
@@ -632,11 +633,15 @@ input signature. Colours and the headed-window mark come from vega-browser
 ([browser.md](browser.md), phase 2).
 
 On first show and explicit Refresh it snapshots listeners (`ss -tlnpH` on Linux,
-`lsof` on macOS), parent PIDs and listener cwds through `exec` on each space’s hc
+`netstat` plus libproc on macOS, since `lsof` hangs on SMB mounts; Windows is skipped), parent PIDs and listener cwds through `exec` on each space’s hc
 machine. Python 3 plus ps and ss/lsof are required there. The panel groups by
 `vega.project-id` (a UAC’s label wins within its space), space and machine.
-Only the focused project's services appear, across all its machines/spaces;
-the focused live `vega.role=uber` terminal alone enables the unscoped list.
+Every project is listed with a count; the focused project is expanded and
+highlighted (its focused space's sub-header too), others are collapsed, and a
+focused live `vega.role=uber` terminal expands all. A click on a project header
+overrides that until focus returns to the project. One line per service (status
+dot, name :port, Forward/Stop), details in the tooltip; scan errors are one grey,
+expandable line.
 Project resolution follows sidebar identity rules: full IDs, unambiguous legacy
 names, UAC space labels and live ancestors. An unresolved focus shows only
 registrations with no resolvable project in the labelled global group.

@@ -415,8 +415,14 @@ pub fn apply(
             let result = app_command(ctx, &["do", "layout.switch", "--name", "vega"])
                 .and_then(|_| app_command(ctx, &["status"]))
                 .and_then(|v| {
-                    if v["layout"] == "vega" && v["errors"].as_array().is_some_and(|a| a.is_empty())
-                    {
+                    // An offline machine ("layout io: cannot reach …") says nothing
+                    // about this layout file; any other error rejects it.
+                    let layout_errors = v["errors"].as_array().map(|a| {
+                        a.iter()
+                            .filter(|e| !e.as_str().is_some_and(|s| s.contains(": cannot reach ")))
+                            .count()
+                    });
+                    if v["layout"] == "vega" && layout_errors == Some(0) {
                         Ok(())
                     } else {
                         Err(format!("vega layout was not accepted: {v}"))
