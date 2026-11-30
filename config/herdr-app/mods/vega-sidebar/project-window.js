@@ -9,10 +9,13 @@ const PRESETS = [
 ];
 
 function savedSize() {
-  // The footer, sidebar, and link handler have separate storage contexts.
+  // Mirror the shared preference into each opener's separate storage.
   const size = shared(SHARED_KEY);
-  if (size != null) return size;
-  try { return localStorage.getItem(STORAGE_KEY); } catch (_) { return null; }
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (size != null && stored !== size) localStorage.setItem(STORAGE_KEY, size);
+    return size ?? stored;
+  } catch (_) { return size; }
 }
 
 export function openProjectWindow(project, size = savedSize()) {

@@ -495,8 +495,9 @@ context, the project window holds details and actions.
   `vega-project-follow`; each second the window reopens in place on the focused terminal's
   project, keeping the tab). The window owns a focus handle so Esc closes it.
   The size button cycles Normal (640 px × 70%), Wide (60% × 80%), and Near full (90% × 90%).
-  It reopens the same key with the active tab and linked bead. The viewer's preference is
-  stored in localStorage and shared across the footer, sidebar, and bead link handler.
+  It reopens the same key with the active tab and linked bead. Herdr's persisted shared
+  state carries the viewer's preference across the footer, sidebar, and bead link handler.
+  Each opener mirrors the preference in its own localStorage and uses it as a fallback.
   The sizing helper lives in `vega-sidebar/project-window.js` and is also staged in the
   `vega` mod directory because Herdr resolves imports within each mod. Remove the toggle
   when [herdr-app #353](https://github.com/herdrdev/herdr-app/issues/353) ships native resizing.

@@ -3048,11 +3048,13 @@ test('project window size cycles in place and preserves the active tab and linke
 });
 
 test('project window opens at the viewer preference from the footer, sidebar, and bead links', async () => {
-  const h = loadBeadLink({
+  const h = load('vega-sidebar');
+  const link = loadBeadLink({
     prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
   });
   const footer = load('vega');
-  footer.api.shared = h.api.shared;
+  const sidebar = load('vega-sidebar');
+  for (const target of [footer, sidebar, link]) target.api.shared = h.api.shared;
   const project = 'team/web-app';
   const latest = target => target.calls.filter(([kind]) => kind === 'open').at(-1)[1];
   h.storage.set('project-window-size', 'invalid');
@@ -3070,15 +3072,21 @@ test('project window opens at the viewer preference from the footer, sidebar, an
   assert.equal(latest(h).key, 'vega-project-follow');
   assert.equal(latest(h).props.projectWindowSize, 'Near full');
   footer.mod.ctx = {project, uac: {address: 't7'}};
-  footer.mod.openProject('overview');
-  h.mod.openProject(project, null);
-  assert.equal(latest(h).props.projectWindowSize, 'Near full');
-  await h.handle(click(`vega-bead:${linkedReady.id}`, null));
-  for (const target of [footer, h]) {
-    const spec = latest(target);
-    assert.equal(spec.key, `vega-project-${project}`);
-    assert.deepEqual([spec.width, spec.height], [0.9, 0.9]);
-  }
+  const reopen = async () => {
+    for (const target of [footer, sidebar, link]) target.calls.length = 0;
+    footer.mod.openProject('overview');
+    sidebar.mod.openProject(project, null);
+    await link.handle(click(`vega-bead:${linkedReady.id}`, null));
+    for (const target of [footer, sidebar, link]) {
+      const spec = latest(target);
+      assert.equal(spec.key, `vega-project-${project}`);
+      assert.deepEqual([spec.width, spec.height], [0.9, 0.9]);
+      assert.equal(target.storage.get('project-window-size'), 'Near full');
+    }
+  };
+  await reopen();
+  h.state.clear();
+  await reopen();
 });
 
 test('bead links open the remote Board with the worktree bead expanded and highlighted', async () => {
