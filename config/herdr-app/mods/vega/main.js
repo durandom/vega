@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, agents, terminals, focused, props } from "herdr";
+import { openProjectWindow } from "./project-window.js";
 
 // The capacity provider behind an agent kind (vega lanista lanes: pi runs zai).
 const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "zai" };
@@ -317,8 +318,7 @@ export default class Vega extends View {
   openProject(tab) {
     const ctx = this.ctx;
     if (!ctx?.project) return;
-    openOverlay({ kind: "window", key: `vega-project-${ctx.project}`, width: 640, height: 0.7,
-      mod: "vega-sidebar", props: { projectConfig: ctx.project, uac: ctx.uac?.address ?? null, tab } });
+    openProjectWindow({ projectConfig: ctx.project, uac: ctx.uac?.address ?? null, tab });
   }
 
   contextSegments(t) {

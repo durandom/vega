@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
+import { openProjectWindow, cycleProjectWindow } from "./project-window.js";
 
 // --- Render/load diagnostics (vega-0h4c.104) ---
 // herdr-app aborts a render that overruns its budget and shows "This view could
@@ -657,8 +658,7 @@ export default class Agents extends View {
     cx?.stop_propagation?.();
     if (!project) return;
     const uac = this.projectGroups(visibleTerminals()).uacs.get(project);
-    openOverlay({ kind: "window", key: follow ? "vega-project-follow" : `vega-project-${project}`, width: 640, height: 0.7,
-      mod: "vega-sidebar", props: { projectConfig: project, uac: uac?.address ?? null, tab, follow } });
+    openProjectWindow({ projectConfig: project, uac: uac?.address ?? null, tab, follow });
   }
 
   // Notes the human was shown (vega post notes): this project's, plus project-less ones
@@ -1465,6 +1465,11 @@ export default class Agents extends View {
     this.openProject(project, null, tab, !props().follow);
   }
 
+  cycleProjectSize() {
+    const { overlay, ...project } = props();
+    cycleProjectWindow({ ...project, tab: this.currentTab(), bead: this.linkedBead?.id ?? null });
+  }
+
   projectOverlay(t) {
     const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
@@ -1478,12 +1483,15 @@ export default class Agents extends View {
       .child(h_flex().id("project-titlebar").gap(8).items_center().h(26).px(6).rounded(6).bg(t.surface)
         .child(div().text_color(t.dim).child("⠿"))
         .child(div().font_semibold().child(name))
-        .child(div().text_size(11).text_color(t.dim).truncate().child(props().projectConfig))
+        .child(div().min_w(0).text_size(11).text_color(t.dim).truncate().child(props().projectConfig))
         .child(div().flex_1())
-        .child(stop(div().id("project-pin").px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
+        .child(stop(div().id("project-size").flex_none().px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
+          .tooltip("Cycle window size: Normal, Wide, Near full")
+          .on_click(() => this.cycleProjectSize()).child(props().projectWindowSize ?? "Normal")))
+        .child(stop(div().id("project-pin").flex_none().px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
           .tooltip(props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus")
           .on_click(() => this.togglePin()).child(props().follow ? "↺ follow" : "📌 pinned")))
-        .child(stop(div().id("close-project").px(6).py(2).rounded(4).cursor_pointer()
+        .child(stop(div().id("close-project").flex_none().px(6).py(2).rounded(4).cursor_pointer()
           .tooltip("Close (Esc)").on_click(() => closeOverlay(props().overlay)).child("✕"))))
       .child(h_flex().gap(8).children(PROJECT_TABS.map(item => div().id(`project-tab-${item.id}`)
         .px(8).py(5).rounded(6).cursor_pointer().when(item.id === tab.id, el => el.bg(t.raised))

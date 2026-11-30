@@ -1,4 +1,5 @@
-import { exec, notify, openOverlay, shared, terminals } from "herdr";
+import { exec, notify, shared, terminals } from "herdr";
+import { openProjectWindow } from "./project-window.js";
 
 let beadClick = 0;
 
@@ -69,9 +70,8 @@ export async function handleLink({link, source}) {
     const uac = all.find(t => t.state === "live" && t.labels?.["vega.role"] === "uac"
       && t.labels?.["vega.project-id"] === project
       && (t.address.includes("/") ? t.address.split("/")[0] : null) === on);
-    openOverlay({ mod: "vega-sidebar", kind: "window", key: `vega-project-${project}`, width: 640, height: 0.7,
-      props: { projectConfig: project, uac: uac?.address ?? null, tab: "board", bead: id,
-        boardSource: { machine: on, checkout: cwd }, beadClick: Date.now() + ":" + ++beadClick } });
+    openProjectWindow({ projectConfig: project, uac: uac?.address ?? null, tab: "board", bead: id,
+      boardSource: { machine: on, checkout: cwd }, beadClick: Date.now() + ":" + ++beadClick });
   } catch (e) {
     notify({ title: `Could not open ${id}`, body: String(e.message ?? e), level: "warning" });
   }
