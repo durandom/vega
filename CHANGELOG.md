@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 298 · 2026-11-30
+
+- required: Update every machine that runs herdr-app with the vega layout (`scripts/install-cli.sh`, then `vega config apply`). The status line no longer starts `python3` on Windows machines (io-win) for badges, and the Services scan skips them. There `python3` is often the Microsoft Store alias, and each start leaked a kernel scheduling group: after ~50 h, every CPU stalled 2–3 ms every 594 ms (io-win VR stutter). Windows machines are recognised by the badge reader's `os.name` or by the vegad starter's marker, and remembered.
+
 ## 297 · 2026-11-30
 
 - feature: Services rows say what a port is for, read from the process command line: `SQL · beads <project>` (dolt sql-server), `CDP · profile …` (browser debugging port), `SOCKS · via <host>` (ssh -D), `Forward` (ssh -L), `HTTP` and script names. A click opens web pages in the browser, `mysql://`/`postgres://`/`redis://` in the macOS app registered for the scheme (else it copies, with a hint), and brings a local app (CDP browser) forward.

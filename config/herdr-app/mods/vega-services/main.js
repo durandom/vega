@@ -93,7 +93,10 @@ export default class Services extends View {
         if (inventory.code) throw new Error(inventory.stderr || inventory.stdout);
         this.targets = new Map((JSON.parse(inventory.stdout).machines ?? []).filter(m => !m.temporary && !m.via).map(m => [m.name, m.target]));
         const allSpaces = spaces(), allTerms = terminals(), allPanes = panes();
-        const machines = [...new Set(allSpaces.map(s => s.machine ?? null))];
+        // No python3 on Windows machines (Store alias leak, see the vega mod); the
+        // scan has nothing to report there anyway.
+        const windows = new Set(shared("vega.windows-machines") ?? []);
+        const machines = [...new Set(allSpaces.map(s => s.machine ?? null))].filter(m => !windows.has(m));
         await Promise.all(machines.map(async machine => {
           try {
             const r = await exec("python3", ["-c", script, "scan"], {on: machine, timeout: 30000});

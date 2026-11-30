@@ -742,7 +742,7 @@ else:
  if program=='python3':
   row=json.loads(os.environ['TEST_BADGE_ROW'])
   row['waiting_panes']=[{'pane':'hc:t7','name':'Remote','attention':'asking'},{'pane':'w1:p1'},{'pane':'other/t8'}]
-  body=json.dumps({'rows':[row]})
+  body=json.dumps({'rows':[row],'os':os.environ.get('TEST_REMOTE_OS','posix')})
   code=0
  else:
   body='answer received: '+args[-1]
@@ -775,6 +775,19 @@ test('remote badges skip a paused machine and mark it paused',()=>{
     assert.equal(result.machines.find(m=>m.name==='ganymede').state,'paused');
     assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "ganymede"'));
   } finally { f.close(); }
+});
+test('remote badges never start python3 on a known Windows machine and report new ones',()=>{
+  const h=load('vega'),f=transportFixture();
+  try {
+    let result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]','["ganymede"]']);
+    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "ganymede"'),'known Windows machine is skipped');
+    assert(!result.rows.some(r=>r.machine==='ganymede'));
+    result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]','[]'],{TEST_REMOTE_OS:'nt'});
+    assert.deepEqual(result.windows,['ganymede'],'a reader reporting os nt marks the machine');
+  } finally { f.close(); }
+  h.mod.markWindows('io-win');
+  assert.equal(JSON.stringify(h.state.get('vega.windows-machines')),'["io-win"]');
+  assert.equal(h.storage.get('windows-machines'),'["io-win"]');
 });
 test('remote action retains Unicode argv, remote cwd and wrapped failure status',()=>{
   const h=load('vega-inbox'),f=transportFixture();

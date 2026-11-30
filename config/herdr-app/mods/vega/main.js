@@ -19,7 +19,7 @@ for p in root.glob('*.json'):
   row=json.loads(p.read_text())
   if row.get('schema')==2: rows.append(row)
  except (OSError,ValueError): pass
-print(json.dumps({'folder':str(root),'rows':rows}))`;
+print(json.dumps({'folder':str(root),'rows':rows,'os':os.name}))`;
 
 // One local registry snapshot; no per-host execution from the UI.
 const readKeychains = `import os,json,pathlib
@@ -46,6 +46,11 @@ const unlockScript = [
 // change is needed; hc's SSH connection already authorizes execution there.
 const collectBadges = `import sys,os,json,subprocess,base64,concurrent.futures
 reader=sys.argv[1]
+# Windows machines are never read: python3 there is often the Microsoft Store
+# alias, and every start leaks a kernel scheduling group (io-win VR stalls,
+# 2026-11-30); vegad does not run there, so there are no badges to read.
+windows=set(json.loads(sys.argv[3])) if len(sys.argv)>3 else set()
+found=[]
 def failure(label,e):
  return label+(' slow ('+format(e.timeout,'g')+' s)' if isinstance(e,subprocess.TimeoutExpired) else ' unavailable')
 def command(args):
@@ -69,6 +74,7 @@ def remote(m):
   wrapped=command(['hc','exec','--json','--on',name,'--timeout','8','--','python3','-c',reader])
   if wrapped.get('code')!=0: raise ValueError(base64.b64decode(wrapped.get('stderr','')).decode('utf-8',errors='replace') or 'remote badge reader failed')
   data=json.loads(base64.b64decode(wrapped['stdout'],validate=True))
+  if data.get('os')=='nt': found.append(name)
   rows=data['rows']
   for row in rows:
    row['machine']=name
@@ -76,11 +82,12 @@ def remote(m):
   return rows,None
  except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as e: return [],{'source':name,'message':failure('hc '+name+' badges',e)}
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
- for rows,error in pool.map(remote,[m for m in machines if m.get('state')=='connected']):
+ for rows,error in pool.map(remote,[m for m in machines if m.get('state')=='connected' and m.get('name') not in windows]):
   local['rows'].extend(rows)
   if error: errors.append(error)
 local['machines']=machines
 local['errors']=errors
+local['windows']=found
 print(json.dumps(local))`;
 
 // Scratch apps must never create a detached daemon with a private state home, locally or on a
@@ -357,9 +364,10 @@ export default class Vega extends View {
   }
 
   async badges(cx) {
-    const result = await exec("python3", ["-c", collectBadges, readBadges, JSON.stringify(this.machines ?? [])]);
+    const result = await exec("python3", ["-c", collectBadges, readBadges, JSON.stringify(this.machines ?? []), JSON.stringify([...this.windowsMachines()])]);
     if (result.code !== 0) throw new Error("badge reader unavailable");
     const data = JSON.parse(result.stdout);
+    for (const name of data.windows ?? []) this.markWindows(name);
     this.machines = data.machines ?? this.machines;
     // A host with no starter has no supported badge runtime yet either (native
     // Windows may lack python3). Keep its diagnostic in the provisioning state.
@@ -425,6 +433,23 @@ export default class Vega extends View {
     this.startRemotes(cx);
   }
 
+  // Machines seen to run Windows (badge reader os, or the starter's marker).
+  // Remembered across restarts and shared, so no mod starts python3 there.
+  windowsMachines() {
+    if (!this.windows) {
+      try { this.windows = new Set(JSON.parse(localStorage.getItem("windows-machines") ?? "[]")); } catch (_) { this.windows = new Set(); }
+      setShared("vega.windows-machines", [...this.windows]);
+    }
+    return this.windows;
+  }
+  markWindows(name) {
+    const set = this.windowsMachines();
+    if (set.has(name)) return;
+    set.add(name);
+    try { localStorage.setItem("windows-machines", JSON.stringify([...set])); } catch (_) {}
+    setShared("vega.windows-machines", [...set]);
+  }
+
   // Starts vegad on every connected hc machine: when it turns connected, then every few
   // minutes (a failure retries after a minute). A failure shows after three in a row.
   async startRemotes(cx) {
@@ -450,6 +475,7 @@ export default class Vega extends View {
           const marked = (code, stdout) => outer.code === 0 && result.code === code && result.stdout === stdout && !result.timed_out && !result.signal;
           notProvisioned = marked(77, "dmVnYS1ub3QtcHJvdmlzaW9uZWQK");
           if (missing("sh") || marked(78, "d2luZG93cwo=")) {
+            this.markWindows(name);
             ({outer, result} = await start(["vega-post.exe", "relay", "start"]));
             notProvisioned = missing("vega-post.exe");
           }
