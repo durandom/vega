@@ -2908,6 +2908,21 @@ test('browser listeners and daemon descendants never become services',()=>{
   assert.deepEqual(Array.from(rows,r=>r.pid),[104]);
 });
 
+test('clicked-link forwards sit under their space and fold the scanned row of that port', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[{address:'ganymede/t8f',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
+  h.api.spaces=()=>[{id:'ganymede/s1',name:'Rally'}];
+  h.api.focused=()=>({terminal:'ganymede/t8f'});
+  const scanned={key:'scan-5173',machine:'ganymede',port:5173,host:'127.0.0.1',project:'org/a',space:'ganymede/s1',spaceName:'Rally',title:'Vite',name:'node'};
+  Object.assign(h.mod,{rows:[scanned],errors:[],forwards:new Map(),pending:new Set(),targets:new Map([['ganymede','ganymede']])});
+  h.state.set('vega.services.links',{'ganymede|127.0.0.1|5173':{id:'1',local:5173,machine:'ganymede',host:'127.0.0.1',port:5173,url:'http://localhost:5173/',terminal:'ganymede/t8f',space:'ganymede/s1'}});
+  const text=JSON.stringify(h.render());
+  assert(text.includes('org/a · Rally · ganymede'));
+  assert(text.includes('Vite :5173')); assert(text.includes('Forwarded · clicked link in ganymede/t8f'));
+  assert(!text.includes('address-scan-5173'),'scanned row is folded into the link row');
+  assert(!text.includes('Clicked links'));
+});
+
 function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',target:'mhild@puck'}],helper=action=>action==='status'?{alive:true}:{local:5173}}={}) {
   const state=new Map(), calls=[];
   const api={JSON,Math,Date,Object,Number,String,Error,

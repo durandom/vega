@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, shared, setShared } from "herdr";
-import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
+import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, spaceOf, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
 
 // Phase 2 (vega-nic.19): the local `vega browser ls --json` view published for
 // the sidebar's badge too. One payload, refreshed with the panel (manual),
@@ -158,21 +158,29 @@ export default class Services extends View {
     });
     cx.notify();
   }
-  // Forwards made by Ctrl/Cmd-clicked links (link.js): listed with Stop.
-  linkSection(t, button) {
-    const links = Object.entries(shared(LINK_FORWARDS) ?? {});
-    if (!links.length) return null;
-    return v_flex().id("link-forwards").flex_none().gap(6)
-      .child(div().pt(8).font_semibold().text_color(t.muted).child("Clicked links"))
-      .children(links.map(([key, f]) => {
-        const link = loopbackLink(f.url), url = link ? rewriteLink(link, f.local) : f.url;
-        return v_flex().p(10).gap(5).rounded(6).border(1).border_color(t.border)
-          .child(h_flex().gap(6).items_center()
-            .child(div().flex_1().font_semibold().child(`${f.machine} :${f.port}`))
-            .child(button(`link-stop-${key}`, this.pending.has(key) ? "Working…" : "Stop", cx => this.stopLink(key, cx))))
-          .child(div().text_color(t.muted).child(`Local forward → ${f.machine}:${f.port}${f.terminal ? " · from " + f.terminal : ""}`))
-          .child(button(`link-open-${key}`, url, cx => cx.open_url(url)));
-      }));
+  // Forwards made by Ctrl/Cmd-clicked links (link.js), as rows under the
+  // clicked terminal's project and space. A scanned row for the same remote
+  // port is folded in (its title), so a port shows once.
+  linkRows(scanned) {
+    const all = terminals(), allSpaces = spaces(), context = projectContext(all);
+    return Object.entries(shared(LINK_FORWARDS) ?? {}).map(([key, f]) => {
+      const term = all.find(x => x.address === f.terminal);
+      const space = (term && spaceOf(term, allSpaces)) || allSpaces.find(x => x.id === f.space);
+      const match = scanned.find(r => r.machine === f.machine && r.port === f.port && !r.gone);
+      const project = (term && context.ofTerm(term)) || context.bySpace.get(space?.id) || match?.project || "Other spaces";
+      return {key: `link:${key}`, link: key, f, machine: f.machine, port: f.port, project, match,
+        space: space?.id ?? "", spaceName: space?.name ?? "Clicked links", title: match?.title || match?.name || "Clicked link"};
+    });
+  }
+  linkCard(t, button, row) {
+    const {f} = row, link = loopbackLink(f.url), url = link ? rewriteLink(link, f.local) : f.url;
+    return v_flex().p(10).gap(5).rounded(6).border(1).border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().font_semibold().child(`${row.title} :${f.port}`))
+        .child(button(`link-stop-${row.link}`, this.pending.has(row.link) ? "Working…" : "Stop", cx => this.stopLink(row.link, cx))))
+      .child(div().text_color(t.accent).child(`Forwarded · clicked link${f.terminal ? " in " + f.terminal : ""}`))
+      .child(div().text_color(t.muted).child(`Local forward → ${f.machine}:${f.port}`))
+      .child(button(`link-open-${row.link}`, url, cx => cx.open_url(url)));
   }
   async close() {
     this.closed = true;
@@ -261,9 +269,14 @@ export default class Services extends View {
     const button = (id, text, action) => div().id(id).px(7).py(3).rounded(4).text_color(t.accent).hover(s => s.bg(t.hover))
       .on_mouse_down("left", (_e,cx) => cx.stop_propagation()).on_click((_e,cx) => action(cx)).child(text);
     const scope = selectedProject(focused(), terminals());
-    const rows = this.rows.filter(row => (row.global || scope.all || (scope.project && row.project === scope.project)) && (this.showAgentPorts || !row.agent || row.title || this.forwards.has(row.key)));
+    const linkRows = this.linkRows(this.rows);
+    const folded = new Set(linkRows.map(r => r.match?.key).filter(Boolean));
+    const inScope = row => row.global || scope.all || (scope.project && row.project === scope.project);
+    const rows = [...this.rows.filter(row => !folded.has(row.key) && inScope(row) && (this.showAgentPorts || !row.agent || row.title || this.forwards.has(row.key))),
+      ...linkRows.filter(inScope)];
+    // Scanned rows arrive sorted from refresh; place link rows by the same order.
+    if (linkRows.length) rows.sort((a,b) => a.project.localeCompare(b.project) || a.space.localeCompare(b.space) || a.port - b.port);
     const browsers = this.browserSection(t, scope);
-    const links = this.linkSection(t, button);
     let group = "";
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
       .child(h_flex().px(12).h(40).items_center().child(div().flex_1().child("Services"))
@@ -274,6 +287,9 @@ export default class Services extends View {
         .children(rows.map(row => {
           const header = row.global ? "Global services (owner unknown)" : `${row.project} · ${row.spaceName} · ${row.machine ?? "local"}`;
           const changed = group !== header; group = header;
+          if (row.link) return v_flex().gap(4).flex_none()
+            .when(changed, el => el.child(div().pt(8).font_semibold().text_color(t.muted).child(header)))
+            .child(this.linkCard(t, button, row));
           const f = this.forwardFor(row), busy = this.pending.has(row.key) || this.pending.has(this.forwardKey(row));
           const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
           const url = serviceAddress(row, f);
@@ -292,8 +308,7 @@ export default class Services extends View {
             .child(button(`address-${row.key}`, url, cx => this.activate(row,cx)))
             .when(Boolean(row.machine && !allowed), el => el.child(div().text_color(t.dim).child("Read only · private SSH hosts only"))));
         }))
-        .when(Boolean(links), el => el.child(links))
-        .when(!rows.length && !links, el => el.child(div().text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
+        .when(!rows.length, el => el.child(div().text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
         .when(Boolean(browsers), el => el.child(browsers)))
       .child(div().p(10).text_color(t.dim).child("Manual refresh · click to open or copy · panel forwards end on close, clicked-link forwards stay open"));
   }

@@ -1,7 +1,10 @@
 """Shared service registry/scan backend and private panel SSH helper; Unix only."""
 import argparse
 import contextlib
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: no services scan or forwards there
+    fcntl = None
 import http.client
 import json
 import os
@@ -46,7 +49,35 @@ def protocol(listener):
     return "tcp"
 
 
+# macOS: lsof stats every mount and blocks uninterruptibly on a hung SMB/NFS
+# share (seen with titan's shares), so listeners come from netstat -anv and
+# working directories from libproc; neither touches file systems.
+NETSTAT_LISTEN = re.compile(r"^tcp(?:4|6|46)\s+\d+\s+\d+\s+(\S+)\s+\S+\s+LISTEN\s+(?:\d+\s+){4}(.*?):(\d+)\s")
+
+
+def netstat_listeners(text):
+    rows = []
+    for line in text.splitlines():
+        m = NETSTAT_LISTEN.match(line)
+        if m:
+            host, port = m.group(1).rsplit(".", 1)
+            rows.append(dict(pid=int(m.group(3)), name=m.group(2).strip(), host=host, port=int(port)))
+    return rows
+
+
+def darwin_cwd(pid):
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    # PROC_PIDVNODEPATHINFO: cdir vnode_info (152 bytes) then its 1024-byte path.
+    buf = ctypes.create_string_buffer(2352)
+    if lib.proc_pidinfo(pid, 9, 0, buf, 2352) != 2352:
+        return ""
+    return buf.raw[152:1176].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+
+
 def scan(enrich=True):
+    if sys.platform == "win32":
+        return dict(listeners=[], parents={}, cwds={}, processes={}, home=str(Path.home()), unsupported="windows")
     parents, processes = {}, {}
     for line in command(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm=", "-o", "args="]).stdout.splitlines():
         pid, parent, *process = line.split(maxsplit=2)
@@ -63,6 +94,11 @@ def scan(enrich=True):
             for name, pid in re.findall(r'\("([^"]+)",pid=(\d+)', line):
                 host, port = address.rsplit(":", 1)
                 listeners.append(dict(pid=int(pid), name=name, host=host.strip("[]"), port=int(port)))
+    elif sys.platform == "darwin":
+        result = command(["netstat", "-anv", "-p", "tcp"])
+        listeners = netstat_listeners(result.stdout)
+        for row in listeners:
+            row["name"] = row["name"] or os.path.basename((processes.get(str(row["pid"])) or "?").split()[0])
     else:
         result = command(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
         pid, name = None, ""
@@ -81,7 +117,9 @@ def scan(enrich=True):
         try:
             cwds[str(pid)] = os.readlink(f"/proc/{pid}/cwd")
         except OSError:
-            if shutil.which("lsof"):
+            if sys.platform == "darwin":
+                cwds[str(pid)] = darwin_cwd(pid)
+            elif shutil.which("lsof"):
                 r = command(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
                 cwds[str(pid)] = next((s[1:] for s in r.stdout.splitlines() if s.startswith("n")), "")
     if enrich:

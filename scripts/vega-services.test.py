@@ -136,10 +136,32 @@ class ServicesTest(unittest.TestCase):
             if "cwd" in args:
                 return result("p100\nn/repo\n")
             return result("p100\ncnode\nn[::1]:5187\nn127.0.0.1:5187\n")
-        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", mac), patch.object(helper.shutil, "which", side_effect=lambda name: None if name == "ss" else "lsof"), patch.object(helper.os, "readlink", side_effect=OSError):
+        # Other Unix without ss: lsof.
+        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", mac), patch.object(helper.shutil, "which", side_effect=lambda name: None if name == "ss" else "lsof"), patch.object(helper.os, "readlink", side_effect=OSError), patch.object(helper.sys, "platform", "freebsd14"):
             data = helper.scan()
             self.assertEqual(len(data["listeners"]), 2)
             self.assertEqual(data["cwds"]["100"], "/repo")
+        # macOS never runs lsof (it blocks on a hung SMB mount): netstat -anv and libproc.
+        netstat = (
+            "Active Internet connections (including servers)\n"
+            "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rxbytes      txbytes  rhiwat  shiwat    process:pid    state  options gencnt flags flags1 usscnt rtncnt fltrs\n"
+            "tcp4       0      0  127.0.0.1.5187         *.*                    LISTEN             0            0  131072  131072  rally-coach-web:100  00100 00000006 0000000000d75d20 00000001 00000800      1      0 000000\n"
+            "tcp6       0      0  ::1.5187               *.*                    LISTEN             0            0  131072  131072  rally-coach-web:100  00100 00000006 0000000000d75d21 00000001 00000800      1      0 000000\n"
+            "tcp46      0      0  *.28198                *.*                    LISTEN             0            0  131072  131072                 :101  00100 00000006 0000000000d75d22 00000001 00000800      1      0 000000\n"
+            "tcp4       0      0  127.0.0.1.5187         127.0.0.1.50000        ESTABLISHED   1    2  131072  131072  rally-coach-web:100  00102 00000006 0 0 0 1 0 000000\n")
+        def darwin(args):
+            if args[0] == "ps":
+                return result("100 10 node node\n101 1 /usr/libexec/sharingd sharingd\n")
+            if args[0] == "netstat":
+                return result(netstat)
+            self.fail(args)
+        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", darwin), patch.object(helper.shutil, "which", return_value=None), patch.object(helper.os, "readlink", side_effect=OSError), patch.object(helper.sys, "platform", "darwin"), patch.object(helper, "darwin_cwd", return_value="/repo"):
+            rows = helper.scan()["listeners"]
+            self.assertEqual([(r["pid"], r["name"], r["host"], r["port"]) for r in rows],
+                             [(100, "rally-coach-web", "127.0.0.1", 5187), (100, "rally-coach-web", "::1", 5187), (101, "sharingd", "*", 28198)])
+            self.assertEqual(helper.scan()["cwds"]["100"], "/repo")
+        with patch.object(helper.sys, "platform", "win32"), patch.object(helper, "command", lambda args: self.fail(args)):
+            self.assertEqual(helper.scan()["unsupported"], "windows")
 
     def test_scan_merges_only_matching_pid_and_port(self):
         def processes(args, **kwargs):

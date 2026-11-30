@@ -39,7 +39,7 @@ export async function handleLink({link, source}) {
     try { started = await call("start", [...args, "same"]); }
     catch { started = await call("start", args); }
     f = {id, local: started.local, machine, host: target.host, port: target.port, url: link.url,
-      terminal: source.terminal ?? null, at: Date.now() / 1000};
+      terminal: source.terminal ?? null, space: source.space ?? null, at: Date.now() / 1000};
     forwards[key] = f;
     setShared(LINK_FORWARDS, forwards);
   }
