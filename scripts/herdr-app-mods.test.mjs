@@ -3039,3 +3039,15 @@ test('terminals lists every live hc terminal and offers Peek and Open tab for on
   find('peek-t9t').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','terminal.show',{terminal:'t9t'}]));
   find('placed-t9p').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','pane.focus',{pane:'p1'}]));
 });
+
+test('services orders projects like the sidebar drag order, unknown ones by name after', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[];h.api.focused=()=>null;
+  Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:[],rows:['x/alpha','x/beta','x/gamma','x/delta'].map((p,i)=>
+    ({key:p,project:p,space:'s',spaceName:'S',host:'127.0.0.1',port:80+i,name:'n'}))});
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const groups=()=>nodes(h.render()).map(n=>n.idValue).filter(i=>typeof i==='string'&&i.startsWith('group-'));
+  assert.deepEqual(groups(),['group-x/alpha','group-x/beta','group-x/delta','group-x/gamma']);
+  h.state.set('vega.project-order',['x/gamma','x/alpha']);
+  assert.deepEqual(groups(),['group-x/gamma','group-x/alpha','group-x/beta','group-x/delta']);
+});

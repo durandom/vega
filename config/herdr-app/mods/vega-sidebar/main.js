@@ -505,6 +505,9 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, cx => this.refreshAges(cx));
     try { this.order = JSON.parse(localStorage.getItem("project-order") ?? "[]"); } catch (_) { this.order = []; }
+    // The Services column lists projects in this order too.
+    if (!Array.isArray(this.order)) this.order = [];
+    setShared("vega.project-order", this.order);
     cx.spawn(async (cx) => {
       try {
         const r = await exec("cat", [`${home()}/.config/vega/theme.toml`]);
@@ -2169,6 +2172,7 @@ export default class Agents extends View {
     const selected = new Set(projects);
     this.order = all.map(p => selected.has(p) ? visible.shift() : p);
     try { localStorage.setItem("project-order", JSON.stringify(this.order)); } catch (_) {}
+    setShared("vega.project-order", this.order);
   }
 
   // Colours from ~/.config/vega/theme.toml [symbols.colors] and [symbols.host_colors], else

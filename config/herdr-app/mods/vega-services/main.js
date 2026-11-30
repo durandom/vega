@@ -329,7 +329,11 @@ export default class Services extends View {
       g.rows.push(row);
     }
     for (const g of groups) g.label = g.global ? g.project : this.projectLabel(g.project);
-    groups.sort((a, b) => Number(b.global) - Number(a.global) || Number(a.project === "Other spaces") - Number(b.project === "Other spaces") || a.label.localeCompare(b.label));
+    // The sidebar's drag order (vega.project-order), then by name.
+    const order = shared("vega.project-order") ?? [];
+    const rank = p => { const i = Array.isArray(order) ? order.indexOf(p) : -1; return i < 0 ? Infinity : i; };
+    groups.sort((a, b) => Number(b.global) - Number(a.global) || Number(a.project === "Other spaces") - Number(b.project === "Other spaces")
+      || (rank(a.project) - rank(b.project) || 0) || a.label.localeCompare(b.label));
     const browsers = this.browserSection(t, scope);
     const errors = [...this.errors, ...(this.browserError ? [`browsers: ${this.browserError}`] : [])];
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
