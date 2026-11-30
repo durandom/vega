@@ -113,7 +113,7 @@ DIAG.flush = diagFlush;
 // Which copy is running: the main sidebar or one of its popup/window views.
 const copyKind = () => {
   const p = props();
-  return p?.switcher ? "switcher" : p?.globalConfig ? "settings" : p?.mail ? "mail" : p?.attentionProject ? "attention"
+  return p?.bead ? "bead" : p?.switcher ? "switcher" : p?.globalConfig ? "settings" : p?.mail ? "mail" : p?.attentionProject ? "attention"
     : p?.projectConfig ? "project" : p?.viewMenu ? "views" : p?.spaceMenu ? "space-menu"
     : p?.agentMenu ? "agent-menu" : "main";
 };
@@ -394,6 +394,7 @@ export default class Agents extends View {
   }
 
   initBody(_props, cx) {
+    if (props()?.bead) return;
     this.dismissBusy = new Set(); this.dismissResults = new Map();
     if (props()?.switcher) {
       this.switcherIndex = props().switcher.index ?? 0;
@@ -2516,6 +2517,12 @@ export default class Agents extends View {
 
   renderBody(cx) {
     const t = theme();
+    if (props()?.bead) return v_flex().size_full().p(16).gap(12).bg(t.chrome).text_color(t.foreground)
+      .child(h_flex().justify_between().child(props().bead)
+        .child(div().id("close-bead").cursor_pointer().child("Close").on_click(() => closeOverlay(props().overlay))))
+      .child(v_flex().id("bead-body").flex_1().min_h(0).overflow_y_scrollbar()
+        .children(props().beadText.trimEnd().split(/\r?\n/).map(line =>
+          div().min_h(16).text_size(12).font_family("monospace").child(line))));
     if (props()?.mail) return v_flex().size_full().p(16).gap(12).bg(t.chrome).text_color(t.foreground)
       .child(h_flex().justify_between().child(`Mail · ${props().mail}`)
         .child(div().id("close-mail").cursor_pointer().child("Close").on_click(() => closeOverlay(props().overlay))))
