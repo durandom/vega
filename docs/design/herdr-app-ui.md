@@ -642,6 +642,10 @@ focused live `vega.role=uber` terminal expands all. A click on a project header
 overrides that until focus returns to the project. One line per service (status
 dot, name :port, Forward/Stop), details in the tooltip; scan errors are one grey,
 expandable line.
+The helper's `classify` tags each listener from its argv only (kind, detail, a URL
+scheme an app handles, the owning .app bundle on macOS). A click opens HTTP(S) in
+the browser, database schemes with `open` (copy plus a toast when no app handles
+it), brings a local app forward for CDP and other app-owned ports, else copies.
 Project resolution follows sidebar identity rules: full IDs, unambiguous legacy
 names, UAC space labels and live ancestors. An unresolved focus shows only
 registrations with no resolvable project in the labelled global group.

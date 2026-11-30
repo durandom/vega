@@ -57,8 +57,8 @@ export function selectedProject(focus, allTerms) {
 export function serviceAddress(row, forward) {
   const host = row.host === "::1" ? "[::1]" : row.host;
   const address = row.url || row.address || `${row.scheme || "tcp"}://${host}:${row.port}`;
-  if (!forward || !/^(https?|tcp):\/\//i.test(address)) return address;
-  return address.replace(/^((?:https?|tcp):\/\/)[^/?#]+/i, (_match, scheme) => `${scheme}127.0.0.1:${forward.local}`);
+  if (!forward || !/^(https?|tcp|mysql|postgres|redis|socks5):\/\//i.test(address)) return address;
+  return address.replace(/^((?:https?|tcp|mysql|postgres|redis|socks5):\/\/)[^/?#]+/i, (_match, scheme) => `${scheme}127.0.0.1:${forward.local}`);
 }
 // ps includes comm plus argv; inspect executable/package positions, not arbitrary args.
 export function browserProcess(process) {

@@ -101,6 +101,22 @@ class ServicesTest(unittest.TestCase):
         for process in ("node vite", "node /repo/spire/server.js", "python3 /repo/app.py", "node node /repo/codex/server.js", "node node /repo/app.js --title codex"):
             self.assertFalse(helper.agent_runtime(process), process)
 
+    def test_classify_names_what_a_listener_is_for(self):
+        c = helper.classify
+        cdp = c("/Applications/He /Applications/Helium.app/Contents/MacOS/Helium --remote-debugging-port=9224 "
+                "--user-data-dir=/u/vega-chromium-vpn-helium --proxy-server=socks5://127.0.0.1:1080", 9224)
+        self.assertEqual(cdp["kind"], "CDP")
+        self.assertIn("profile vega-chromium-vpn-helium", cdp["detail"]); self.assertIn("proxy socks5://127.0.0.1:1080", cdp["detail"])
+        self.assertNotEqual(c("/x/Helium --remote-debugging-port=9224", 9999).get("kind"), "CDP", "another port of the browser")
+        socks = c("/usr/bin/ssh /usr/bin/ssh -N -D 127.0.0.1:1080 -o BatchMode=yes puck", 1080)
+        self.assertEqual((socks["kind"], socks["scheme"]), ("SOCKS", "socks5")); self.assertIn("via puck", socks["detail"])
+        fwd = c("ssh ssh -N -L 5173:127.0.0.1:5173 ganymede", 5173)
+        self.assertEqual(fwd["kind"], "Forward"); self.assertIn("127.0.0.1:5173 on ganymede", fwd["detail"])
+        dolt = c("/opt/homebrew/bi /opt/homebrew/bin/dolt sql-server --config /s/spellkave/.bare/.beads/dolt-server-config.yaml", 59377)
+        self.assertEqual((dolt["kind"], dolt["scheme"]), ("SQL", "mysql")); self.assertIn("beads spellkave", dolt["detail"])
+        self.assertEqual(c("node node /repo/node_modules/.bin/vite --port 5173", 5173)["detail"], "node vite")
+        self.assertEqual(c("sleep sleep 10", 1), {})
+
     def test_protocol_detection_uses_only_bounded_loopback_head(self):
         listener = dict(host="0.0.0.0", port=5187)
         with patch.object(helper.http.client, "HTTPConnection") as http, patch.object(helper.http.client, "HTTPSConnection") as https:
@@ -127,7 +143,7 @@ class ServicesTest(unittest.TestCase):
             self.fail(args)
         with patch.object(helper, "protocol", return_value="http"), patch.object(helper, "command", linux), patch.object(helper.shutil, "which", return_value="ss"), patch.object(helper.os, "readlink", return_value="/repo"):
             data = helper.scan()
-            self.assertEqual(data["listeners"], [dict(pid=100, name="node", host="127.0.0.1", port=5187, scheme="http", agent=False)])
+            self.assertEqual(data["listeners"], [dict(pid=100, name="node", host="127.0.0.1", port=5187, scheme="http", agent=False, kind="HTTP")])
             self.assertEqual(data["parents"]["100"], 10)
             self.assertEqual(data["cwds"]["100"], "/repo")
         def mac(args):

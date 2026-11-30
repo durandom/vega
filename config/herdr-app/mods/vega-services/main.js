@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, shared, setShared } from "herdr";
+import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, shared, setShared, window } from "herdr";
 import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, spaceOf, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
 
 // Phase 2 (vega-nic.19): the local `vega browser ls --json` view published for
@@ -32,6 +32,16 @@ const browserAge = seconds => {
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+};
+
+const APP_SCHEMES = /^(mysql|postgres|redis):\/\//i;
+// What a click does, for the tooltip.
+const openHint = row => {
+  const url = serviceAddress(row);
+  if (/^https?:\/\//i.test(url) && row.kind !== "CDP") return row.machine ? "Click: forward and open in the browser" : "Click: open in the browser";
+  if (APP_SCHEMES.test(url)) return `Click: open ${url.split(":")[0]}:// in its app (else copy)`;
+  if (!row.machine && row.app) return `Click: bring ${row.app.split("/").at(-1).replace(/\.app$/, "")} forward`;
+  return "Click: copy the address";
 };
 
 export default class Services extends View {
@@ -142,7 +152,7 @@ export default class Services extends View {
           if (this.closed) await this.call("stop", [id]);
           else this.forwards.set(row.key, {...f, id, row});
         }
-        if (openAfter && !this.closed) cx.open_url(serviceAddress(row, this.forwardFor(row)));
+        if (openAfter && !this.closed) this.openTarget(serviceAddress(row, this.forwardFor(row)), cx);
         this.errors = [];
       } catch (e) { this.errors = [String(e.message ?? e)]; }
       this.pending.delete(row.key);
@@ -183,10 +193,12 @@ export default class Services extends View {
   }
   // One line per service (status dot, name, action); the details move to the
   // tooltip so a long project list stays scannable.
-  line(t, id, color, label, tip, onClick, action) {
+  line(t, id, color, label, tip, onClick, action, note = "") {
     return h_flex().id(`row-${id}`).flex_none().gap(6).items_center().px(4).py(2).rounded(4).hover(s => s.bg(t.hover))
       .child(div().w(7).h(7).rounded(4).flex_none().bg(color))
-      .child(div().id(id).flex_1().min_w(0).truncate().tooltip(tip).on_click((_e, cx) => onClick(cx)).child(label))
+      .child(h_flex().id(id).flex_1().min_w(0).gap(6).items_center().tooltip(tip).on_click((_e, cx) => onClick(cx))
+        .child(div().flex_none().max_w(160).truncate().child(label))
+        .when(Boolean(note), el => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(note))))
       .when(Boolean(action), el => el.child(action));
   }
   linkCard(t, button, row) {
@@ -202,6 +214,8 @@ export default class Services extends View {
     const tip = [
       `${f ? "Forwarded" : row.gone ? "Stopped" : "Running"} · ${row.machine ?? "local"}${f && row.gone ? " · remote listener stopped" : ""}`,
       row.description,
+      row.detail,
+      openHint(row),
       row.also_forward?.length ? `Bundle · ${[row.port, ...row.also_forward].join(" + ")} · same local ports` : null,
       f ? `Local forward → ${row.machine}:${row.port}` : row.machine ? `Remote port · ${row.machine}:${row.port}` : `Local port · ${row.port}`,
       url,
@@ -209,7 +223,9 @@ export default class Services extends View {
     ].filter(Boolean).join("\n");
     const color = f ? t.accent : row.gone ? t.dim : (t.done ?? t.foreground);
     const action = (f || (allowed && !row.gone)) ? button(`forward-${row.key}`, busy ? "Working…" : f ? f.row?.also_forward?.length ? "Stop bundle" : "Stop" : "Forward", cx => this.toggle(row, cx)) : null;
-    return this.line(t, `address-${row.key}`, color, `${row.title || row.name} :${row.port}`, tip, cx => this.activate(row, cx), action);
+    const note = [row.kind, row.description || row.detail?.replace(/^(Dolt SQL server|Chrome DevTools Protocol|SOCKS proxy \(ssh -D\))(?: · | |$)/, "")]
+      .filter(Boolean).join(" · ");
+    return this.line(t, `address-${row.key}`, color, `${row.title || row.name} :${row.port}`, tip, cx => this.activate(row, cx), action, note);
   }
   // The sidebar's project label: its configured name, else the repo name.
   projectLabel(project) {
@@ -225,11 +241,34 @@ export default class Services extends View {
     this.closed = true;
     await this.call("close");
   }
+  // Web pages go to the browser; database URLs (mysql://, postgres://,
+  // redis://) to the app macOS registered for them; anything else is copied.
+  openTarget(url, cx) {
+    if (/^https?:\/\//i.test(url)) return cx.open_url(url);
+    cx.spawn(async () => {
+      const r = await exec("open", [url], {timeout: 10000}).catch(e => ({code: 1, stderr: String(e)}));
+      if (r.code) {
+        cx.write_to_clipboard(url);
+        notify({title: `No app opens ${url.split(":")[0]}://`, body: `Copied ${url}. A client such as TablePlus or Sequel Ace registers it.`, timeout: 4000});
+      }
+    });
+  }
   activate(row, cx) {
     if (this.closed || this.pending.has(row.key) || (row.gone && !this.forwardFor(row))) return;
     const url = serviceAddress(row, this.forwardFor(row));
-    const web = /^https?:\/\//i.test(url);
+    // A CDP port speaks HTTP but is no page: its click brings the browser forward.
+    const web = /^https?:\/\//i.test(url) && row.kind !== "CDP";
+    const appUrl = APP_SCHEMES.test(url) && window()?.platform === "macos";
     const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
+    // A local app's own port (CDP, a helper): bring that app forward.
+    if (!web && !appUrl && !row.machine && row.app && window()?.platform === "macos") {
+      cx.spawn(async () => { await exec("open", ["-a", row.app], {timeout: 10000}).catch(() => null); });
+      return;
+    }
+    if (appUrl && !(row.machine && !allowed)) {
+      if (row.machine) this.toggle(row, cx, true); else this.openTarget(url, cx);
+      return;
+    }
     if (!web || (row.machine && !allowed)) {
       cx.write_to_clipboard(serviceAddress(row));
       notify({title: "Copied address", body: serviceAddress(row), timeout: 1800});

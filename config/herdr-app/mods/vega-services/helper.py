@@ -127,7 +127,13 @@ def scan(enrich=True):
         with ThreadPoolExecutor(max_workers=8) as pool:
             for listener, scheme in zip(listeners, pool.map(protocol, listeners)):
                 listener["scheme"] = scheme
-                listener["agent"] = agent_runtime(processes.get(str(listener["pid"]), listener["name"]))
+                process = processes.get(str(listener["pid"]), listener["name"])
+                listener["agent"] = agent_runtime(process)
+                info = classify(process, listener["port"])
+                if scheme != "tcp":
+                    info.pop("scheme", None)
+                    info.setdefault("kind", scheme.upper())
+                listener.update(info)
                 entry = entries.get(listener["port"])
                 if entry and entry["pid"] == listener["pid"]:
                     listener.update({k: entry[k] for k in ("title", "description", "url", "project", "cwd") if k in entry})
@@ -138,6 +144,65 @@ def scan(enrich=True):
                 listeners.append({**entry, "registered": True, "gone": True,
                                   "host": "127.0.0.1", "name": entry["title"], "scheme": "tcp"})
     return dict(listeners=listeners, parents=parents, cwds=cwds, processes=processes, home=str(Path.home()))
+
+
+def classify(process, port):
+    """What a listener is for, from its command line: kind (a short tag), a
+    detail line, a URL scheme a desktop app handles, and on macOS the .app
+    bundle that owns the process. Only argv shapes, never a connection."""
+    try:
+        words = shlex.split(process)
+    except ValueError:
+        words = process.split()
+    # ps gives comm (truncated to 16 bytes on macOS) and then argv: skip comm
+    # when argv repeats it, so argv[0] names the executable.
+    if len(words) > 1 and words[1].startswith(words[0]):
+        words = words[1:]
+    exe = Path(words[0]).name.lower() if words else ""
+    info = {}
+    end = process.find(".app/Contents/")
+    if end > 0 and sys.platform == "darwin":
+        # ps gives a truncated comm, then argv: the bundle path starts at a "/"
+        # after a space; paths may contain spaces, so the first existing one wins.
+        starts = [m.start() + 1 for m in re.finditer(r"(?:^| )(?=/)", process[:end]) if m.start() or process[0] == "/"]
+        starts = sorted({0 if process.startswith("/") else -1, *starts} - {-1}, reverse=True)
+        for start in reversed(starts):
+            path = process[start:end + 4].lstrip()
+            if os.path.isdir(path):
+                info["app"] = path
+                break
+    flags = dict(w[2:].split("=", 1) for w in words if w.startswith("--") and "=" in w)
+    if flags.get("remote-debugging-port") == str(port):
+        profile = Path(flags.get("user-data-dir", "")).name
+        proxy = flags.get("proxy-server")
+        detail = "Chrome DevTools Protocol" + (f" · profile {profile}" if profile else "") + (f" · proxy {proxy}" if proxy else "")
+        return {**info, "kind": "CDP", "detail": detail}
+    if exe == "ssh":
+        target = next((w for w in reversed(words[1:]) if not w.startswith("-")), "")
+        for i, w in enumerate(words):
+            for flag in ("-D", "-L"):
+                spec = words[i + 1] if w == flag and i + 1 < len(words) else w[2:] if w.startswith(flag) and len(w) > 2 else None
+                if not spec:
+                    continue
+                parts = spec.split(":")
+                if flag == "-D" and parts[-1] == str(port):
+                    return {**info, "kind": "SOCKS", "detail": f"SOCKS proxy (ssh -D) via {target}", "scheme": "socks5"}
+                if flag == "-L" and len(parts) >= 3 and parts[-3] == str(port):
+                    return {**info, "kind": "Forward", "detail": f"ssh forward → {parts[-2]}:{parts[-1]} on {target}"}
+    if exe == "dolt" and "sql-server" in words:
+        config = flags.get("config") or next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--config"), "")
+        beads = re.search(r"([^/]+)/(?:\.bare/)?\.beads/", config)
+        return {**info, "kind": "SQL", "detail": "Dolt SQL server" + (f" · beads {beads.group(1)}" if beads else ""), "scheme": "mysql"}
+    servers = {"mysqld": ("SQL", "MySQL", "mysql"), "mariadbd": ("SQL", "MariaDB", "mysql"),
+               "postgres": ("SQL", "PostgreSQL", "postgres"), "redis-server": ("Redis", "Redis", "redis")}
+    if exe in servers:
+        kind, name, scheme = servers[exe]
+        return {**info, "kind": kind, "detail": f"{name} server", "scheme": scheme}
+    if re.match(r"^(node|bun|deno|python[0-9.]*|ruby)$", exe):
+        script = next((Path(w).name for w in words[1:] if not w.startswith("-")), "")
+        if script:
+            return {**info, "detail": f"{exe} {script}"}
+    return info
 
 
 def agent_runtime(process):

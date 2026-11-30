@@ -3051,3 +3051,26 @@ test('services orders projects like the sidebar drag order, unknown ones by name
   h.state.set('vega.project-order',['x/gamma','x/alpha']);
   assert.deepEqual(groups(),['group-x/gamma','group-x/alpha','group-x/beta','group-x/delta']);
 });
+
+test('services shows what a port is for and opens database URLs and local apps', async () => {
+  const h=load('vega-services');
+  h.api.window=()=>({platform:'macos'});h.api.terminals=()=>[];h.api.focused=()=>({terminal:'x'});
+  const rows=[
+    {key:'dolt',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:59377,name:'dolt',scheme:'mysql',kind:'SQL',detail:'Dolt SQL server · beads spellkave'},
+    {key:'cdp',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:9224,name:'Helium',scheme:'http',kind:'CDP',detail:'Chrome DevTools Protocol · profile vpn',app:'/Applications/Helium.app'},
+    {key:'socks',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:1080,name:'ssh',scheme:'socks5',kind:'SOCKS',detail:'SOCKS proxy (ssh -D) via puck'}];
+  Object.assign(h.mod,{rows,errors:[],forwards:new Map(),pending:new Set(),targets:new Map(),opened:new Map([['p',true]])});
+  const text=JSON.stringify(h.render());
+  assert(text.includes('SQL · beads spellkave'));assert(text.includes('SOCKS · via puck'));assert(text.includes('CDP · profile vpn'));
+  h.api.exec=async(...a)=>{h.calls.push(['exec',...a]);return {code:0,stdout:''};};
+  h.mod.activate(rows[0],h.cx);await h.flush();
+  assert.equal(JSON.stringify(h.calls.at(-1).slice(1,3)),JSON.stringify(['open',['mysql://127.0.0.1:59377']]));
+  h.mod.activate(rows[1],h.cx);await h.flush();
+  assert.equal(h.calls.at(-1)[1],'open','CDP is HTTP but opens the browser over its own API: http stays a web URL');
+  h.mod.activate(rows[2],h.cx);await h.flush();
+  assert.equal(h.calls.at(-2)[0],'clipboard');assert.equal(h.calls.at(-2)[1],'socks5://127.0.0.1:1080');
+  h.api.exec=async(...a)=>{h.calls.push(['exec',...a]);return {code:1,stderr:'no application'};};
+  h.mod.activate(rows[0],h.cx);await h.flush();
+  assert.equal(h.calls.at(-2)[1],'mysql://127.0.0.1:59377','copied when no app handles the scheme');
+  assert.match(h.calls.at(-1)[1].title,/No app opens mysql/);
+});

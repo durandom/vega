@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 297 · 2026-11-30
+
+- feature: Services rows say what a port is for, read from the process command line: `SQL · beads <project>` (dolt sql-server), `CDP · profile …` (browser debugging port), `SOCKS · via <host>` (ssh -D), `Forward` (ssh -L), `HTTP` and script names. A click opens web pages in the browser, `mysql://`/`postgres://`/`redis://` in the macOS app registered for the scheme (else it copies, with a hint), and brings a local app (CDP browser) forward.
+
 ## 296 · 2026-11-30
 
 - feature: New herdr-app mod `vega-terminals` (config/herdr-app/mods/vega-terminals) lists all hc terminals, including those without a space, with Peek and Open tab. Not deployed by `vega config`; copy it into `~/.config/herdr-app/mods/vega-terminals` on a machine with the stock layout (installed on io-win). Open it with Ctrl+Shift+P → "Terminals (all hc sessions)".
