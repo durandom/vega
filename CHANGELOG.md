@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 292 · 2026-11-30
+
+- feature: Ctrl/Cmd-clicking a `localhost`/`127.0.0.1` URL in a terminal on another private machine forwards that port over SSH (same local port when free) and opens it here. The Services panel lists these under "Clicked links" with Stop; they stay open until stopped. Needs herdr-app 0.1.17+.
+
 ## 291 · 2026-11-29
 
 - unit: `hc.config` sets `draft_wait = 0` in `$XDG_CONFIG_HOME/herdr-core/config.toml`. hc's key-count draft gate held mail on stale counts (an Esc-cleared input, a dialog answer), and every arrow or scroll key restarted its 60 s. vegad pointers already check the visible input box; `vega mux send` now does too. It waits up to 60 s for an unsent draft to clear, then fails with `draft_pending`.

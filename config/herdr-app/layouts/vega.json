@@ -7,6 +7,9 @@
     16
   ],
   "background": "canvas",
+  "link_handlers": [
+    "vega-services"
+  ],
   "terminal_padding": [
     14,
     12

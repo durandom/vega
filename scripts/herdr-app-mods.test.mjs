@@ -2907,3 +2907,65 @@ test('browser listeners and daemon descendants never become services',()=>{
   const rows=attribute(snapshot,null,terms,[{id:'s',name:'A'}],[]);
   assert.deepEqual(Array.from(rows,r=>r.pid),[104]);
 });
+
+function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',target:'mhild@puck'}],helper=action=>action==='status'?{alive:true}:{local:5173}}={}) {
+  const state=new Map(), calls=[];
+  const api={JSON,Math,Date,Object,Number,String,Error,
+    shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),appHome:()=>'/app',
+    hc:async()=>({code:0,stdout:JSON.stringify({machines})}),
+    exec:async(cmd,args)=>{calls.push([cmd,...args]);
+      if(args[0]==='-m')return {code:0,stdout:''};
+      return {code:0,stdout:JSON.stringify(helper(args[1],args.slice(2))??{})};}};
+  const context=vm.createContext(api);
+  for(const file of ['model.js','link.js']){
+    const code=fs.readFileSync(new URL(`../config/herdr-app/mods/vega-services/${file}`,import.meta.url),'utf8')
+      .replace(/^import [\s\S]*?;\r?\n/gm,'').replaceAll('export async function','async function').replaceAll('export function','function').replaceAll('export const','const');
+    vm.runInContext(code,context);
+  }
+  return {handle:vm.runInContext('handleLink',context),api:context,state,calls};
+}
+const click=(url,machine='ganymede')=>({link:{kind:'url',raw:url,url},source:{terminal:'ganymede/t8f',machine,cwd:null,pane:null,tab:null,space:null}});
+
+test('loopback links parse and rewrite to the local forward port', () => {
+  const h=loadLink();
+  const parse=vm.runInContext('loopbackLink',h.api), rewrite=vm.runInContext('rewriteLink',h.api);
+  const l=parse('http://localhost:5173/login?t=a%3D#x');
+  assert.equal(l.port,5173); assert.equal(l.host,'127.0.0.1');
+  assert.equal(rewrite(l,40001),'http://localhost:40001/login?t=a%3D#x');
+  assert.equal(parse('https://[::1]').port,443); assert.equal(parse('https://[::1]').host,'::1');
+  assert.equal(rewrite(parse('http://0.0.0.0:8080'),8080),'http://127.0.0.1:8080');
+  for(const bad of ['http://localhost.evil.com:80/','http://example.com','http://localhost:70000','ftp://localhost:21']) assert.equal(parse(bad),null,bad);
+});
+
+test('a remote loopback click forwards once, opens the local end and is shared', async () => {
+  const h=loadLink();
+  assert.equal(await h.handle(click('http://localhost:5173/app')),'handled');
+  const helper=h.calls.filter(c=>c[1]!=='-m').map(c=>c.slice(2));
+  assert.deepEqual(helper.map(c=>c[0]),['stop','start']);
+  assert.deepEqual(Array.from(helper[1]),['start','links','1','ganymede','127.0.0.1','5173','same']);
+  assert.deepEqual(Array.from(h.calls.at(-1)),['python3','-m','webbrowser','-t','http://localhost:5173/app']);
+  const f=h.state.get('vega.services.links')['ganymede|127.0.0.1|5173'];
+  assert.equal(f.local,5173); assert.equal(f.terminal,'ganymede/t8f');
+  h.calls.length=0;
+  assert.equal(await h.handle(click('http://localhost:5173/other')),'handled');
+  assert.deepEqual(h.calls.map(c=>c[1]==='-m'?'open':c[2]),['status','open']);
+});
+
+test('a taken local port falls back to an ephemeral forward', async () => {
+  const h=loadLink({helper:(action,args)=>{
+    if(action==='start'&&args.includes('same'))return {error:'Local port 127.0.0.1:3000 unavailable'};
+    return action==='start'?{local:41234}:{};}});
+  assert.equal(await h.handle(click('http://127.0.0.1:3000/')),'handled');
+  assert.equal(h.calls.at(-1)[4],'http://127.0.0.1:41234/');
+});
+
+test('local, non-private and non-loopback clicks pass to the default opener', async () => {
+  const h=loadLink();
+  assert.equal(await h.handle(click('http://localhost:5173/',null)),'pass');
+  assert.equal(await h.handle(click('http://localhost:5173/','puck')),'pass');
+  assert.equal(await h.handle(click('https://example.com/')),'pass');
+  assert.equal(await h.handle({link:{kind:'file',raw:'a',path:'a'},source:{machine:'ganymede'}}),'pass');
+  const unknown=loadLink({machines:[]});
+  assert.equal(await unknown.handle(click('http://localhost:5173/')),'pass');
+  assert.equal(h.calls.length+unknown.calls.length,0);
+});

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, setShared } from "herdr";
-import { attribute, privateTarget, selectedProject, serviceAddress, projectContext } from "./model.js";
+import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, shared, setShared } from "herdr";
+import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
 
 // Phase 2 (vega-nic.19): the local `vega browser ls --json` view published for
 // the sidebar's badge too. One payload, refreshed with the panel (manual),
@@ -44,8 +44,8 @@ export default class Services extends View {
     this.helper = `${appHome()}/mods/vega-services/helper.py`;
     this.refresh(cx);
   }
-  async call(action, args = []) {
-    const r = await exec("python3", [this.helper, action, this.owner, ...args], {timeout: 60000});
+  async call(action, args = [], owner = this.owner) {
+    const r = await exec("python3", [this.helper, action, owner, ...args], {timeout: 60000});
     const data = JSON.parse(r.stdout);
     if (r.code || data.error) throw new Error(data.error || r.stderr || "Services helper failed");
     return data;
@@ -88,6 +88,15 @@ export default class Services extends View {
             if (!(await this.call("status", [f.id])).alive) this.forwards.delete(key);
           } catch (e) { errors.push(String(e.message ?? e)); }
         }
+        // Link forwards (link.js) outlive this panel; drop only the dead ones.
+        const links = {...(shared(LINK_FORWARDS) ?? {})};
+        let dropped = false;
+        for (const [key, f] of Object.entries(links)) {
+          try {
+            if (!(await this.call("status", [f.id], LINK_OWNER)).alive) { delete links[key]; dropped = true; }
+          } catch (e) { errors.push(String(e.message ?? e)); }
+        }
+        if (dropped) setShared(LINK_FORWARDS, links);
         this.rows = rows.sort((a,b) => a.project.localeCompare(b.project) || a.space.localeCompare(b.space) || a.port - b.port);
         // Keep forwards visible after a listener disappears, so Stop remains available.
         for (const [key, f] of this.forwards) if (!rows.some(r => r.key === key)) this.rows.push({...f.row, gone: true});
@@ -131,6 +140,39 @@ export default class Services extends View {
       if (!this.closed) cx.notify();
     });
     cx.notify();
+  }
+  stopLink(key, cx) {
+    const f = (shared(LINK_FORWARDS) ?? {})[key];
+    if (!f || this.pending.has(key) || this.closed) return;
+    this.pending.add(key);
+    cx.spawn(async cx => {
+      try {
+        await this.call("stop", [f.id], LINK_OWNER);
+        const links = {...(shared(LINK_FORWARDS) ?? {})};
+        delete links[key];
+        setShared(LINK_FORWARDS, links);
+        this.errors = [];
+      } catch (e) { this.errors = [String(e.message ?? e)]; }
+      this.pending.delete(key);
+      if (!this.closed) cx.notify();
+    });
+    cx.notify();
+  }
+  // Forwards made by Ctrl/Cmd-clicked links (link.js): listed with Stop.
+  linkSection(t, button) {
+    const links = Object.entries(shared(LINK_FORWARDS) ?? {});
+    if (!links.length) return null;
+    return v_flex().id("link-forwards").flex_none().gap(6)
+      .child(div().pt(8).font_semibold().text_color(t.muted).child("Clicked links"))
+      .children(links.map(([key, f]) => {
+        const link = loopbackLink(f.url), url = link ? rewriteLink(link, f.local) : f.url;
+        return v_flex().p(10).gap(5).rounded(6).border(1).border_color(t.border)
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_1().font_semibold().child(`${f.machine} :${f.port}`))
+            .child(button(`link-stop-${key}`, this.pending.has(key) ? "Working…" : "Stop", cx => this.stopLink(key, cx))))
+          .child(div().text_color(t.muted).child(`Local forward → ${f.machine}:${f.port}${f.terminal ? " · from " + f.terminal : ""}`))
+          .child(button(`link-open-${key}`, url, cx => cx.open_url(url)));
+      }));
   }
   async close() {
     this.closed = true;
@@ -221,6 +263,7 @@ export default class Services extends View {
     const scope = selectedProject(focused(), terminals());
     const rows = this.rows.filter(row => (row.global || scope.all || (scope.project && row.project === scope.project)) && (this.showAgentPorts || !row.agent || row.title || this.forwards.has(row.key)));
     const browsers = this.browserSection(t, scope);
+    const links = this.linkSection(t, button);
     let group = "";
     return v_flex().size_full().min_h(0).bg(t.background).rounded(10).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
       .child(h_flex().px(12).h(40).items_center().child(div().flex_1().child("Services"))
@@ -249,8 +292,9 @@ export default class Services extends View {
             .child(button(`address-${row.key}`, url, cx => this.activate(row,cx)))
             .when(Boolean(row.machine && !allowed), el => el.child(div().text_color(t.dim).child("Read only · private SSH hosts only"))));
         }))
-        .when(!rows.length, el => el.child(div().text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
+        .when(Boolean(links), el => el.child(links))
+        .when(!rows.length && !links, el => el.child(div().text_color(t.dim).child("No services for the selected project. Refresh after starting a service.")))
         .when(Boolean(browsers), el => el.child(browsers)))
-      .child(div().p(10).text_color(t.dim).child("Manual refresh · click to open or copy · forwards end on close"));
+      .child(div().p(10).text_color(t.dim).child("Manual refresh · click to open or copy · panel forwards end on close, clicked-link forwards stay open"));
   }
 }

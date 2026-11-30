@@ -202,6 +202,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-services" {
         &[
             "main.js",
+            "link.js",
             "model.js",
             "helper.py",
             "mod.json",
