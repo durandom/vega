@@ -3009,7 +3009,7 @@ const linkedReady = {id: 'web-app-0h4c.107', title: 'Ready issue', status: 'open
 const linkedClosed = {id: 'web-app-0h4c.108', title: 'Closed issue', status: 'closed', description: 'Closed details', priority: 1};
 const withId = (view, id) => elements(view).find(node => node.idValue === id);
 
-test('project window size cycles in place and preserves the active tab and linked bead', async () => {
+test('project window grows and shrinks in place and preserves the active tab and linked bead', async () => {
   const h = loadBeadLink({
     prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
     beads: [linkedReady],
@@ -3022,10 +3022,11 @@ test('project window size cycles in place and preserves the active tab and linke
   h.mod.init({}, h.cx);
   await h.flush();
   withId(h.render(), 'project-tab-overview').handlers.on_click(null, h.cx);
-  const sizes = [['Normal', 'Wide', 0.6, 0.8], ['Wide', 'Near full', 0.9, 0.9], ['Near full', 'Normal', 640, 0.7]];
-  for (const [current, next, width, height] of sizes) {
-    const button = withId(h.render(), 'project-size');
-    assert(button.tooltipValue.includes(`Window size: ${current}`));
+  const sizes = [['project-grow', 'Wide', 0.6, 0.8], ['project-grow', 'Near full', 0.9, 0.9],
+    ['project-shrink', 'Wide', 0.6, 0.8], ['project-shrink', 'Normal', 640, 0.7]];
+  for (const [id, next, width, height] of sizes) {
+    const button = withId(h.render(), id);
+    assert(button.tooltipValue.includes(next));
     button.handlers['on_mouse_down:left'](null, h.cx);
     assert.equal(h.calls.at(-1)[0], 'stop');
     button.handlers.on_click(null, h.cx);
@@ -3037,12 +3038,20 @@ test('project window size cycles in place and preserves the active tab and linke
     h.setProps({...resized.props, overlay: 'window'});
     assert(withId(h.render(), 'project-body-overview'));
     await h.flush();
+    if (next === 'Near full') {
+      const opens = h.calls.filter(([kind]) => kind === 'open').length;
+      withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
+      assert.equal(h.calls.filter(([kind]) => kind === 'open').length, opens, 'grow stops at Near full');
+    }
   }
+  const opens = h.calls.filter(([kind]) => kind === 'open').length;
+  withId(h.render(), 'project-shrink').handlers.on_click(null, h.cx);
+  assert.equal(h.calls.filter(([kind]) => kind === 'open').length, opens, 'shrink stops at Normal');
   assert(!h.calls.some(([kind]) => kind === 'close'));
   withId(h.render(), 'project-tab-board').handlers.on_click(null, h.cx);
   assert(withId(h.render(), `linked-bead-${linkedReady.id}`));
   withId(h.render(), 'clear-linked-bead').handlers.on_click(null, h.cx);
-  withId(h.render(), 'project-size').handlers.on_click(null, h.cx);
+  withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
   assert.equal(latest().props.tab, 'board');
   assert.equal(latest().props.bead, null);
 });
@@ -3068,7 +3077,7 @@ test('project window opens at the viewer preference from the footer, sidebar, an
   h.api.localStorage = {getItem() { throw new Error('unavailable'); }, setItem() { throw new Error('unavailable'); }};
   h.mod.openProject(project, null);
   assert.equal(latest(h).props.projectWindowSize, 'Normal');
-  withId(h.render(), 'project-size').handlers.on_click(null, h.cx);
+  withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
   assert.equal(latest(h).key, 'vega-project-follow');
   assert.equal(latest(h).props.projectWindowSize, 'Near full');
   footer.mod.ctx = {project, uac: {address: 't7'}};

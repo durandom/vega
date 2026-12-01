@@ -4,7 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
-import { openProjectWindow, cycleProjectWindow } from "./project-window.js";
+import { openProjectWindow, resizeProjectWindow, projectWindowStep, projectWindowSizes } from "./project-window.js";
 
 // --- Render/load diagnostics (vega-0h4c.104) ---
 // herdr-app aborts a render that overruns its budget and shows "This view could
@@ -1465,21 +1465,27 @@ export default class Agents extends View {
     this.openProject(project, null, tab, !props().follow);
   }
 
-  cycleProjectSize() {
+  resizeProject(delta) {
     const { overlay, ...project } = props();
-    cycleProjectWindow({ ...project, tab: this.currentTab(), bead: this.linkedBead?.id ?? null });
+    resizeProjectWindow({ ...project, tab: this.currentTab(), bead: this.linkedBead?.id ?? null }, delta);
   }
 
-  titleIcon(t, id, icon, tip, action, color = null) {
-    return div().id(id).flex_none().p(3).rounded(4).cursor_pointer().text_color(color ?? t.dim)
-      .hover(s => s.bg(t.hover).text_color(color ?? t.foreground))
+  titleIcon(t, id, icon, tip, action, color = null, disabled = false) {
+    return div().id(id).flex_none().p(3).rounded(4).text_color(color ?? t.dim)
+      .when(disabled, el => el.opacity(0.35))
+      .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(color ?? t.foreground)))
       .tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); action(); })
+      .on_click((_e, cx) => { cx.stop_propagation(); if (!disabled) action(); })
       .child(svg(icon).size(14));
   }
 
   projectOverlay(t) {
+    const step = projectWindowStep(props().projectWindowSize), sizes = projectWindowSizes(), last = sizes.length - 1;
+    const sizeTip = delta => {
+      const next = sizes[step + delta];
+      return next ? `${delta > 0 ? "Larger" : "Smaller"}: ${next} (now ${sizes[step]})` : `Already ${sizes[step]}`;
+    };
     const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
     const name = this.preferences?.projects?.[props().projectConfig]?.name || uac?.labels?.["vega.project"] || props().projectConfig.split("/").pop();
@@ -1496,8 +1502,8 @@ export default class Agents extends View {
         .child(div().flex_1())
         // Icon buttons styled like the built-in pane header (mods/pane: p 3, rounded 4, 14px icons).
         .child(h_flex().gap(2).items_center()
-          .child(this.titleIcon(t, "project-size", props().projectWindowSize === "Near full" ? "mods/pane/unzoom.svg" : "mods/pane/zoom.svg",
-            `Window size: ${props().projectWindowSize ?? "Normal"} (click: Normal, Wide, Near full)`, () => this.cycleProjectSize()))
+          .child(this.titleIcon(t, "project-shrink", "mods/pane/unzoom.svg", sizeTip(-1), () => this.resizeProject(-1), null, step === 0))
+          .child(this.titleIcon(t, "project-grow", "mods/pane/zoom.svg", sizeTip(1), () => this.resizeProject(1), null, step === last))
           .child(this.titleIcon(t, "project-pin", props().follow ? "mods/workspace-chrome/pin-off.svg" : "mods/workspace-chrome/pin.svg",
             props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus",
             () => this.togglePin(), props().follow ? null : t.accent))

@@ -27,9 +27,18 @@ export function openProjectWindow(project, size = savedSize()) {
   });
 }
 
-export function cycleProjectWindow(project) {
-  const current = PRESETS.findIndex(preset => preset.label === project.projectWindowSize);
-  const next = PRESETS[((current < 0 ? 0 : current) + 1) % PRESETS.length].label;
+export function projectWindowStep(size) {
+  const i = PRESETS.findIndex(preset => preset.label === size);
+  return i < 0 ? 0 : i;
+}
+
+export function projectWindowSizes() { return PRESETS.map(preset => preset.label); }
+
+// Grow (+1) or shrink (-1) one preset; stops at the ends.
+export function resizeProjectWindow(project, delta) {
+  const current = projectWindowStep(project.projectWindowSize);
+  const next = PRESETS[Math.max(0, Math.min(PRESETS.length - 1, current + delta))].label;
+  if (next === PRESETS[current].label) return;
   try { localStorage.setItem(STORAGE_KEY, next); } catch (_) {}
   setShared(SHARED_KEY, next);
   openProjectWindow(project, next);

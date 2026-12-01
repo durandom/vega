@@ -494,7 +494,7 @@ context, the project window holds details and actions.
   pinned (key `vega-project-<project id>`, one window per project) and follow (key
   `vega-project-follow`; each second the window reopens in place on the focused terminal's
   project, keeping the tab). The window owns a focus handle so Esc closes it.
-  The size button cycles Normal (640 px × 70%), Wide (60% × 80%), and Near full (90% × 90%).
+  Two title-bar icons grow and shrink the window one step through Normal (640 px × 70%), Wide (60% × 80%), and Near full (90% × 90%); each is dimmed at its end.
   It reopens the same key with the active tab and linked bead. Herdr's persisted shared
   state carries the viewer's preference across the footer, sidebar, and bead link handler.
   Each opener mirrors the preference in its own localStorage and uses it as a fallback.
