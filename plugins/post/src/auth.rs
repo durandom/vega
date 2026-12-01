@@ -655,9 +655,102 @@ fn render_backup_user(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry_read_test::{connect, start, user};
+    use futures_util::StreamExt;
+    use serde_json::json;
+    use std::time::Duration;
 
     fn key() -> String {
         nkeys::KeyPair::new_user().public_key()
+    }
+
+    #[test]
+    fn backup_user_can_read_and_snapshot_with_exact_reply_subscriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (admin_seed, admin) = user();
+        let (host_seed, host) = user();
+        let (backup_seed, backup) = user();
+        let authz = render(
+            &[Entry {
+                host: "proteus".into(),
+                key: host,
+            }],
+            Some(&admin),
+            &["history".into()],
+            &[],
+            None,
+            &[],
+            &[],
+            &[],
+            None,
+            &[],
+            Some(&backup),
+        );
+        let (_server, url) = start(dir.path(), &authz);
+        crate::runtime().unwrap().block_on(async {
+            let admin = connect(&url, &admin_seed, ADMIN_INBOX).await;
+            async_nats::jetstream::new(admin)
+                .create_stream(crate::history::config())
+                .await
+                .unwrap();
+            let host = connect(&url, &host_seed, "_INBOX_proteus").await;
+            async_nats::jetstream::new(host)
+                .publish("vega.history.proteus.test", "backup fixture".into())
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+
+            let client = connect(&url, &backup_seed, "_INBOX_orrery_nats_backup").await;
+            let request = async |subject, payload: serde_json::Value| {
+                let request = async_nats::Request::new()
+                    .inbox(client.new_inbox())
+                    .payload(payload.to_string().into())
+                    .timeout(Some(Duration::from_secs(5)));
+                let reply = client.send_request(subject, request).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&reply.payload).unwrap()
+            };
+            let names = request("$JS.API.STREAM.NAMES", json!({})).await;
+            assert_eq!(names["streams"], json!(["VEGA_HISTORY"]));
+            let fetched = request("$JS.API.STREAM.MSG.GET.VEGA_HISTORY", json!({"seq": 1})).await;
+            assert_eq!(fetched["message"]["subject"], "vega.history.proteus.test");
+            assert_eq!(fetched["message"]["seq"], 1);
+            let denied = client
+                .send_request(
+                    "$JS.API.STREAM.INFO.VEGA_HISTORY",
+                    async_nats::Request::new().inbox(client.new_inbox()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(denied.kind(), async_nats::RequestErrorKind::TimedOut);
+
+            let delivery = client.new_inbox();
+            let mut chunks = client.subscribe(delivery.clone()).await.unwrap();
+            let snapshot = request(
+                "$JS.API.STREAM.SNAPSHOT.VEGA_HISTORY",
+                json!({"deliver_subject": delivery}),
+            )
+            .await;
+            assert_eq!(snapshot["config"]["name"], "VEGA_HISTORY", "{snapshot}");
+            let mut bytes = 0;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let chunk = chunks.next().await.unwrap();
+                    if chunk.status.is_some_and(|status| status.as_u16() == 204)
+                        || chunk.payload.is_empty()
+                    {
+                        break;
+                    }
+                    bytes += chunk.payload.len();
+                    if let Some(ack) = chunk.reply {
+                        client.publish(ack, "".into()).await.unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("snapshot delivery did not finish");
+            assert!(bytes > 0);
+        });
     }
 
     #[test]
