@@ -15,6 +15,37 @@ use crate::{
 /// Eight 10 GiB inboxes plus 10 GiB history reserve 90 GiB in a 100 GiB store,
 /// leaving 10 GiB for registry/catalog and headroom. Reservations are up front.
 pub const MAX_HOSTS_100GB: usize = 8;
+const BACKUP_USER: &str = "orrery_nats_backup";
+
+pub fn validate_backup_user(
+    key: &str,
+    entries: &[Entry],
+    admin: Option<&str>,
+    viewer: Option<&str>,
+) -> Result<(), Failure> {
+    if !key.starts_with('U') || nkeys::KeyPair::from_public_key(key).is_err() {
+        return Err(Failure::new(
+            "usage",
+            "--backup-user requires a user public key (U...)",
+            "pass the public key for a dedicated backup seed",
+        ));
+    }
+    if entries.iter().any(|e| e.key == key) || admin == Some(key) || viewer == Some(key) {
+        return Err(Failure::new(
+            "usage",
+            "--backup-user shares a key with a host, admin or viewer",
+            "generate a separate seed for the backup client",
+        ));
+    }
+    if entries.iter().any(|e| e.host == BACKUP_USER) {
+        return Err(Failure::new(
+            "usage",
+            format!("--backup-user shares its reply prefix with host {BACKUP_USER}"),
+            "rename the host to give the backup client its own reply prefix",
+        ));
+    }
+    Ok(())
+}
 
 /// Creates the seed if missing (0600, never overwritten) and prints the
 /// public key. Running it again prints the same key.
@@ -306,6 +337,7 @@ pub fn render(
     registry_read: &[(String, String)],
     lanista_writer: Option<&str>,
     retired_host: &[String],
+    backup_user: Option<&str>,
 ) -> String {
     let gib = ARCHIVE_MAX_BYTES / (1 << 30);
     let need = (entries.len() + retired_host.len()) as i64 * gib;
@@ -329,6 +361,9 @@ pub fn render(
     }
     if let Some(v) = viewer {
         o.push_str(&render_viewer(v, entries, retired_host));
+    }
+    if let Some(key) = backup_user {
+        o.push_str(&render_backup_user(key));
     }
     for e in entries {
         let h = &e.host;
@@ -585,12 +620,137 @@ fn render_viewer(key: &str, entries: &[Entry], retired_host: &[String]) -> Strin
     )
 }
 
+/// The reviewed backup scope is independent of host account provisioning.
+fn render_backup_user(key: &str) -> String {
+    let streams = [
+        crate::history::STREAM.to_string(),
+        format!("KV_{}", vega_registry::BUCKET),
+        crate::catalog::stream(),
+    ]
+    .into_iter()
+    .chain(["proteus", "ganymede", "io-win", "io", "deimos", "puck", "rhea"].map(stream_name));
+    let mut allow = vec!["\"$JS.API.STREAM.NAMES\"".to_string()];
+    for stream in streams {
+        allow.push(format!("\"$JS.API.STREAM.SNAPSHOT.{stream}\""));
+        allow.push(format!("\"$JS.SNAPSHOT.ACK.{stream}.*.*.*\""));
+        allow.push(format!("\"$JS.API.STREAM.MSG.GET.{stream}\""));
+    }
+    format!(
+        r#"    # backup user: preparation only; snapshot delivery is outside client publish ACLs.
+    {{
+      nkey: {key}
+      permissions: {{
+        publish: {{ allow: [
+          {}
+        ] }}
+        subscribe: {{ allow: ["{}.*"] }}
+      }}
+    }}
+"#,
+        allow.join(",\n          "),
+        inbox_prefix(BACKUP_USER)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry_read_test::{connect, start, user};
+    use futures_util::StreamExt;
+    use serde_json::json;
+    use std::time::Duration;
 
     fn key() -> String {
         nkeys::KeyPair::new_user().public_key()
+    }
+
+    #[test]
+    fn backup_user_can_read_and_snapshot_with_exact_reply_subscriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (admin_seed, admin) = user();
+        let (host_seed, host) = user();
+        let (backup_seed, backup) = user();
+        let authz = render(
+            &[Entry {
+                host: "proteus".into(),
+                key: host,
+            }],
+            Some(&admin),
+            &["history".into()],
+            &[],
+            None,
+            &[],
+            &[],
+            &[],
+            None,
+            &[],
+            Some(&backup),
+        );
+        let (_server, url) = start(dir.path(), &authz);
+        crate::runtime().unwrap().block_on(async {
+            let admin = connect(&url, &admin_seed, ADMIN_INBOX).await;
+            async_nats::jetstream::new(admin)
+                .create_stream(crate::history::config())
+                .await
+                .unwrap();
+            let host = connect(&url, &host_seed, "_INBOX_proteus").await;
+            async_nats::jetstream::new(host)
+                .publish("vega.history.proteus.test", "backup fixture".into())
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+
+            let client = connect(&url, &backup_seed, "_INBOX_orrery_nats_backup").await;
+            let request = async |subject, payload: serde_json::Value| {
+                let request = async_nats::Request::new()
+                    .inbox(client.new_inbox())
+                    .payload(payload.to_string().into())
+                    .timeout(Some(Duration::from_secs(5)));
+                let reply = client.send_request(subject, request).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&reply.payload).unwrap()
+            };
+            let names = request("$JS.API.STREAM.NAMES", json!({})).await;
+            assert_eq!(names["streams"], json!(["VEGA_HISTORY"]));
+            let fetched = request("$JS.API.STREAM.MSG.GET.VEGA_HISTORY", json!({"seq": 1})).await;
+            assert_eq!(fetched["message"]["subject"], "vega.history.proteus.test");
+            assert_eq!(fetched["message"]["seq"], 1);
+            let denied = client
+                .send_request(
+                    "$JS.API.STREAM.INFO.VEGA_HISTORY",
+                    async_nats::Request::new().inbox(client.new_inbox()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(denied.kind(), async_nats::RequestErrorKind::TimedOut);
+
+            let delivery = client.new_inbox();
+            let mut chunks = client.subscribe(delivery.clone()).await.unwrap();
+            let snapshot = request(
+                "$JS.API.STREAM.SNAPSHOT.VEGA_HISTORY",
+                json!({"deliver_subject": delivery}),
+            )
+            .await;
+            assert_eq!(snapshot["config"]["name"], "VEGA_HISTORY", "{snapshot}");
+            let mut bytes = 0;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let chunk = chunks.next().await.unwrap();
+                    if chunk.status.is_some_and(|status| status.as_u16() == 204)
+                        || chunk.payload.is_empty()
+                    {
+                        break;
+                    }
+                    bytes += chunk.payload.len();
+                    if let Some(ack) = chunk.reply {
+                        client.publish(ack, "".into()).await.unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("snapshot delivery did not finish");
+            assert!(bytes > 0);
+        });
     }
 
     #[test]
@@ -636,7 +796,8 @@ mod tests {
             &[],
             &[],
             None,
-            &[]
+            &[],
+            None,
         )
         .is_ok());
         assert!(crate::auth_config(
@@ -650,7 +811,8 @@ mod tests {
             &[],
             &[],
             None,
-            &[]
+            &[],
+            None,
         )
         .is_err());
         assert!(crate::auth_config(
@@ -664,7 +826,8 @@ mod tests {
             &[],
             &[],
             None,
-            &[]
+            &[],
+            None,
         )
         .is_err());
     }
@@ -681,7 +844,7 @@ mod tests {
             vec!["proteus".into()],
             vec!["registry-ttl".into()],
         ] {
-            let hosts = render(&entries, None, &grants, &[], None, &[], &[], &[], None, &[]);
+            let hosts = render(&entries, None, &grants, &[], None, &[], &[], &[], None, &[], None);
             assert!(!hosts.contains("STREAM.UPDATE"));
             let admin = render_admin(&key(), &entries, &grants, &[]);
             assert_eq!(
@@ -708,7 +871,7 @@ mod tests {
                 key: key(),
             },
         ];
-        let out = render(&e, Some(&key()), &[], &[], None, &[], &[], &[], None, &[]);
+        let out = render(&e, Some(&key()), &[], &[], None, &[], &[], &[], None, &[], None);
         assert!(out.contains("\"vega.inbox.*.*.proteus\""));
         assert!(out.contains("\"$JS.ACK.VEGA_INBOX_deimos.>\""));
         assert!(out.contains("max_file_store must be >= 20 GiB"));
@@ -726,6 +889,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(guarded.contains("\"vega.inbox.*.*.proteus\""));
         assert!(!guarded.contains("vega.inbox.*.*.deimos"));
@@ -750,6 +914,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(granted.contains("\"vega.cmd.proteus.notify.deimos\""));
         assert!(!granted.contains("vega.inbox.*.*.deimos"));
@@ -770,6 +935,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(q.contains("\"vega.quarantine.*.*.deimos\""));
         assert!(q.contains("replies into quarantine"));
@@ -788,6 +954,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(adding.contains("\"$JS.API.STREAM.CREATE.VEGA_INBOX_deimos\""));
         assert!(!adding.contains("STREAM.CREATE.VEGA_INBOX_proteus"));
@@ -820,7 +987,7 @@ mod tests {
         );
 
         // The viewer reads; it never creates consumers, publishes, acks or fetches.
-        let v = render(&e, None, &[], &[], Some(&key()), &[], &[], &[], None, &[]);
+        let v = render(&e, None, &[], &[], Some(&key()), &[], &[], &[], None, &[], None);
         let start = v.find("# viewer").unwrap();
         let end = start + v[start..].find("\n    }\n").unwrap();
         let viewer = &v[start..end];
@@ -875,6 +1042,7 @@ mod tests {
             &[parse_registry_read("puck=puck.lanista.host").unwrap()],
             None,
             &[],
+            None,
         );
         let split = out.find("LIMITED").unwrap();
         assert!(out[..split].contains("$KV.VEGA_REGISTRY.puck.lanista.host"));
@@ -912,6 +1080,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         let g = out.find("# ganymede").unwrap();
         let p = out.find("# puck").unwrap();
@@ -935,6 +1104,7 @@ mod tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(!plain.contains("puck.status.keychain"));
         assert!(!plain.contains("puck.status.badges"));
@@ -953,6 +1123,7 @@ mod tests {
                 &[],
                 None,
                 &[],
+                None,
             );
             assert_eq!(result.is_ok(), to == "ganymede", "{to}");
         }
@@ -1001,6 +1172,7 @@ mod tests {
             &[("deimos".into(), "proteus.theme".into())],
             None,
             &[],
+            None,
         );
         let start = out.find("# deimos").unwrap();
         let deimos = &out[start..];
@@ -1033,6 +1205,7 @@ mod tests {
             &[("deimos".into(), "proteus.theme".into())],
             None,
             &[],
+            None,
         );
         assert!(!full.contains("proteus.theme"));
     }
@@ -1065,6 +1238,7 @@ mod history_tests {
             &[],
             None,
             &[],
+            None,
         );
         assert!(hosts.contains("\"vega.history.proteus.>\""));
         assert!(hosts.contains("\"vega.history.deimos.>\""));

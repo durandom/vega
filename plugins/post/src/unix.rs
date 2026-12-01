@@ -326,6 +326,9 @@ enum Cmd {
         /// Retired hosts: retain admin/viewer reads without a host user or grants; repeat
         #[arg(long)]
         retired_host: Vec<String>,
+        /// Dedicated orrery JetStream backup public key (preparation only)
+        #[arg(long, value_name = "U...")]
+        backup_user: Option<String>,
     },
     /// Create the archive streams for hosts (needs the admin key)
     #[command(
@@ -497,6 +500,7 @@ fn main() -> ExitCode {
             registry_read,
             lanista_writer,
             retired_host,
+            backup_user,
         }) => auth_config(
             &entries,
             file.as_deref(),
@@ -509,6 +513,7 @@ fn main() -> ExitCode {
             &registry_read,
             lanista_writer.as_deref(),
             &retired_host,
+            backup_user.as_deref(),
         ),
         Some(Cmd::Provision {
             hosts,
@@ -799,6 +804,7 @@ fn auth_config(
     registry_read: &[String],
     lanista_writer: Option<&str>,
     retired_host: &[String],
+    backup_user: Option<&str>,
 ) -> Result<(), Failure> {
     let entries = auth::read_entries(entries, file)?;
     auth::validate_retired_hosts(&entries, retired_host)?;
@@ -906,6 +912,9 @@ fn auth_config(
             ));
         }
     }
+    if let Some(key) = backup_user {
+        auth::validate_backup_user(key, &entries, admin, viewer)?;
+    }
     print!(
         "{}",
         auth::render(
@@ -919,6 +928,7 @@ fn auth_config(
             &reads,
             lanista_writer,
             retired_host,
+            backup_user,
         )
     );
     Ok(())

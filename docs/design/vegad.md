@@ -454,6 +454,33 @@ channel was full the next broker call waited forever, taking the single-threaded
 - puck is inbox-only (user decision). Cross-host replies use quarantine (Slayer decision
   2026-10-12, vega-lhc.83); same-host messages use local herdr delivery (vega-lhc.248).
 
+### JetStream backup grant
+
+`vega post auth-config --backup-user U...` renders an opt-in grant for orrery
+using a dedicated user public key. The subscription grant is
+`_INBOX_orrery_nats_backup.*`. The client uses explicit reply and snapshot
+subjects with one token after the prefix. A client that multiplexes request
+replies with a `.>` subscription needs exact per-request reply subscriptions
+to use this grant. It can publish `$JS.API.STREAM.NAMES` for
+discovery and the following subjects for each approved stream.
+
+- `$JS.API.STREAM.SNAPSHOT.<stream>`
+- `$JS.SNAPSHOT.ACK.<stream>.*.*.*`
+- `$JS.API.STREAM.MSG.GET.<stream>`
+
+The approved streams are `VEGA_HISTORY`, `KV_VEGA_REGISTRY`,
+`OBJ_VEGA_LANISTA` and the `VEGA_INBOX_<host>` archives of proteus,
+ganymede, io-win, io, deimos, puck and rhea. Changes to the configured host
+accounts do not extend this list. The allowlist excludes direct publication to
+`vega.*` and `$KV.*` subjects, stream info, consumer APIs and dynamic responses.
+Use a client that issues the snapshot API request directly. The
+`nats stream backup` command requires `STREAM.INFO`.
+
+The grant is for configuration preparation only. NATS 2.14.7 publishes snapshot
+chunks to the client-supplied delivery subject outside the client's publish ACLs,
+which can expose archive data or cause indirect publication. Activation is a
+separate Slayer decision in the orrery backup plan.
+
 ### Quarantine (inbox-only replies)
 
 An inbox-only host may message its own agents through herdr. Cross-host replies require an

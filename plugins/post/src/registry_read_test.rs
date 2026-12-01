@@ -201,6 +201,7 @@ fn registry_read_is_one_key_read_only() {
         &reads,
         None,
         &[],
+        None,
     );
     let (_server, url) = start(dir.path(), &authz);
 
@@ -391,6 +392,7 @@ fn registry_read_needs_an_inbox_only_host() {
         &["deimos=proteus.theme".into()],
         None,
         &[],
+        None,
     )
     .unwrap_err();
     assert!(
@@ -409,7 +411,8 @@ fn registry_read_needs_an_inbox_only_host() {
         &[],
         &["deimos=proteus.*".into()],
         None,
-        &[]
+        &[],
+        None,
     )
     .is_err());
 }
@@ -454,6 +457,7 @@ fn project_pins_cross_hosts_under_rendered_grants() {
         &reads,
         None,
         &[],
+        None,
     );
     let (_server, url) = start(dir.path(), &authz);
     tokio::runtime::Builder::new_current_thread()
@@ -629,6 +633,7 @@ fn registry_ttl_removal_and_owner_cleanup() {
             &[],
             None,
             &[],
+            None,
         );
         let (_server, url) = start(dir.path(), &authz);
         tokio::runtime::Builder::new_current_thread()
@@ -877,6 +882,7 @@ fn commands_relay_status_without_registry_rights() {
         &[("puck".into(), "proteus.theme".into())],
         None,
         &[],
+        None,
     );
     let (_server, url) = start(dir.path(), &authz);
     tokio::runtime::Builder::new_current_thread()
@@ -1224,6 +1230,7 @@ fn lanista_command_relays_host_pins_without_registry_rights() {
         &[("puck".into(), "puck.lanista.host".into())],
         None,
         &[],
+        None,
     );
     let (_server, url) = start(dir.path(), &authz);
     tokio::runtime::Builder::new_current_thread()
@@ -1499,6 +1506,7 @@ fn response_subjects_cannot_launder_permissions() {
         &[],
         None,
         &[],
+        None,
     );
     let (_server, url) = start(dir.path(), &authz);
     let rt = tokio::runtime::Builder::new_current_thread()
