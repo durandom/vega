@@ -143,7 +143,6 @@ fn unprovisioned_claims_save_badges_with_and_without_beads() {
         return;
     }
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
     use vega_herdr::badges::{self, Badges, Waiting};
 
     let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
@@ -208,10 +207,9 @@ fn unprovisioned_claims_save_badges_with_and_without_beads() {
         assert_eq!(badges::load(key, 10), Some((expected, waiting.to_vec())));
 
         if has_beads {
-            // An expired warm lookup keeps the last full list on bd failure.
+            // A warm lookup that needs refreshing keeps the last list on bd failure.
             std::fs::remove_file(response).unwrap();
-            cache.0.get_mut(&(key.to_owned(), common)).unwrap().1 =
-                Instant::now() - crate::DECISIONS_EVERY;
+            cache.0.get_mut(&(key.to_owned(), common)).unwrap().0 = 1;
             let retained = cache.list(key, projects);
             assert_eq!(retained, open);
             crate::save_project_badges(key, 3, &waiting, retained.as_deref(), 71);
