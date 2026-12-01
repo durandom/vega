@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 305 · 2026-12-01
+
+- feature: `vega post auth-config --backup-user U...` renders the preparation-only orrery JetStream
+  backup grant. It allows stream discovery, snapshots and message reads for `VEGA_HISTORY`,
+  `KV_VEGA_REGISTRY`, `OBJ_VEGA_LANISTA` and the seven approved `VEGA_INBOX_<host>` archives.
+  Activation requires a separate decision.
+
 ## 304 · 2026-12-01
 
 - feature: UAC projects show and relay notes and waiting badges without Vega Beads provisioning. If the checkout has a `.beads` directory and vegad can run `bd` from its PATH, the badges also include open decisions.

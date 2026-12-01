@@ -5,7 +5,7 @@ _INBOX_viewer and browse without consumers (NUI edge 46bef72 or later, not NUI v
 
 --backup-user U... adds a dedicated orrery JetStream backup key. The client must use
 the _INBOX_orrery_nats_backup prefix. The grant covers stream discovery, snapshots and
-message gets for the agreed VEGA archives, registry and catalog. This grant is for
+message gets for VEGA_HISTORY, the agreed inbox archives, the registry and the catalog. This grant is for
 preparation only. The broker's snapshot delivery can bypass the client's publish ACLs.
 
 The admin user may list consumers and read stream info of all hosts, and create streams only for --create hosts.
