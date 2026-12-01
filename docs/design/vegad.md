@@ -912,10 +912,11 @@ Colours and herdr sidebar tokens).
 | decisions | md scale_balance U+F05D1 | 🗳️ U+1F5F3 U+FE0F | open `slayer-decision` children of the project's one open `uac-tracker` epic, as the herdr-app inbox's decisions view counts them |
 | waiting | fa hand_paper_o U+F256 | ✋ U+270B | this host's headed sentinels of the project whose attention is asking, silent or input: the rows `vega uac` marks `for the user` |
 
-- Decisions: one `bd list --label-any uac-tracker,slayer-decision --json` per project, with the bd and
-  checkout `vega bd init` provisioned (else the project dir and a provisioned project's bd). Cached;
-  rerun when the project's Dolt journal changes, at most every 60 s otherwise. A failed run keeps the
-  last count.
+- Decisions: vegad runs `bd list --label-any uac-tracker,slayer-decision --json` in the UAC checkout.
+  It uses the registered bd for that clone, or bd on its PATH when an unprovisioned checkout has
+  a `.beads` directory. Successful lookups are cached for 60 s and a provisioned project's Dolt
+  journal change triggers an earlier refresh. Without decision data, vegad still saves notes and
+  waiting, with the last saved decision count and texts if available or zero decisions on a cold start.
 - Waiting: local panes only (vegad knows remote panes' mode and attention only through their host).
 - vegad saves each project's counts to `$XDG_STATE_HOME/vega/badges/v2/<hex(ProjectId)>.json` every 15 s;
   the herdr-app inbox reads them for its top bar (stale after 60 s: no badges while vegad is down).
