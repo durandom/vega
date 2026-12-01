@@ -2662,6 +2662,13 @@ test('registered bundle forwards all ports in one action and stops its one maste
   assert.deepEqual(h.calls[1],['stop',['1']]);assert.equal(h.mod.forwards.size,0);
 });
 
+test('services private targets accept tailnet SSH names and reject other hosts',()=>{
+  const h=load('vega-services');
+  const privateTarget=vm.runInContext('privateTarget',h.api);
+  for(const t of ['rhea','mhild@rhea.tailc66a3b.ts.net','ganymede','hild@io-wsl.tailc66a3b.ts.net']) assert.equal(privateTarget(t),true,t);
+  for(const t of ['puck','mhild@puck.tailc66a3b.ts.net','rhea.example.com','evil.rhea.tailc66a3b.ts.net',null]) assert.equal(privateTarget(t),false,String(t));
+});
+
 test('services refresh renders fake snapshots and opens the forwarded URL',async()=>{
   const h=load('vega-services');
   let scans=0;
