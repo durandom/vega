@@ -1279,6 +1279,12 @@ export default class Agents extends View {
       .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()}${n === undefined ? "" : ` ${n}`}`))
       .child(div().flex_1().h(1).bg(t.border));
     const linked = this.linkedBead;
+    // Keep bd's line breaks (blank lines collapse to one); cap very long descriptions.
+    const paragraphs = (text, max) => {
+      const value = text ?? "";
+      return (value.length > max ? `${value.slice(0, max)}…` : value).split(/\r?\n/)
+        .filter((line, i, all) => line.trim() || (i > 0 && all[i - 1].trim()));
+    };
     const bead = (b, extra, color, pinned = false) => {
       const open = pinned || this.expanded.has(b.id);
       const highlighted = !pinned && linked?.id === b.id;
@@ -1290,11 +1296,13 @@ export default class Agents extends View {
           .child(div().w(8).h(8).rounded(4).flex_none().bg(color))
           .child(div().w(22).flex_none().text_color(t.dim).child(`P${b.priority ?? "?"}`))
           .child(div().w(110).flex_none().text_color(highlighted ? t.accent : t.dim).whitespace_nowrap().child(b.id))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().child(b.title ?? ""))
-          .when(Boolean(extra), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra))))
+          // Collapsed: one truncated line; open: the full title wraps.
+          .child(div().flex_1().min_w(0).when(!open, el => el.truncate()).child(b.title ?? ""))
+          .when(Boolean(extra), el => el.child(div().flex_none().max_w(160).truncate().text_size(11).text_color(t.dim).tooltip(extra).child(extra))))
         .when(open, el => el.child(v_flex().gap(4).pt(6).pl(16).text_size(11.5)
-          .child(div().text_color(t.foreground).child((b.description ?? "").slice(0, 600)))
-          .when(Boolean(b.acceptance_criteria), el => el.child(div().text_color(t.dim).child(`Done when: ${b.acceptance_criteria.slice(0, 300)}`)))));
+          .children(paragraphs(b.description, 4000).map(line => div().text_color(t.foreground).child(line)))
+          .when(Boolean(b.acceptance_criteria), el => el.child(div().text_color(t.dim)
+            .child(`Done when: ${b.acceptance_criteria.replace(/^\s*done when:\s*/i, "").slice(0, 1000)}`)))));
     };
     const body = v_flex().id("board-body").gap(4);
     if (linked) {
