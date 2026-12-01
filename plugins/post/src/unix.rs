@@ -3651,10 +3651,9 @@ struct DecisionCache(
 );
 
 impl DecisionCache {
-    /// The project's open decisions (vega_herdr::badges::decisions),
-    /// from bd in the checkout `vega bd init` provisioned, else in the project
-    /// dir with a provisioned project's bd (vegad's PATH has none). A failed
-    /// run keeps the last list.
+    /// The project's open decisions, from the registered bd for this clone
+    /// or bd on PATH in an unprovisioned checkout with .beads. A failed run
+    /// keeps the last list.
     fn list(
         &mut self,
         key: &str,
@@ -3708,25 +3707,30 @@ impl DecisionCache {
                 return Some(n.clone());
             }
         }
-        let Some(bd) = p.or(projects.first()).map(|p| p.bd.clone()) else {
+        let dir = current.location.checkout;
+        let mut bd = if let Some(p) = p {
+            std::process::Command::new(&p.bd)
+        } else if dir.join(".beads").is_dir() {
+            let mut bd = std::process::Command::new("bd");
+            bd.env_remove("BEADS_DIR");
+            bd
+        } else {
             return last.map(|entry| entry.2);
         };
-        let dir = current.location.checkout;
         let out = vega_herdr::output_within(
-            std::process::Command::new(bd)
-                .args([
-                    "list",
-                    "--label-any",
-                    &format!(
-                        "{},{}",
-                        vega_herdr::badges::TRACKER_LABEL,
-                        vega_herdr::badges::DECISION_LABEL
-                    ),
-                    "--json",
-                    "--limit",
-                    "0",
-                ])
-                .current_dir(dir),
+            bd.args([
+                "list",
+                "--label-any",
+                &format!(
+                    "{},{}",
+                    vega_herdr::badges::TRACKER_LABEL,
+                    vega_herdr::badges::DECISION_LABEL
+                ),
+                "--json",
+                "--limit",
+                "0",
+            ])
+            .current_dir(dir),
             PARK_BD_TIMEOUT,
         );
         let n = match out {
@@ -3741,8 +3745,8 @@ impl DecisionCache {
     }
 }
 
-/// Missing decision data must not overwrite the last saved count. Warm caches
-/// retain their last list; a cold failure refreshes the last saved count.
+/// Save notes and waiting on every refresh. Missing decision data keeps the
+/// last saved count and texts, defaulting to zero on the first write.
 fn save_project_badges(
     key: &str,
     notes: usize,
@@ -3750,15 +3754,15 @@ fn save_project_badges(
     decisions: Option<&[vega_herdr::badges::Decision]>,
     now: i64,
 ) -> vega_herdr::badges::Badges {
-    let previous = vega_herdr::badges::retained(key).map(|entry| entry.0);
     let b = vega_herdr::badges::Badges {
         notes,
         waiting: waiting.len(),
-        decisions: decisions.map_or_else(|| previous.map_or(0, |b| b.decisions), <[_]>::len),
+        decisions: decisions.map_or_else(
+            || vega_herdr::badges::retained(key).map_or(0, |(b, _)| b.decisions),
+            <[_]>::len,
+        ),
     };
-    if decisions.is_some() || previous.is_some() {
-        vega_herdr::badges::save_decisions(key, &b, waiting, decisions, now);
-    }
+    vega_herdr::badges::save_decisions(key, &b, waiting, decisions, now);
     b
 }
 
