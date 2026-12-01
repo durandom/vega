@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,15 @@ class ServicesTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             helper.cli(args)
         return out.getvalue()
+
+    def test_private_host_accepts_tailnet_names_and_matches_the_mod(self):
+        for t in ["rhea", "mhild@rhea.tailc66a3b.ts.net", "ganymede", "hild@io-wsl.tailc66a3b.ts.net"]:
+            self.assertTrue(helper.private_host(t), t)
+        for t in ["puck", "mhild@puck.tailc66a3b.ts.net", "rhea.example.com", "evil.rhea.tailc66a3b.ts.net"]:
+            self.assertFalse(helper.private_host(t), t)
+        model = (SOURCE.parent / "model.js").read_text()
+        hosts = re.search(r"PRIVATE_HOSTS = new Set\(\[([^\]]*)\]", model).group(1)
+        self.assertEqual(set(re.findall(r'"([^"]+)"', hosts)), helper.PRIVATE)
 
     def test_registration_lifetime_replacement_and_removal(self):
         rows = dict(listeners=[dict(pid=100, port=5187)])

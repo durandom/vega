@@ -20,7 +20,7 @@ import tempfile
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 
-PRIVATE = {"proteus", "ganymede", "io", "io-wsl", "titan"}
+PRIVATE = {"proteus", "ganymede", "io", "io-wsl", "rhea", "titan"}  # keep in sync with model.js PRIVATE_HOSTS
 
 
 def command(args, **kwargs):
@@ -408,8 +408,10 @@ def cli(args):
 
 
 def private_host(target):
-    # Fail closed for aliases, IPs and domains not explicitly in our estate.
-    return target.rsplit("@", 1)[-1] in PRIVATE
+    # Fail closed for aliases, IPs and domains not explicitly in our estate;
+    # the tailnet name host.<tailnet>.ts.net counts as host.
+    host = re.sub(r"\.[a-z0-9-]+\.ts\.net$", "", target.rsplit("@", 1)[-1], flags=re.I)
+    return host in PRIVATE
 
 
 def owner_dir(owner):
