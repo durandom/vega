@@ -2903,6 +2903,11 @@ test('keychain indicator includes agent count, fix hint and expires agent claims
   assert(lock.tooltipValue.includes('empty · 0 keys'));
   assert(lock.tooltipValue.includes('Terminal.app'));
   assert(lock.tooltipValue.includes('--apple-use-keychain'));
+  h.mod.applyKeychains([{...sample,agent:{state:'unused'}}],now,h.cx);
+  lock=elements(h.render()).find(n=>n.idValue==='keychain-localmac');
+  assert(lock.tooltipValue.includes('no local.ssh-agent on this host'));
+  assert(!lock.tooltipValue.includes('Terminal.app'));
+  assert(!texts(lock).some(x=>x.includes('?')));
   h.mod.applyKeychains([sample],now-181,h.cx);
   lock=elements(h.render()).find(n=>n.idValue==='keychain-localmac');
   assert(lock.tooltipValue.includes('agent.sock: unknown'));

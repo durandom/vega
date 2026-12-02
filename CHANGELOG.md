@@ -5,6 +5,10 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 306 · 2026-12-02
+
+- feature: The herdr-app keychain lock no longer warns about `~/.ssh/agent.sock` on Macs without the dotfiles' `local.ssh-agent` LaunchAgent (default agent plus UseKeychain): it shows green with an unlocked keychain. Upgrade the receiving hosts before inbox-only hosts such as puck, then run `vega config apply herdr-app`.
+
 ## 305 · 2026-12-01
 
 - feature: `vega post auth-config --backup-user U...` renders the preparation-only orrery JetStream

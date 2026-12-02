@@ -261,11 +261,11 @@ export default class Vega extends View {
     const f = focused()?.terminal ?? "";
     const host = (f.includes("/") ? f.split("/")[0] : this.localKeychainHost ?? "").toLowerCase();
     return (this.keychains ?? []).filter(row => row.host === host).map(row => div().id(`keychain-${row.host}`).px(4)
-      .text_color(row.state === "locked" ? t.ansi1 : row.state === "unlocked" && row.agent?.state === "ready" ? t.ansi2 : t.dim)
-      .tooltip(`${row.host}: login keychain ${row.state} since ${new Date(row.since*1000).toLocaleString()}\nSSH ~/.ssh/agent.sock: ${row.agent?.state ?? "unknown"}${row.agent?.keys != null ? ` · ${row.agent.keys} keys` : ""}\n${row.agent?.state === "ready" ? "Loaded keys are usable by any process of this user." : "hc uses a Background session. Check the Aqua local.ssh-agent LaunchAgent; in Terminal.app run ssh-add --apple-use-keychain <key>, then ssh-add --apple-load-keychain with SSH_AUTH_SOCK=$HOME/.ssh/agent.sock."}`)
+      .text_color(row.state === "locked" ? t.ansi1 : row.state === "unlocked" && ["ready", "unused"].includes(row.agent?.state) ? t.ansi2 : t.dim)
+      .tooltip(`${row.host}: login keychain ${row.state} since ${new Date(row.since*1000).toLocaleString()}\n${row.agent?.state === "unused" ? "SSH: no local.ssh-agent on this host; the default agent and UseKeychain serve SSH." : `SSH ~/.ssh/agent.sock: ${row.agent?.state ?? "unknown"}${row.agent?.keys != null ? ` · ${row.agent.keys} keys` : ""}\n${row.agent?.state === "ready" ? "Loaded keys are usable by any process of this user." : "hc uses a Background session. Check the Aqua local.ssh-agent LaunchAgent; in Terminal.app run ssh-add --apple-use-keychain <key>, then ssh-add --apple-load-keychain with SSH_AUTH_SOCK=$HOME/.ssh/agent.sock."}`}`)
       .on_click((_e, cx) => { if (row.state === "locked") this.openKeychain(row, cx); })
       .child(svg("mods/vega/lock.svg").size(13))
-      .child(` ${row.agent?.keys ?? "?"}`));
+      .when(row.agent?.state !== "unused", el => el.child(` ${row.agent?.keys ?? "?"}`)));
   }
 
   // The focused terminal's project and that project's live UAC (same machine first).
