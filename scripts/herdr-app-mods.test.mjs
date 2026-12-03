@@ -729,6 +729,10 @@ test('each agent icon stops row propagation and routes its own action',()=>{
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
+// Fixtures move HOME/XDG dirs, which breaks version-manager shims (mise: "config not trusted").
+// Put the real interpreter's directory first so python3 and the fakes' shebangs bypass shims.
+const PY_DIR=path.dirname(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim());
+const TEST_PATH=PY_DIR+':'+process.env.PATH;
 function transportFixture() {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vega-badges-'));
   const log=path.join(dir,'calls.jsonl');
@@ -746,7 +750,7 @@ else:
  code=int(os.environ.get('TEST_REMOTE_CODE','0'))
  print(json.dumps({'stdout':base64.b64encode(body.encode()).decode(),'stderr':base64.b64encode('remote diagnostic'.encode()).decode(),'code':code}))
 `,{mode:0o755});
-  const env={...process.env,PATH:dir+':'+process.env.PATH,TEST_HC_LOG:log,XDG_STATE_HOME:path.join(dir,'state')};
+  const env={...process.env,PATH:dir+':'+TEST_PATH,TEST_HC_LOG:log,XDG_STATE_HOME:path.join(dir,'state')};
   return {dir,env,log,run(script,args=[],extra={}){return JSON.parse(execFileSync('python3',['-c',script,...args],{env:{...env,...extra},encoding:'utf8'}));},close(){fs.rmSync(dir,{recursive:true,force:true});}};
 }
 function badgeFile(f, machine, value=row()) {
@@ -1157,7 +1161,7 @@ test('relay starts only in the real default app and state homes',()=>{
   try {
     const bin=path.join(dir,'vega-post'),log=path.join(dir,'started');
     fs.writeFileSync(bin,'#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_START_LOG"\n',{mode:0o755});
-    const env={...process.env,HOME:dir,TEST_START_LOG:log};
+    const env={...process.env,HOME:dir,PATH:TEST_PATH,TEST_START_LOG:log};
     for(const key of ['HERDR_APP_HOME','XDG_CONFIG_HOME','XDG_STATE_HOME']) delete env[key];
     const run=extra=>execFileSync('python3',['-c',vm.runInContext('startRelay',h.api),bin,'relay','start'],{env:{...env,...extra}});
     for(const extra of [
@@ -1208,7 +1212,7 @@ p=subprocess.run(a[i+1:],capture_output=True)
 print(json.dumps({'stdout':base64.b64encode(p.stdout).decode(),'stderr':base64.b64encode(p.stderr).decode(),'code':p.returncode}))
 `,{mode:0o755});
     const log=path.join(dir,'started');
-    const env={...process.env,HOME:dir,PATH:dir+':'+process.env.PATH,TEST_START_LOG:log};
+    const env={...process.env,HOME:dir,PATH:dir+':'+TEST_PATH,TEST_START_LOG:log};
     for(const key of ['HERDR_APP_HOME','XDG_CONFIG_HOME','XDG_STATE_HOME']) delete env[key];
     const args=['hc','exec','--json','--on','ganymede','--timeout','20','--','sh','-c',vm.runInContext('remoteStart',h.api)];
     const run=extra=>JSON.parse(execFileSync('python3',['-c',vm.runInContext('startRelay',h.api),...args],{env:{...env,...extra},encoding:'utf8'}));
