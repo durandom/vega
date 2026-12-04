@@ -1,10 +1,29 @@
-//! Deliberate spawn model selection, backed by lanista's project pins.
+//! Spawn model and effort selection, backed by lanista's project pins.
 use super::*;
+
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub enum Effort {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Effort {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
 
 /// Task policy belongs to vega; lanista remains the tier-to-model authority.
 #[derive(Default)]
 pub struct Policy {
     pub tier: Option<String>,
+    pub effort: Effort,
     pub why: Option<String>,
     pub bead: Option<String>,
 }
@@ -66,6 +85,7 @@ fn bead_tier(bead: &Value) -> Result<(&str, String, bool), Failure> {
 
 pub fn policy(
     tier: Option<&str>,
+    effort: Effort,
     bead: Option<&str>,
     why: Option<&str>,
     cwd: Option<&str>,
@@ -125,18 +145,20 @@ pub fn policy(
     }
     Ok(Policy {
         tier: selected,
+        effort,
         why: reason,
         bead: bead.map(String::from),
     })
 }
 
 impl Policy {
-    pub fn record(&self, model: Option<&str>, cwd: Option<&str>) -> Result<(), Failure> {
+    pub fn record(&self, selection: &Selection, cwd: Option<&str>) -> Result<(), Failure> {
         if let Some(id) = &self.bead {
             let note = format!(
-                "mux spawn selection: tier={}, model={}, reason={}",
+                "mux spawn selection: tier={}, model={}, effort={}, reason={}",
                 self.tier.as_deref().unwrap_or("-"),
-                model.unwrap_or("-"),
+                selection.model.as_deref().unwrap_or("-"),
+                selection.effort.as_deref().unwrap_or("-"),
                 self.why.as_deref().unwrap_or("-")
             );
             bd(&["update", id, "--append-notes", &note], cwd)?;
@@ -148,6 +170,57 @@ impl Policy {
 pub struct Selection {
     pub args: Vec<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+const CODEX_EFFORT_KEY: &str = "model_reasoning_effort";
+
+fn explicit_effort<'a>(kind: &str, extra: &'a [String], model: Option<&'a str>) -> Option<&'a str> {
+    let mut resolved = None;
+    let mut args = extra.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(key, value)| {
+            (key, Some(value))
+        });
+        let value = match (kind, flag) {
+            (_, "-m" | "--model") => {
+                if inline.is_none() {
+                    args.next();
+                }
+                continue;
+            }
+            ("codex", "-c" | "--config") => inline.or_else(|| args.next()),
+            ("codex", _) => arg.strip_prefix("-c"),
+            ("claude" | "agy", "--effort") => inline.or_else(|| args.next()),
+            ("pi", "--thinking") if inline.is_none() => args.next(),
+            _ => None,
+        };
+        let value = if kind == "codex" {
+            value
+                .and_then(|v| v.split_once('='))
+                .filter(|(key, _)| key.trim() == CODEX_EFFORT_KEY)
+                .map(|(_, v)| v.trim().trim_matches(['\'', '"']))
+        } else {
+            value
+        };
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            resolved = Some(value);
+        }
+    }
+    resolved.or_else(|| {
+        // Pi also accepts an effort suffix on --model. Its --thinking flag wins
+        // over the suffix, so preserve the suffix by omitting our default flag.
+        if kind != "pi" {
+            return None;
+        }
+        let (_, level) = model?.rsplit_once(':')?;
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+            .contains(&level)
+            .then_some(level)
+    })
 }
 
 /// Last explicit model wins, as it does for the harness. Do not interpret
@@ -213,32 +286,44 @@ pub fn select(
     tier: Option<&str>,
     extra: &[String],
     cwd: Option<&str>,
+    effort: Option<Effort>,
 ) -> Result<Selection, Failure> {
-    if let Some(model) = explicit_model(extra) {
-        return Ok(Selection {
-            args: extra.to_vec(),
-            model: Some(model),
-        });
-    }
-    let Some(tier) = tier else {
-        return Ok(Selection {
-            args: extra.to_vec(),
-            model: None,
-        });
+    let mut args = Vec::new();
+    let explicit_model = explicit_model(extra);
+    let model = match (&explicit_model, tier) {
+        (Some(model), _) => Some(model.clone()),
+        (None, Some(tier)) => {
+            let mut model = vega_lanista::resolve(kind, tier, &checkout(cwd)?)?;
+            // Pi accepts provider/model and otherwise may find an ambiguous model id.
+            if kind == "pi" && !model.contains('/') {
+                model = format!("zai/{model}");
+            }
+            args.extend(["--model".into(), model.clone()]);
+            Some(model)
+        }
+        (None, None) => None,
     };
-    let model = vega_lanista::resolve(kind, tier, &checkout(cwd)?)?;
-    // Pi accepts provider/model and otherwise may find an ambiguous model id.
-    let model = if kind == "pi" && !model.contains('/') {
-        format!("zai/{model}")
-    } else {
-        model
-    };
-    let mut args = vec!["--model".into(), model.clone()];
+    let effort = effort.and_then(|effort| {
+        let flag = match kind {
+            "codex" => "-c",
+            "claude" | "agy" => "--effort",
+            "pi" => "--thinking",
+            _ => return None,
+        };
+        if let Some(value) = explicit_effort(kind, extra, explicit_model.as_deref()) {
+            return Some(value.into());
+        }
+        let level = effort.as_str();
+        let value = if kind == "codex" {
+            format!("{CODEX_EFFORT_KEY}={level}")
+        } else {
+            level.into()
+        };
+        args.extend([flag.into(), value]);
+        Some(level.into())
+    });
     args.extend_from_slice(extra);
-    Ok(Selection {
-        args,
-        model: Some(model),
-    })
+    Ok(Selection { args, model, effort })
 }
 
 #[cfg(test)]
@@ -291,7 +376,7 @@ mod tests {
             assert!(String::from_utf8_lossy(&out.stderr).contains("lane pi (host puck)"));
             return;
         }
-        let selected = select("pi", Some("budget"), &[], None).unwrap();
+        let selected = select("pi", Some("budget"), &[], None, None).unwrap();
         assert_eq!(selected.model.as_deref(), Some("google/gemini-3.8-flash"));
         assert_eq!(
             selected.args,
@@ -316,7 +401,7 @@ mod tests {
         let cwd = dir.path().to_str();
         for kind in ["codex", "claude", "pi", "agy"] {
             for tier in ["flagship", "balanced", "budget"] {
-                let selected = select(kind, Some(tier), &[], cwd).unwrap();
+                let selected = select(kind, Some(tier), &[], cwd, None).unwrap();
                 let pins = vega_lanista::seats::pins(
                     vega_lanista::seats::SEATS,
                     vega_lanista::seats::DEFAULT_SEAT,
@@ -345,7 +430,7 @@ mod tests {
             strings(&["-mcustom"]),
         ] {
             for tier in [None, Some("balanced")] {
-                let selected = select("codex", tier, &args, Some("/nonexistent/checkout")).unwrap();
+                let selected = select("codex", tier, &args, Some("/nonexistent/checkout"), None).unwrap();
                 assert_eq!(selected.args, args);
                 assert_eq!(selected.model.as_deref(), Some("custom"));
             }
@@ -412,6 +497,10 @@ mod tests {
             assert!(validate(cli.cmd.as_ref().unwrap()).is_none());
         }
         assert!(Cli::try_parse_from(base.into_iter().chain(["--tier", "unknown"])).is_err());
+        assert!(Cli::try_parse_from(base.into_iter().chain(["--effort", "max"])).is_err());
+        assert!(
+            Cli::try_parse_from(["mux", "spawn", "--resume", "w1:p1", "--effort", "low"]).is_err()
+        );
         assert!(
             Cli::try_parse_from(["mux", "spawn", "--resume", "w1:p1", "--tier", "budget"]).is_err()
         );
@@ -450,13 +539,13 @@ mod tests {
             ("balanced", "enmaas/gome-2.4"),
             ("budget", "enmaas/gome-1.9"),
         ] {
-            let selected = select("pi", Some(tier), &[], None).unwrap();
+            let selected = select("pi", Some(tier), &[], None, None).unwrap();
             assert_eq!(selected.model.as_deref(), Some(model));
             assert_eq!(selected.args, strings(&["--model", model]));
         }
         // Non-pi kinds keep their repo pins.
         assert_eq!(
-            select("codex", Some("budget"), &[], None).unwrap().model,
+            select("codex", Some("budget"), &[], None, None).unwrap().model,
             Some("gpt-6-luna".into())
         );
         // An explicit model flag still wins over the overlay.
@@ -465,8 +554,55 @@ mod tests {
             Some("flagship"),
             &strings(&["-m", "enmaas/other"]),
             None,
+            None,
         )
         .unwrap();
         assert_eq!(selected.model.as_deref(), Some("enmaas/other"));
+    }
+
+    #[test]
+    fn effort_defaults_to_medium_for_each_harness_and_can_be_set_to_low() {
+        for (kind, flag) in [
+            ("codex", "-c"),
+            ("claude", "--effort"),
+            ("agy", "--effort"),
+            ("pi", "--thinking"),
+        ] {
+            for (effort, expected) in [(Effort::default(), "medium"), (Effort::Low, "low")] {
+                let selected = select(kind, None, &[], None, Some(effort)).unwrap();
+                let value = if kind == "codex" {
+                    format!("model_reasoning_effort={expected}")
+                } else {
+                    expected.into()
+                };
+                assert_eq!(selected.args, [flag, &value]);
+                assert_eq!(selected.effort.as_deref(), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn native_effort_overrides_spawn_effort_without_an_added_flag() {
+        for (kind, args, expected) in [
+            ("codex", &["-c", "model_reasoning_effort=high"][..], "high"),
+            ("codex", &["--config=model_reasoning_effort=\"high\""], "high"),
+            ("codex", &["-cmodel_reasoning_effort=high"], "high"),
+            ("codex", &["-c=model_reasoning_effort=high"], "high"),
+            ("claude", &["--effort=high"], "high"),
+            ("agy", &["--effort", "high"], "high"),
+            ("pi", &["--thinking", "high"], "high"),
+            ("pi", &["--model", "openai/example:high"], "high"),
+            ("pi", &["--model", "openai/example:low", "--thinking", "high"], "high"),
+            ("codex", &["-c", "model_reasoning_effort=low", "--config", "model_reasoning_effort=high"], "high"),
+        ] {
+            let args = strings(args);
+            let selected = select(kind, None, &args, None, Some(Effort::Low)).unwrap();
+            assert_eq!(selected.args, args);
+            assert_eq!(selected.effort.as_deref(), Some(expected));
+        }
+        let args = strings(&["-c", "other_key=\"model_reasoning_effort=high\"", "--", "-c", "model_reasoning_effort=high"]);
+        let selected = select("codex", None, &args, None, Some(Effort::Medium)).unwrap();
+        assert_eq!(&selected.args[..2], ["-c", "model_reasoning_effort=medium"]);
+        assert_eq!(&selected.args[2..], args);
     }
 }

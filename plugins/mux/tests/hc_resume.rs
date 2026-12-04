@@ -147,10 +147,13 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     let expect = [
         (
             "t8",
-            "claude --dangerously-skip-permissions --model m1 --resume s-t8",
+            "claude --dangerously-skip-permissions --effort medium --model m1 --resume s-t8",
         ),
         ("t9", "resume s-t9"),
-        ("t10", "pi --approve --model m1 --session s-t10"),
+        (
+            "t10",
+            "pi --approve --thinking medium --model m1 --session s-t10",
+        ),
     ];
     for ((t, line), (et, tail)) in typed.iter().zip(expect) {
         assert_eq!(t, et);
@@ -160,6 +163,11 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
         assert!(!line.contains("task"), "the brief is not resent: {line}");
     }
     assert!(typed[1].1.contains("codex --no-daemon"), "{}", typed[1].1);
+    assert!(
+        typed[1].1.contains("-c model_reasoning_effort=medium"),
+        "{}",
+        typed[1].1
+    );
 
     // The vegad boot pass: offer (default) leaves one note and types nothing.
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
@@ -195,6 +203,7 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     // fake parent, whose pid is this test process).
     std::env::set_var("HC_TERMINAL_ID", "t7");
     std::env::set_var("CLAUDE_CODE_SESSION_ID", "s-uac");
+    std::env::remove_var("CODEX_THREAD_ID");
     let line = vega_herdr::resume::record_own("t7");
     // The fake's t7 is codex without a foreground argv: recorded as codex.
     assert_eq!(

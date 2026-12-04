@@ -1585,12 +1585,40 @@ fn bead_policy_types_labels_overrides_notes_and_show() {
         if let Some(why) = why {
             cmd.args(["--why", why]);
         }
+        let effort = match kind {
+            "chore" => {
+                cmd.args(["--effort", "low"]);
+                "low"
+            }
+            "bug" => {
+                cmd.args(["--effort", "low"]);
+                "high"
+            }
+            _ => "medium",
+        };
         cmd.args(["--", "-m", "chosen"]);
+        if kind == "bug" {
+            cmd.args(["-c", "model_reasoning_effort=high"]);
+        }
         success(cmd.output().unwrap());
         let calls = f.calls();
         let run = &calls.iter().find(|v| v[0] == "run").unwrap()[1];
         assert_eq!(run["labels"]["vega.tier"], expected);
         assert_eq!(run["labels"]["vega.model"], "chosen");
+        assert_eq!(run["labels"]["vega.effort"], effort);
+        let effort_arg = format!("model_reasoning_effort={effort}");
+        let argv = run["argv"].as_array().unwrap();
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "-c" && pair[1] == effort_arg));
+        assert_eq!(
+            argv.iter()
+                .filter(|arg| arg
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("model_reasoning_effort=")))
+                .count(),
+            1
+        );
         assert_eq!(run["labels"]["vega.tier-why"], reason);
         assert_eq!(run["labels"]["vega.bead"], "work-1");
         assert!(run.to_string().contains("Bead: work-1"));
@@ -1610,10 +1638,11 @@ fn bead_policy_types_labels_overrides_notes_and_show() {
         assert_eq!(bd_calls.len(), 2);
         assert_eq!(
             bd_calls[1][3],
-            format!("mux spawn selection: tier={expected}, model=chosen, reason={reason}")
+            format!("mux spawn selection: tier={expected}, model=chosen, effort={effort}, reason={reason}")
         );
         let shown = f.run(&["show", "worker"]);
         assert!(shown.contains(&format!("tier: {expected}")), "{shown}");
+        assert!(shown.contains(&format!("effort: {effort}")), "{shown}");
         assert!(shown.contains(&format!("tier_why: {reason}")), "{shown}");
         assert!(shown.contains("bead: work-1"), "{shown}");
         let record: Value = serde_json::from_str(
@@ -1629,6 +1658,7 @@ fn bead_policy_types_labels_overrides_notes_and_show() {
         )
         .unwrap();
         assert_eq!(record["tier_why"], reason);
+        assert_eq!(record["effort"], effort);
         assert_eq!(record["bead"], "work-1");
         if kind == "task" && explicit.is_none() && labels == "[]" {
             success(
@@ -1642,6 +1672,7 @@ fn bead_policy_types_labels_overrides_notes_and_show() {
             f.run(&["close", "worker"]);
             f.run(&["reopen", "worker"]);
             let shown = f.run(&["show", "worker"]);
+            assert!(shown.contains("effort: medium"), "{shown}");
             assert!(shown.contains("tier_why: bead type task"), "{shown}");
             assert!(shown.contains("bead: work-1"), "{shown}");
             assert_eq!(

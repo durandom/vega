@@ -74,9 +74,9 @@ pub fn spawn(
     if machine().is_none() {
         cwd = expand_home(&cwd, &env::var("HOME").unwrap_or_default());
     }
-    let selection = tier::select(kind, tier, extra, Some(&cwd))?;
+    let selection = tier::select(kind, tier, extra, Some(&cwd), policy.map(|p| p.effort))?;
     if let Some(policy) = policy {
-        policy.record(selection.model.as_deref(), Some(&cwd))?;
+        policy.record(&selection, Some(&cwd))?;
     }
     // Space IDs belong to the local app; they do not identify remote spaces.
     let mut space = if let Some(Terminal::Hc(p)) = &own.as_ref().filter(|_| machine().is_none()) {
@@ -198,6 +198,13 @@ pub fn spawn(
     }
     if let Some(model) = &selection.model {
         labels["vega.model"] = model.clone().into();
+    }
+    if let Some(effort) = selection
+        .effort
+        .as_deref()
+        .or_else(|| old.and_then(|r| r.effort.as_deref()))
+    {
+        labels["vega.effort"] = effort.into();
     }
     if let Some(why) = policy
         .and_then(|p| p.why.as_deref())
@@ -344,6 +351,7 @@ pub fn spawn(
         extra: selection.args.clone(),
         tier: tier.map(String::from),
         model: selection.model.clone(),
+        effort: selection.effort.clone(),
         tier_why: policy.and_then(|p| p.why.clone()),
         bead: policy.and_then(|p| p.bead.clone()),
         ..Default::default()

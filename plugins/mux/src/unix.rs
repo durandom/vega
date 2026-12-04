@@ -231,6 +231,9 @@ enum Cmd {
         /// Override the bead tier, or choose a tier without --bead
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["flagship", "balanced", "budget"]).map(String::into_boxed_str))]
         tier: Option<Box<str>>,
+        /// Reasoning effort for the new session [default: medium]
+        #[arg(long, value_enum)]
+        effort: Option<tier::Effort>,
         /// Derive the tier from this bead (label overrides type)
         #[arg(long)]
         bead: Option<Box<str>>,
@@ -238,7 +241,7 @@ enum Cmd {
         #[arg(long)]
         why: Option<Box<str>>,
         /// Deliver the saved brief of a spawn that stopped at a dialog, once the user answered it
-        #[arg(long, value_name = "PANE", conflicts_with_all = ["name", "kind", "tier", "bead", "why", "cwd", "at", "prompt", "prompt_file", "worktree", "env", "no_parent", "headless", "headed", "args"])]
+        #[arg(long, value_name = "PANE", conflicts_with_all = ["name", "kind", "tier", "effort", "bead", "why", "cwd", "at", "prompt", "prompt_file", "worktree", "env", "no_parent", "headless", "headed", "args"])]
         resume: Option<String>,
         /// Working directory of the new agent [default: current directory]
         #[arg(long)]
@@ -488,6 +491,7 @@ fn main() -> ExitCode {
             name,
             kind,
             tier,
+            effort,
             bead,
             why,
             cwd,
@@ -506,6 +510,7 @@ fn main() -> ExitCode {
             Some(pane) => resume_spawn(&pane),
             None => tier::policy(
                 tier.as_deref(),
+                effort.unwrap_or_default(),
                 bead.as_deref(),
                 why.as_deref(),
                 cwd.as_deref(),
@@ -954,6 +959,15 @@ fn show(target: &str, lines: u32) -> Result<(), Failure> {
             a["model"]
                 .as_str()
                 .or_else(|| selection.as_ref().and_then(|r| r.model.as_deref()))
+                .unwrap_or("-")
+        )
+    );
+    println!(
+        "effort: {}",
+        cell(
+            a["effort"]
+                .as_str()
+                .or_else(|| selection.as_ref().and_then(|r| r.effort.as_deref()))
                 .unwrap_or("-")
         )
     );
@@ -1522,9 +1536,9 @@ fn spawn_inner(
             "use --at tab or --at workspace with --machine",
         ));
     }
-    let selection = tier::select(kind, tier, extra, cwd.as_deref())?;
+    let selection = tier::select(kind, tier, extra, cwd.as_deref(), policy.map(|p| p.effort))?;
     if let Some(policy) = policy {
-        policy.record(selection.model.as_deref(), cwd.as_deref())?;
+        policy.record(&selection, cwd.as_deref())?;
     }
     let extra = selection.args.as_slice();
     // Headroom of the kind's provider, read while the agent starts. A model
@@ -1749,6 +1763,7 @@ fn spawn_inner(
             extra: extra.to_vec(),
             tier: tier.map(String::from),
             model: selection.model.clone(),
+            effort: selection.effort.clone(),
             tier_why: policy.and_then(|p| p.why.clone()),
             bead: policy.and_then(|p| p.bead.clone()),
             ..Default::default()

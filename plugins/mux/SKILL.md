@@ -9,7 +9,7 @@ Help: `--help`.
 
 - `vega mux [--all]` lists agents in your TUI workspace or hc space.
   `herdr:w1:p2`, `hc:t7`, `hc:machine/t7` select the target's world.
-- `vega mux show <target>`: status, parent, bead, tier/model/reason and output.
+- `vega mux show <target>`: status, parent, bead, tier/model/effort/reason and output.
   `transcript <target> [--last|--since N|--count]`: session log.
 - `vega mux send <target> "<text>"` (or `--file <path>`) mails it;
   `--now` pastes directly. Replies arrive; do not poll.
@@ -21,7 +21,8 @@ Help: `--help`.
   Headless by default (questions go to the parent); `--headed`/`--interactive` keeps them in the pane.
   Tier label wins; else decision/research flagship, task/bug/feature/epic balanced, chore budget.
   A differing --tier needs --why; flagship needs --why unless labelled tier:flagship.
-  Without --bead choose --tier. Notes record tier/model/reason; the brief names the bead.
+  Without --bead choose --tier. Notes record tier/model/effort/reason; briefs name the bead.
+  `--effort low|medium|high` defaults to medium.
   Lanista resolves pins; explicit `-m`/`--model` after `--` or `--no-parent` needs no tier without a bead; flagship still needs a reason.
   `vega post done` wakes the parent. Inbox-only targets ask the user.
 - `--worktree <branch> --base <ref>` uses worktrunk and a TUI workspace or local app space;

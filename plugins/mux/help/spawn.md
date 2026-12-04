@@ -28,9 +28,14 @@ Models resolve through `vega lanista pin <lane> --tier <tier>` including active 
 overrides; Pi uses zai. Explicit -m/--model after `--` wins over the model pin and needs
 no tier without --bead; --no-parent also permits the harness default. These exceptions
 do not waive bead policy or the flagship reason requirement.
-Before launch, spawn appends tier/model/reason to the bead notes; failed reads or appends
+Reasoning effort defaults to medium at every tier. Set --effort low|medium|high to
+choose a level. Codex receives `-c model_reasoning_effort=<level>`, Claude Code and agy
+receive `--effort <level>`, and Pi receives `--thinking <level>`. A native effort
+argument after `--` takes precedence and is passed as supplied. Pi's
+`--model <pattern>:<thinking>` also takes precedence. Other kinds use their own defaults.
+Before launch, spawn appends tier/model/effort/reason to the bead notes. Failed reads or appends
 abort the spawn. The brief names the bead, even without --prompt. Spawn records retain
-bead, tier, model and reason for show/reopen; hc publishes vega.tier-why and vega.bead labels.
+bead, tier, model, effort and reason for show/reopen. hc includes them in its labels.
 Local --cwd selects the project; remote spawns use the caller's project pins.
 
 Spawns are headless by default: the child's in-pane questions go to its parent. Add

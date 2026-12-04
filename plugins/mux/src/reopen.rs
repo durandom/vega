@@ -281,6 +281,7 @@ mod tests {
                     Some("budget"),
                     Some(&tier::Policy {
                         tier: Some("budget".into()),
+                        effort: tier::Effort::Low,
                         why: Some("mechanical".into()),
                         bead: None,
                     }),
@@ -325,6 +326,7 @@ mod tests {
                 assert_eq!(r.mode, mode.as_str());
                 assert_eq!(r.tier.as_deref(), Some("budget"));
                 assert_eq!(r.model.as_deref(), Some("chosen-model"));
+                assert_eq!(r.effort.as_deref(), Some("low"));
                 assert_eq!(r.tier_why.as_deref(), Some("mechanical"));
                 assert_eq!(r.cwd, dir.display().to_string());
                 assert_eq!(run("fix").unwrap_err().code, "agent_running");
@@ -365,6 +367,7 @@ mod tests {
                 assert_eq!(new.extra, r.extra);
                 assert_eq!(new.tier, r.tier);
                 assert_eq!(new.model, r.model);
+                assert_eq!(new.effort, r.effort);
                 assert_eq!(new.tier_why, r.tier_why);
                 assert_eq!(new.task.as_deref(), Some("original task"));
                 assert_eq!(mode_of(None, &new.pane, &new.name), mode);

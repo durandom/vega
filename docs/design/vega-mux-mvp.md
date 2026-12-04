@@ -53,7 +53,9 @@ Findings from the live test:
 Current spawn policy: `--bead <id>` derives tier from its `tier:*` label or type
 (decision/research flagship; task/bug/feature/epic balanced; chore budget). Differing
 `--tier` needs `--why`; flagship needs `--why` unless labelled `tier:flagship`.
-Notes and `show` retain tier/model/reason. See `plugins/mux/help/spawn.md`.
+Effort defaults to medium regardless of tier. `--effort low|medium|high` sets the
+level, and native effort arguments after `--` take precedence. Bead notes and
+`vega mux show` include tier, model, effort and reason. See `plugins/mux/help/spawn.md`.
 
 
 Deviations from section 3 below:
