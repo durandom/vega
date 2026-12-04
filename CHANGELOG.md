@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 309 · 2026-12-04
+
+- feature: A click on the keychain lock opens the unlock window in every state (red, green, gray).
+  vegad's probe can run in an older session than the current hc terminals and miss a lock there.
+
 ## 308 · 2026-12-04
 
 - feature: `vega browser vpn start` relaunches the VPN browser after you quit it while the SSH

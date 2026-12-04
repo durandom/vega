@@ -2175,9 +2175,14 @@ test('keychain status uses theme colours, host and since tooltips, and stale dat
     assert.equal(n.text_colorValue,color);assert(n.tooltipValue.includes(host));assert(n.tooltipValue.includes('since'));
   }
   const opens=h.calls.filter(c=>c[0]==='open').length;
+  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code:0,stdout:'{"address":"t42"}'};};
   lockOf('t1')[0].handlers.on_click({},h.cx);
   lockOf('offline/t3')[0].handlers.on_click({},h.cx);await h.flush();
-  assert.equal(h.calls.filter(c=>c[0]==='open').length,opens);
+  // Manual unlock works on green and gray locks too: vegad's probe may run in an older session (vega-zhzx).
+  assert.equal(h.calls.filter(c=>c[0]==='open').length,opens+2,'a click opens the unlock window in any state');
+  const runs=h.calls.filter(c=>c[0]==='exec'&&c[2][0]==='run');
+  assert(runs.some(c=>!c[2].includes('--on')),'local unlock runs here');
+  assert(runs.some(c=>c[2].includes('--on')&&c[2].includes('offline')),'remote unlock runs on its machine');
   h.mod.applyKeychains([{host:'puck',state:'locked',since:1,at:now}],now-181,h.cx);
   assert.equal(h.mod.keychains[0].state,'unknown','stopped vegad cannot leave a red/green claim');
 });

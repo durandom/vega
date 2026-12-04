@@ -76,7 +76,7 @@ except OSError: print('{"rows":[]}')`;
 // terminal stays after the unlock: the Slayer closes the window (Slayer 2026-11-10).
 const unlockScript = [
   `kc="$HOME/Library/Keychains/login.keychain-db"`,
-  `printf '\\nThe login keychain on %s is locked.\\n\\n' "$1"`,
+  `printf '\\nThe login keychain on %s is locked, or locked for hc terminals there.\\n\\n' "$1"`,
   `printf 'Why it matters: ssh keys and passwords stored in it are unusable, so git over ssh\\n'`,
   `printf 'and other tools of agents on %s fail until it is unlocked.\\n\\n' "$1"`,
   `printf 'Command (runs on %s):\\n  security unlock-keychain %s\\n\\n' "$1" "$kc"`,
@@ -218,9 +218,11 @@ export default class Vega extends View {
     cx.notify();
   }
 
-  openKeychain(row, cx) {
+  // manual: the Slayer clicked the lock. Any state opens the window: vegad's probe can run in an
+  // older session than the current hc terminals and report unlocked or unknown (vega-zhzx).
+  openKeychain(row, cx, manual = false) {
     const pending = (shared("vega.keychain-opening") ?? []).filter(p => p.session === KEYCHAIN_SESSION && Date.now()-p.at < 60000);
-    if (row.state !== "locked" || pending.some(p => p.host === row.host)) return;
+    if ((!manual && row.state !== "locked") || pending.some(p => p.host === row.host)) return;
     setShared("vega.keychain-opening", [...pending, {host: row.host, at: Date.now(), session: KEYCHAIN_SESSION}]);
     cx.spawn(async (cx) => {
       try {
@@ -236,7 +238,7 @@ export default class Vega extends View {
           if (typeof terminal !== "string" || !terminal) throw new Error("Missing unlock terminal address");
         }
         const current = (shared("vega.keychains") ?? []).find(r => r.host === row.host);
-        if (current?.state === "unlocked" || current?.since !== row.since) {
+        if (!manual && (current?.state === "unlocked" || current?.since !== row.since)) {
           await exec("hc", ["kill", terminal]); return;
         }
         if (old?.session === KEYCHAIN_SESSION) closeOverlay(old.overlay);
@@ -263,7 +265,7 @@ export default class Vega extends View {
     return (this.keychains ?? []).filter(row => row.host === host).map(row => div().id(`keychain-${row.host}`).px(4)
       .text_color(row.state === "locked" ? t.ansi1 : row.state === "unlocked" && ["ready", "unused"].includes(row.agent?.state) ? t.ansi2 : t.dim)
       .tooltip(`${row.host}: login keychain ${row.state} since ${new Date(row.since*1000).toLocaleString()}\n${row.agent?.state === "unused" ? "SSH: no local.ssh-agent on this host; the default agent and UseKeychain serve SSH." : `SSH ~/.ssh/agent.sock: ${row.agent?.state ?? "unknown"}${row.agent?.keys != null ? ` · ${row.agent.keys} keys` : ""}\n${row.agent?.state === "ready" ? "Loaded keys are usable by any process of this user." : "hc uses a Background session. Check the Aqua local.ssh-agent LaunchAgent; in Terminal.app run ssh-add --apple-use-keychain <key>, then ssh-add --apple-load-keychain with SSH_AUTH_SOCK=$HOME/.ssh/agent.sock."}`}`)
-      .on_click((_e, cx) => { if (row.state === "locked") this.openKeychain(row, cx); })
+      .on_click((_e, cx) => this.openKeychain(row, cx, true))
       .child(svg("mods/vega/lock.svg").size(13))
       .when(row.agent?.state !== "unused", el => el.child(` ${row.agent?.keys ?? "?"}`)));
   }
