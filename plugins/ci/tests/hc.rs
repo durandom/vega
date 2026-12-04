@@ -12,3 +12,23 @@ fn hc_watch_registers_own_address_and_rejects_stale_identity() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stdout).contains("not_in_terminal"));
 }
+
+#[test]
+fn forced_issue_uses_the_same_address_for_unwatch() {
+    let (_dir, mut watch) = common::fixture(env!("CARGO_BIN_EXE_vega-ci"));
+    let output = watch
+        .args(["watch", "--issue", "42", "-R", "acme/repo"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("watch: acme/repo#42 for t7"));
+    let mut unwatch = std::process::Command::new(watch.get_program());
+    unwatch.env_clear().envs(
+        watch
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    let output = unwatch.args(["unwatch", "acme/repo#42"]).output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unwatched: acme/repo#42 for t7"));
+}

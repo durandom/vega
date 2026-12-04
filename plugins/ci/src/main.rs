@@ -1,6 +1,6 @@
 //! `vega ci`: CI watch for GitHub and Forgejo/Gitea (docs/design/ci-watch.md).
 //!
-//! `vega ci watch` registers a PR or branch for this pane and returns at once;
+//! `vega ci watch` registers a target for this pane and returns at once;
 //! vegad polls each watched target once per host with conditional requests
 //! and mails the watchers a new verdict (green, red with the failed checks).
 //! `vega ci` and `vega ci show` read vegad's cache: no API call.
@@ -46,7 +46,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Register a PR or branch; vegad mails you its verdict (returns at once)
+    /// Register a PR, branch, issue or run; vegad mails you its verdict
     #[command(
         after_help = include_str!("../help/watch.md")
     )]
@@ -77,11 +77,14 @@ enum Cmd {
 /// What to watch: a target argument, or a GitHub Actions run.
 #[derive(clap::Args)]
 struct Sel {
-    #[arg(conflicts_with_all = ["run", "workflow"])]
+    #[arg(conflicts_with_all = ["run", "workflow", "issue"])]
     target: Option<String>,
     /// owner/repo [default: the checkout's remote]
     #[arg(short = 'R', long)]
     repo: Option<String>,
+    /// A GitHub issue number, without trying to resolve it as a PR
+    #[arg(long, conflicts_with_all = ["run", "workflow"])]
+    issue: Option<u64>,
     /// A GitHub Actions run id (a workflow_dispatch run has no PR)
     #[arg(long, conflicts_with = "workflow")]
     run: Option<u64>,
@@ -202,20 +205,21 @@ fn default_repo(repo: Option<&str>, remote: &str) -> Option<(String, String)> {
 
 fn resolve(sel: &Sel) -> Result<Target, Failure> {
     let (target, repo) = (sel.target.as_deref(), sel.repo.as_deref());
-    if sel.run.is_some() || sel.workflow.is_some() {
+    if sel.run.is_some() || sel.workflow.is_some() || sel.issue.is_some() {
         let (host, repo) = default_repo(repo, "origin").ok_or_else(|| {
             Failure::new(
                 "usage",
-                "no repo for the run",
+                "no repo for the target",
                 "run it in a GitHub checkout or pass -R owner/repo",
             )
         })?;
-        let t = match (sel.run, &sel.workflow) {
-            (Some(id), _) => Target::run(&host, &repo, id),
-            (None, Some(w)) => Target::workflow(&host, &repo, w, sel.git_ref.as_deref()),
-            (None, None) => unreachable!(),
+        let t = match (sel.run, &sel.workflow, sel.issue) {
+            (Some(id), _, _) => Target::run(&host, &repo, id),
+            (_, Some(w), _) => Target::workflow(&host, &repo, w, sel.git_ref.as_deref()),
+            (_, _, Some(n)) => Target::issue(&host, &repo, n),
+            _ => unreachable!(),
         };
-        return github_run(t.resolved(&mut forge::http_probe));
+        return validate_target(t.resolved(&mut forge::http_probe));
     }
     let (remote, arg) = match target {
         Some(t) => ("origin".to_string(), t.to_string()),
@@ -228,7 +232,7 @@ fn resolve(sel: &Sel) -> Result<Target, Failure> {
         })?,
     };
     let default = default_repo(repo, &remote);
-    github_run(Target::from_arg(
+    validate_target(Target::from_arg(
         &arg,
         default.as_ref().map(|(h, r)| (h.as_str(), r.as_str())),
         &mut forge::http_probe,
@@ -237,18 +241,21 @@ fn resolve(sel: &Sel) -> Result<Target, Failure> {
 
 /// The usage failure of a target that did not parse, or of a run on a forge
 /// without GitHub Actions' API.
-fn github_run(t: Result<Target, String>) -> Result<Target, Failure> {
+fn validate_target(t: Result<Target, String>) -> Result<Target, Failure> {
     let t = t.map_err(|e| {
         Failure::new(
             "usage",
             e,
-            "vega ci watch [42|owner/repo#42|<branch>|--run <id>|--workflow <file>] [-R owner/repo]",
+            "vega ci watch [42|owner/repo#42|<branch>|--issue <n>|--run <id>|--workflow <file>] [-R owner/repo]",
         )
     })?;
-    if t.is_run() && !t.forge.is_github() {
+    if (t.is_run() || t.issue.is_some()) && !t.forge.is_github() {
         return Err(Failure::new(
             "unsupported",
-            format!("{} is not GitHub: run watches need GitHub Actions", t.host),
+            format!(
+                "{} is not GitHub: run and issue watches need GitHub Actions",
+                t.host
+            ),
             "watch the PR or branch instead: vega ci watch <pr|branch>",
         ));
     }
@@ -307,12 +314,16 @@ fn watch(sel: &Sel, pane: Option<String>) -> Result<(), Failure> {
     }
     let others = store::watches()
         .iter()
-        .filter(|o| o.target == t && o.pane != pane)
+        .filter(|o| o.target.same_watch(&t) && o.pane != pane)
         .count();
     println!("watch: {} for {pane}", t.label());
-    // Name the PR, so a number resolved against the wrong repo (a group's
-    // coordination checkout) shows at once instead of as a stale verdict.
-    if let (Some(n), true) = (t.pr, t.forge.is_github()) {
+    // Keep the title diagnostic for explicit PR URLs. Numbered watches are
+    // resolved by vegad, which can fall back to an issue.
+    let pr_url = sel
+        .target
+        .as_deref()
+        .is_some_and(|arg| arg.trim().starts_with("https://"));
+    if let (Some(n), true) = (t.pr, t.forge.is_github() && pr_url) {
         let path = format!("repos/{}/pulls/{n}", t.repo);
         if let Ok(r) = vega_ci_watch::gh::get(&t.host, &path, None) {
             for line in pr_lines(r.status, &r.body, &t.repo, n) {
@@ -399,13 +410,13 @@ fn home_json(project: Option<&str>) -> Result<(), Failure> {
         if project.is_some_and(|p| p != format!("{}/{}", w.target.host, w.target.repo)) {
             continue;
         }
-        match targets.iter_mut().find(|(t, _)| *t == w.target) {
+        match targets.iter_mut().find(|(t, _)| t.same_watch(&w.target)) {
             Some((_, panes)) => panes.push(w.pane),
             None => targets.push((w.target, vec![w.pane])),
         }
     }
     let rows: Vec<_> = targets.iter().map(|(t, panes)| {
-        let s = store::load_state(t).filter(|s| s.target.as_ref() == Some(t));
+        let s = store::load_state(t).filter(|s| s.target.as_ref().is_some_and(|cached| cached.same_watch(t)));
         let verdict = s.as_ref().filter(|s| s.polled > 0).map(|s| s.summary().verdict.as_str()).unwrap_or("unpolled");
         let failed: Vec<_> = s.as_ref().map(|s| s.checks().into_iter().filter(|c| c.bucket == Bucket::Fail).map(|c| c.name).collect()).unwrap_or_default();
         serde_json::json!({"project":format!("{}/{}",t.host,t.repo),"target":t.label(),"watchers":panes,"state":s.as_ref().map(|s| if s.ended.is_some() {"ended"} else if s.error.is_some() {"error"} else if s.polled > 0 {"active"} else {"unpolled"}).unwrap_or("unpolled"),"head":s.as_ref().and_then(|s| s.head.as_deref()),"polled":s.as_ref().map(|s| s.polled),"error":s.as_ref().and_then(|s| s.error.as_deref()),"verdict":verdict,"failed_checks":failed})
@@ -437,7 +448,7 @@ fn home() -> Result<(), Failure> {
     }
     let mut targets: Vec<(Target, Vec<String>)> = Vec::new();
     for w in watches {
-        match targets.iter_mut().find(|(t, _)| *t == w.target) {
+        match targets.iter_mut().find(|(t, _)| t.same_watch(&w.target)) {
             Some((_, panes)) => panes.push(w.pane),
             None => targets.push((w.target, vec![w.pane])),
         }
@@ -448,7 +459,8 @@ fn home() -> Result<(), Failure> {
     );
     let mut errors = Vec::new();
     for (t, panes) in &targets {
-        let s = store::load_state(t).filter(|s| s.target.as_ref() == Some(t));
+        let s = store::load_state(t)
+            .filter(|s| s.target.as_ref().is_some_and(|cached| cached.same_watch(t)));
         let row = match &s {
             Some(s) if s.polled > 0 => {
                 let sum = s.summary();
@@ -509,9 +521,14 @@ const SHOW_MAX: usize = 30;
 fn show(sel: &Sel, all: bool) -> Result<(), Failure> {
     let t = resolve(sel)?;
     let s = store::load_state(&t)
-        .filter(|s| s.target.as_ref() == Some(&t) && s.polled > 0)
+        .filter(|s| {
+            s.target
+                .as_ref()
+                .is_some_and(|cached| cached.same_watch(&t))
+                && s.polled > 0
+        })
         .ok_or_else(|| {
-            let watched = store::watches().iter().any(|w| w.target == t);
+            let watched = store::watches().iter().any(|w| w.target.same_watch(&t));
             Failure::new(
                 if watched { "unpolled" } else { "not_watched" },
                 format!(
@@ -528,7 +545,11 @@ fn show(sel: &Sel, all: bool) -> Result<(), Failure> {
         })?;
     let sum = s.summary();
     println!("target: {}", t.label());
-    println!("head: {}", s.head.as_deref().unwrap_or("-"));
+    if let Some((title, state)) = s.issue_details() {
+        println!("issue: {} ({state})", cell(title));
+    } else {
+        println!("head: {}", s.head.as_deref().unwrap_or("-"));
+    }
     if let Some(p) = &s.pr_state {
         println!("pr: {p}");
     }
@@ -583,7 +604,11 @@ fn show(sel: &Sel, all: bool) -> Result<(), Failure> {
         );
     }
     if checks.is_empty() {
-        println!("checks: 0 for this head");
+        if s.issue_details().is_some() {
+            println!("runs: 0 active for this issue");
+        } else {
+            println!("checks: 0 for this head");
+        }
         return Ok(());
     }
     checks.sort_by(|a, b| (rank(a.bucket), &a.name).cmp(&(rank(b.bucket), &b.name)));

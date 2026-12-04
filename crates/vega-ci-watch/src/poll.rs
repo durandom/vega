@@ -13,6 +13,8 @@ use crate::gh::{escape, Resp};
 use crate::store::{self, Rate, State, Watch};
 use crate::target::Target;
 
+pub(crate) mod issue;
+
 /// Poll interval while checks run (or none exist yet), and once settled.
 pub const PENDING_EVERY: i64 = 30;
 pub const SETTLED_EVERY: i64 = 120;
@@ -51,7 +53,7 @@ pub enum PollError {
 }
 
 enum Got {
-    Fresh(String),
+    Fresh(Resp),
     Same,
     Status(u16),
 }
@@ -73,10 +75,10 @@ impl Req<'_, '_> {
             .map_err(PollError::Other)?;
         match r.status {
             200 => {
-                if let Some(e) = r.etag {
-                    self.used.insert(path, e);
+                if let Some(e) = &r.etag {
+                    self.used.insert(path, e.clone());
                 }
-                Ok(Got::Fresh(r.body))
+                Ok(Got::Fresh(r))
             }
             304 => {
                 if let Some(e) = etag {
@@ -100,12 +102,16 @@ impl Req<'_, '_> {
 /// Polls `s`'s target once; true if anything changed. Ends the target (sets
 /// `ended`) when the PR is merged or closed or the branch is gone.
 pub fn poll(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollError> {
-    match s.target.as_ref().map(|t| (t.forge, t.is_run())) {
+    match s
+        .target
+        .as_ref()
+        .map(|t| (t.forge, t.is_run() || t.issue.is_some()))
+    {
         Some((Forge::Forgejo, true)) => Err(PollError::Other(
-            "run watches are GitHub Actions only; watch the PR or branch".into(),
+            "run and issue watches need GitHub Actions; watch the PR or branch".into(),
         )),
         Some((Forge::Forgejo, false)) => poll_forgejo(s, now, fetch),
-        Some((_, true)) => poll_run(s, now, fetch),
+        Some((_, true)) if s.target.as_ref().is_some_and(Target::is_run) => poll_run(s, now, fetch),
         _ => poll_github(s, now, fetch),
     }
 }
@@ -173,7 +179,7 @@ fn poll_run(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollErro
                 None => {}
             }
             let found = match req.get(path)? {
-                Got::Fresh(body) => newest_run(&body, &iso(s.since - DISPATCH_SLACK))?,
+                Got::Fresh(Resp { body, .. }) => newest_run(&body, &iso(s.since - DISPATCH_SLACK))?,
                 Got::Same => None,
                 Got::Status(404) => {
                     s.ended = Some(format!("not found: no workflow {w} in {repo}"));
@@ -204,7 +210,7 @@ fn poll_run(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollErro
     s.run_id = Some(id);
 
     match req.get(format!("repos/{repo}/actions/runs/{id}"))? {
-        Got::Fresh(body) => {
+        Got::Fresh(Resp { body, .. }) => {
             let v: Value =
                 serde_json::from_str(&body).map_err(|e| PollError::Other(format!("run: {e}")))?;
             let status = v["status"].as_str().map(String::from);
@@ -231,7 +237,7 @@ fn poll_run(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollErro
         Got::Status(st) => return Err(PollError::Other(format!("run: HTTP {st}"))),
     }
     match req.get(format!("repos/{repo}/actions/runs/{id}/jobs?per_page=100"))? {
-        Got::Fresh(body) => {
+        Got::Fresh(Resp { body, .. }) => {
             let jobs = parse_jobs(&body).map_err(PollError::Other)?;
             if jobs != s.runs {
                 s.runs = jobs;
@@ -343,17 +349,17 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
         fetch,
         requests: 0,
     };
+    if let Some(n) = t.issue.or_else(|| s.issue.as_ref().and(t.pr)) {
+        return issue::poll(s, &t, n, now, req);
+    }
     let mut changed = false;
 
     let head_ref = match (t.pr, &t.branch) {
         (Some(n), _) => {
             match req.get(format!("repos/{repo}/pulls/{n}"))? {
-                Got::Fresh(body) => changed |= apply_pull(s, &body, true)?,
+                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, true)?,
                 Got::Same => {}
-                Got::Status(404) => {
-                    s.ended = Some("not found".into());
-                    return Ok(true);
-                }
+                Got::Status(404) => return issue::poll(s, &t, n, now, req),
                 Got::Status(st) => return Err(PollError::Other(format!("pull: HTTP {st}"))),
             }
             if let Some(state @ ("merged" | "closed")) = s.pr_state.as_deref() {
@@ -370,7 +376,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
     };
 
     match req.get(format!("repos/{repo}/commits/{head_ref}/status"))? {
-        Got::Fresh(body) => {
+        Got::Fresh(Resp { body, .. }) => {
             let (statuses, sha) = parse_status(&body).map_err(PollError::Other)?;
             if t.pr.is_none() && sha.is_some() && sha != s.head {
                 s.head = sha;
@@ -398,7 +404,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
     match req.get(format!(
         "repos/{repo}/commits/{head_ref}/check-runs?per_page=100"
     ))? {
-        Got::Fresh(body) => {
+        Got::Fresh(Resp { body, .. }) => {
             let (runs, _) = parse_check_runs(&body).map_err(PollError::Other)?;
             if runs != s.runs {
                 s.runs = runs;
@@ -425,7 +431,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
             "repos/{repo}/actions/runs?head_sha={}&per_page=100",
             escape(head)
         )) {
-            Ok(Got::Fresh(body)) => {
+            Ok(Got::Fresh(Resp { body, .. })) => {
                 let previous = s.head_workflows.take();
                 let runs = head_workflows(&body, head)?;
                 if previous.as_ref() != Some(&runs) {
@@ -502,7 +508,7 @@ fn find_zombies(s: &mut State, req: &mut Req, branch: &str, now: i64) -> Result<
         "repos/{repo}/actions/runs?branch={}&per_page=20",
         escape(branch)
     ))? {
-        Got::Fresh(body) => s.open_runs = open_runs(&body)?,
+        Got::Fresh(Resp { body, .. }) => s.open_runs = open_runs(&body)?,
         Got::Same => {}
         // No run list for this repo (not verified when GitHub says so): no zombies.
         Got::Status(404) => s.open_runs.clear(),
@@ -520,7 +526,7 @@ fn find_zombies(s: &mut State, req: &mut Req, branch: &str, now: i64) -> Result<
             continue;
         }
         match req.get(format!("repos/{repo}/actions/runs/{id}/jobs?per_page=100"))? {
-            Got::Fresh(body) if jobs_done(&body)? => s.zombies.push(id),
+            Got::Fresh(Resp { body, .. }) if jobs_done(&body)? => s.zombies.push(id),
             // Still running (or unchanged since the last check): ask again later.
             Got::Fresh(_) | Got::Same | Got::Status(404) => {
                 s.stuck.insert(id, now);
@@ -580,7 +586,7 @@ fn poll_forgejo(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, Poll
     match (t.pr, &t.branch) {
         (Some(n), _) => {
             match req.get(format!("repos/{repo}/pulls/{n}"))? {
-                Got::Fresh(body) => changed |= apply_pull(s, &body, false)?,
+                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, false)?,
                 Got::Same => {}
                 Got::Status(404) => {
                     s.ended = Some("not found".into());
@@ -594,7 +600,7 @@ fn poll_forgejo(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, Poll
             }
         }
         (None, Some(b)) => match req.get(format!("repos/{repo}/branches/{}", escape(b)))? {
-            Got::Fresh(body) => {
+            Got::Fresh(Resp { body, .. }) => {
                 let v: Value = serde_json::from_str(&body)
                     .map_err(|e| PollError::Other(format!("branch: {e}")))?;
                 let head = v["commit"]["id"].as_str().map(String::from);
@@ -626,7 +632,7 @@ fn poll_forgejo(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, Poll
         .clone()
         .ok_or(PollError::Other("no head sha".into()))?;
     match req.get(format!("repos/{repo}/commits/{head}/status?limit=50"))? {
-        Got::Fresh(body) => {
+        Got::Fresh(Resp { body, .. }) => {
             let (statuses, _) = parse_status_forgejo(&body).map_err(PollError::Other)?;
             if statuses != s.statuses {
                 s.statuses = statuses;
@@ -786,7 +792,13 @@ pub struct Outcome {
 pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcome {
     let mut out = Outcome::default();
     // Per target: its watching panes and the earliest watch.
-    let mut groups: BTreeMap<String, (Target, Vec<String>, i64)> = BTreeMap::new();
+    #[derive(Default)]
+    struct Group {
+        target: Target,
+        watchers: Vec<(String, i64)>,
+        forced_issue: BTreeSet<String>,
+    }
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     for Watch {
         target,
         pane,
@@ -801,24 +813,61 @@ pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcom
             ));
             continue;
         }
-        let g = groups
-            .entry(target.key())
-            .or_insert_with(|| (target, Vec::new(), since));
-        g.1.push(pane);
-        g.2 = g.2.min(since);
+        let g = groups.entry(target.key()).or_insert_with(|| Group {
+            target: target.clone(),
+            ..Group::default()
+        });
+        if target.issue.is_some() {
+            g.forced_issue.insert(pane.clone());
+        } else {
+            // A numbered watch can resolve either way. If both selectors
+            // are present, let it discover the kind before sending mail.
+            g.target = target;
+        }
+        g.watchers.push((pane, since));
     }
-    for (t, panes, since) in groups.values() {
+    // Repository run lists with the same start, and identical run
+    // sub-target requests, are shared across issue targets due this cycle.
+    let mut responses = BTreeMap::new();
+    let mut fetch_once = |forge, host: &str, path: &str, etag: Option<&str>| {
+        if path.contains("/actions/runs") {
+            let key = (
+                forge,
+                host.to_string(),
+                path.to_string(),
+                etag.map(String::from),
+            );
+            responses
+                .entry(key)
+                .or_insert_with(|| fetch(forge, host, path, etag))
+                .clone()
+        } else {
+            fetch(forge, host, path, etag)
+        }
+    };
+    for Group {
+        target: t,
+        watchers,
+        forced_issue,
+    } in groups.values()
+    {
+        let since = watchers
+            .iter()
+            .map(|(_, since)| *since)
+            .min()
+            .unwrap_or(now);
         let mut s = store::load_state(t)
-            .filter(|s| s.target.as_ref() == Some(t))
+            .filter(|s| s.target.as_ref().is_some_and(|cached| cached.same_watch(t)))
             .unwrap_or_else(|| State {
-                since: *since,
+                since,
                 ..State::new(t, now)
             });
+        s.target = Some(t.clone());
         // The rate headers are GitHub's: Forgejo sends none.
         let rate = t.forge.is_github().then(store::load_rate).flatten();
         if s.ended.is_none() && now >= s.next && !paused(rate.as_ref(), now) {
             let was = s.summary().verdict;
-            match poll(&mut s, now, fetch) {
+            match poll(&mut s, now, &mut fetch_once) {
                 Ok(changed) => {
                     s.error = None;
                     let verdict = s.summary().verdict;
@@ -850,7 +899,28 @@ pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcom
         if s.ended.is_none() && now - s.changed > IDLE_END {
             s.ended = Some("no change for 3 days".into());
         }
-        let mails = mails(&mut s, panes);
+        let panes: Vec<_> = watchers
+            .iter()
+            .filter_map(|(pane, _)| {
+                if s.pr_state.is_some() && s.issue.is_none() && forced_issue.contains(pane) {
+                    store::remove_watch(t, pane);
+                    out.mails.push((
+                        pane.clone(),
+                        format!("ci: {} is a pull request; issue watch ended", t.label()),
+                    ));
+                    None
+                } else {
+                    Some(pane.clone())
+                }
+            })
+            .collect();
+        let mails = if let Some(issue) = &mut s.issue {
+            let number = t.issue.or(t.pr).unwrap_or_default();
+            let title = format!("issue #{number} ({})", t.repo);
+            issue::mails(issue, &title, s.ended.as_deref(), watchers, now)
+        } else {
+            mails(&mut s, &panes)
+        };
         for (p, text) in &mails {
             out.log.push(format!("ci: mail to {p}: {text}"));
         }
@@ -867,7 +937,7 @@ pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcom
             s.ended = Some("completed".into());
         }
         if s.ended.is_some() {
-            for p in panes {
+            for p in &panes {
                 store::remove_watch(t, p);
             }
             store::remove_state(t);

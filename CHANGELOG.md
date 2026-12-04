@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 310 · 2026-12-04
+
+- feature: `vega ci watch owner/repo#42` now watches GitHub issue workflows when the number has no
+  PR. Use `--issue 42 -R owner/repo` to select the issue directly. Vegad mails completed runs with
+  their jobs, links and any Fullsend terminal outcome until the issue closes.
+
 ## 309 · 2026-12-04
 
 - feature: A click on the keychain lock opens the unlock window in every state (red, green, gray).

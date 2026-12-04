@@ -1,7 +1,8 @@
 # CI watch: one poller per host, results by mail
 
-Status: built, 2026-10-10; run targets 2026-10-16; rebase and zombie signals 2026-10-20. Beads: vega-lhc.53,
-vega-lhc.116, vega-lhc.151, vega-lhc.172. Part of [vegad](vegad.md). Code: `crates/vega-ci-watch` (targets,
+Status: built, 2026-10-10; run targets 2026-10-16; rebase and zombie signals 2026-10-20; issue targets
+2026-12-04. Beads: vega-lhc.53, vega-lhc.116, vega-lhc.151, vega-lhc.172, vega-f5j7. Part of
+[vegad](vegad.md). Code: `crates/vega-ci-watch` (targets,
 buckets, `gh api` client, poll cycle), `plugins/ci` (`vega ci`), `plugins/post/src/ci.rs` (vegad's thread),
 `shims/gh`, `crates/vega-shim`.
 
@@ -43,6 +44,13 @@ Zombie detection also asks at most one jobs request per open run of the branch e
 Settled, a PR polls every 120 s: 5 × 30 = 150/h
 if every endpoint changed every time, 0 when nothing did. A run target costs 2 per poll, as before.
 
+An open issue target polls every 30 s. It uses four discovery requests plus two per active run per
+cycle when each list fits on one page. Hence a watch without active runs makes up to 480 requests/h,
+and up to another 240/h for each active run. Unchanged endpoints return free 304s. Pages beyond the
+first each cost one extra conditional request. The initial automatic detection also tries `pulls/n`.
+Panes watching the same issue share the entire poll. Due issue targets also share identical
+repository run-list and sub-target requests within the same cycle.
+
 ## Shape
 
 ```
@@ -57,7 +65,8 @@ sentinel ──vega ci──► reads the cache, no API call
 - The watch's owner is `--for <pane>` (any pane on this host), else the caller's pane: the herdr pane whose process tree
   holds the caller (`vega_herdr::me`), with `HERDR_PANE_ID` only a hint, as it is stale in long-lived processes
   and missing when a tool shell drops it (Codex `inherit = "core"`). Outside every pane it fails with `not_in_herdr` and registers nothing.
-- `vega ci watch` registers and returns at once; it makes no API call. The event arrives as mail (`vega post`),
+- `vega ci watch` registers with the shared poller. For an explicit GitHub PR URL it also prints the
+  PR title and state from a one-off lookup. The event arrives as mail (`vega post`),
   with the usual pointer when the owner is free.
 - vegad (`vega post relay`) runs the poller in its own thread, next to the herdr event stream, so a slow
   `gh` call never stalls mail delivery.
@@ -71,6 +80,7 @@ sentinel ──vega ci──► reads the cache, no API call
 | branch `owner/repo@b` | `commits/<b>/check-runs`, `commits/<b>/status`; job checks/statuses not pending: `actions/runs?head_sha=<sha>&per_page=100`, `actions/runs?branch=<b>` | the branch is gone (404/422) after it was seen; before the push the watch waits |
 | run `owner/repo/run/<id>` | `actions/runs/<id>`, `actions/runs/<id>/jobs?per_page=100` | the run completed (see [Dispatched runs](#dispatched-runs)) |
 | workflow `owner/repo/workflow/<file>[@<ref>]` | until resolved: `actions/workflows/<file>/runs?event=workflow_dispatch&branch=<ref>` (`head_sha=` for a 40-hex ref); then as a run | as a run; or no run found 15 min after the watch |
+| issue `owner/repo#n` or `--issue n` | `issues/n`, `actions/runs?event=issues&created=>=<start>`, `actions/runs?event=issue_comment&created=>=<start>`, `issues/n/comments?since=<start>`; each match is polled as a run until complete | the issue closes |
 
 Every target also ends when no watcher is left (pane gone, `vega ci unwatch`) or after three days without a
 change. ETags are kept per URL; a new head sha starts new URLs.
@@ -188,6 +198,24 @@ ci: run 38721967731 (o/r) completed: cancelled; watch ended
 A run target is owed (`waiting`) until the run completes, however long it queues: the 15-minute
 no-checks grace of PR and branch watches does not apply.
 
+## Issue workflow runs
+
+On GitHub, vegad tries `pulls/n` for a numbered target and checks `issues/n` on a 404. An issue URL or
+`vega ci watch --issue n -R owner/repo` selects the issue directly. Each poll matches runs whose
+`display_title` exactly equals the current issue title, plus run IDs in issue comments marked
+`<!-- fullsend:agent-status:<run_id> -->`. Issue runs and comments are queried since the watch started
+(the earliest start when panes share the watch). Each pane gets completions for runs created since it
+registered. Matching a run by title can also match another issue with the same title.
+
+Each completed run mails its workflow, event, verdict, job conclusions and URL. If its status comment
+contains `<!-- fullsend:status:terminal -->`, the mail includes the outcome line. The agent can report
+a skip even when its job concludes `success`, as in fullsend-ai/agents run 47395408375.
+
+A successful run whose jobs are all skipped or routing jobs is reported as “Not routed”. A routing
+job's final ` / ` segment contains `dispatch` or `route`, case-insensitively. These run IDs share one
+line in the next verdict mail, or arrive on their own after ten minutes without a verdict. Run
+47395407327 is an example.
+
 ## Ownership
 
 The pane that runs `vega ci watch` owns the watch; `--for <pane>` registers another pane on this host (a UAC
@@ -227,7 +255,8 @@ other hosts subscribe) is a follow-up, not built.
 
 ```
 vega ci                         # watches and their state from vegad's cache, gh limit line (TOON)
-vega ci watch [<pr|url|branch>] [-R owner/repo] [--for <pane>]
+vega ci watch [<pr|issue|url|branch>] [-R owner/repo] [--for <pane>]
+vega ci watch --issue <n> [-R owner/repo]
 vega ci watch --run <id> | --workflow <file> [--ref <ref>]   # a dispatched GitHub Actions run
 vega ci unwatch [<target>]
 vega ci show <target> [--all]   # failed, pending, cancelled checks of the head (--all: also passed, skipped);

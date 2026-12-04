@@ -19,6 +19,7 @@ pub struct Resp {
     pub remaining: Option<i64>,
     pub reset: Option<i64>,
     pub retry_after: Option<i64>,
+    pub has_next_page: bool,
     pub body: String,
 }
 
@@ -80,6 +81,7 @@ pub fn parse(out: &str) -> Option<Resp> {
             "x-ratelimit-remaining" => r.remaining = v.parse().ok(),
             "x-ratelimit-reset" => r.reset = v.parse().ok(),
             "retry-after" => r.retry_after = v.parse().ok(),
+            "link" => r.has_next_page = v.contains("rel=\"next\""),
             _ => {}
         }
     }

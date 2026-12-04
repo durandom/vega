@@ -106,6 +106,10 @@ pub fn owed(pane: &str, s: Option<&State>, now: i64) -> bool {
     if s.ended.is_some() {
         return false;
     }
+    if let Some(issue) = &s.issue {
+        return issue.waiting(pane)
+            || (!issue.has_seen_runs() && now - s.changed < NO_CHECKS_GRACE);
+    }
     // A conflicting PR gets no CI until the rebase, a zombie run never
     // completes: once told, the pane has its next step.
     let run = s.target.as_ref().is_some_and(Target::is_run);
@@ -147,6 +151,8 @@ pub fn waiting(now: i64) -> BTreeMap<String, Vec<String>> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub target: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) issue: Option<crate::poll::issue::Issue>,
     /// Head sha the checks belong to.
     #[serde(default)]
     pub head: Option<String>,
@@ -189,7 +195,7 @@ pub struct State {
     pub run_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_conclusion: Option<String>,
-    /// Workflow targets: the earliest watch (Unix seconds); the dispatched run
+    /// Issue and workflow targets: the earliest watch (Unix seconds). A dispatched run
     /// is the newest one created at most [`crate::poll::DISPATCH_SLACK`] before it.
     #[serde(default)]
     pub since: i64,
@@ -227,6 +233,9 @@ impl State {
     }
 
     pub fn checks(&self) -> Vec<Check> {
+        if let Some(issue) = &self.issue {
+            return issue.checks().collect();
+        }
         let mut checks: Vec<_> = self.runs.iter().chain(&self.statuses).cloned().collect();
         if self
             .target
@@ -243,6 +252,10 @@ impl State {
             }
         }
         checks
+    }
+
+    pub fn issue_details(&self) -> Option<(&str, &str)> {
+        self.issue.as_ref().map(|issue| issue.details())
     }
 
     pub fn summary(&self) -> Summary {

@@ -1,4 +1,4 @@
-//! What a watch points at: a PR (`o/r#42`) or a branch (`o/r@feat`) on a
+//! What a watch points at: a PR or issue (`o/r#42`) or a branch (`o/r@feat`) on a
 //! GitHub or Forgejo host, or a GitHub Actions run (`o/r/run/123`) or the
 //! next `workflow_dispatch` run of a workflow (`o/r/workflow/deploy.yml@main`).
 
@@ -18,6 +18,10 @@ pub struct Target {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<u64>,
+    /// An explicitly selected GitHub issue. A PR selector can also resolve
+    /// to an issue in the poller, using the same watch label and key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// A GitHub Actions run id.
@@ -48,6 +52,20 @@ impl Target {
             branch: Some(b.into()),
             ..Target::default()
         }
+    }
+
+    pub fn issue(host: &str, repo: &str, n: u64) -> Self {
+        Target {
+            host: host.into(),
+            repo: repo.into(),
+            issue: Some(n),
+            ..Target::default()
+        }
+    }
+
+    /// Auto-detected and explicit issue watches share the numbered target.
+    pub fn same_watch(&self, other: &Self) -> bool {
+        self.forge == other.forge && self.label() == other.label()
     }
 
     pub fn run(host: &str, repo: &str, id: u64) -> Self {
@@ -104,7 +122,7 @@ impl Target {
                 None => format!("{host}{repo}/workflow/{w}"),
             };
         }
-        match (&self.pr, &self.branch) {
+        match (self.pr.or(self.issue), &self.branch) {
             (Some(n), _) => format!("{host}{repo}#{n}"),
             (None, Some(b)) => format!("{host}{repo}@{b}"),
             (None, None) => format!("{host}{repo}"),
@@ -129,6 +147,9 @@ impl Target {
                 Some(r) => format!("{w} {run} ({}@{r})", self.repo),
                 None => format!("{w} {run} ({})", self.repo),
             };
+        }
+        if let Some(n) = self.issue {
+            return format!("issue #{n} ({})", self.repo);
         }
         match self.pr {
             Some(n) => format!("PR #{n} ({})", self.repo),
@@ -211,11 +232,15 @@ impl Target {
                     .parse()
                     .map(|n| Target::pr(host, &format!("{o}/{r}"), n))
                     .map_err(|_| format!("no PR number in {arg}")),
+                [host, o, r, "issues", n, ..] => n
+                    .parse()
+                    .map(|n| Target::issue(host, &format!("{o}/{r}"), n))
+                    .map_err(|_| format!("no issue number in {arg}")),
                 [host, o, r, "actions", "runs", n, ..] => n
                     .parse()
                     .map(|n| Target::run(host, &format!("{o}/{r}"), n))
                     .map_err(|_| format!("no run id in {arg}")),
-                _ => Err(format!("not a PR or run URL: {arg}")),
+                _ => Err(format!("not a PR, issue or run URL: {arg}")),
             };
         }
         if arg.contains('#')

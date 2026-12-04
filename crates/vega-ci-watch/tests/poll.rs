@@ -1153,3 +1153,172 @@ fn current_head_cancellation_mails_cancelled_but_superseded_runs_do_not_vote() {
         assert!(mail[0].1.contains("head newhead: green (3 pass)"));
     }
 }
+
+const ISSUE_SINCE: i64 = 1796408009;
+const ISSUE_REPO: &str = "fullsend-ai/agents";
+const TRIAGE_RUN: u64 = 47395408375;
+const NOT_ROUTED_RUN: u64 = 47395407327;
+const ISSUE_PATH: &str = "repos/fullsend-ai/agents/issues/2299";
+const TRIAGE: &str = include_str!("fixtures/issue-run-47395408375.json");
+const NOT_ROUTED: &str = include_str!("fixtures/issue-run-47395407327.json");
+
+fn issue_fake(triage: bool) -> (Fake, serde_json::Value) {
+    let mut fake = Fake::default();
+    let route: serde_json::Value = serde_json::from_str(NOT_ROUTED).unwrap();
+    let mut open = serde_json::json!({"state": "open", "title": route["display_title"]});
+    fake.set(ISSUE_PATH, &open.to_string());
+    let start = vega_ci_watch::gh::escape(&poll::iso(ISSUE_SINCE));
+    for (event, list) in [
+        ("issues", serde_json::json!([route])),
+        ("issue_comment", serde_json::json!([])),
+    ] {
+        fake.set(
+            &format!(
+                "repos/{ISSUE_REPO}/actions/runs?event={event}&created=%3E%3D{start}&per_page=100"
+            ),
+            &serde_json::json!({"workflow_runs": list}).to_string(),
+        );
+    }
+    fake.set(
+        &format!("{ISSUE_PATH}/comments?since={start}&per_page=100"),
+        if triage {
+            include_str!("fixtures/issue-comments-2299.json")
+        } else {
+            "[]"
+        },
+    );
+    let path = format!("repos/{ISSUE_REPO}/actions/runs");
+    fake.set(&format!("{path}/{NOT_ROUTED_RUN}"), NOT_ROUTED);
+    fake.set(
+        &format!("{path}/{NOT_ROUTED_RUN}/jobs?per_page=100"),
+        include_str!("fixtures/issue-jobs-47395407327.json"),
+    );
+    if triage {
+        let queued = TRIAGE.replace("\"completed\"", "\"in_progress\"");
+        fake.set(&format!("{path}/{TRIAGE_RUN}"), &queued);
+        fake.set(
+            &format!("{path}/{TRIAGE_RUN}/jobs?per_page=100"),
+            include_str!("fixtures/issue-jobs-47395408375.json"),
+        );
+    }
+    open["state"] = "closed".into();
+    (fake, open)
+}
+
+#[test]
+fn numbered_issue_watch_matches_title_or_comment_and_mails_once_at_completion() {
+    let _turn = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_STATE_HOME", tmp.path());
+    let host = "github.com";
+    let target = Target::pr(host, ISSUE_REPO, 2299);
+    assert!(store::add_watch(&Watch {
+        target: target.clone(),
+        pane: "first".into(),
+        since: ISSUE_SINCE,
+    }));
+    let (fake, closed) = issue_fake(true);
+    let fake = RefCell::new(fake);
+    let mut fetch = |_: Forge, _: &str, p: &str, e: Option<&str>| fake.borrow_mut().get(p, e);
+    let live = |_: &str| true;
+
+    let out = cycle(ISSUE_SINCE, &live, &mut fetch);
+    assert!(out.mails.is_empty(), "{:?}", out.mails);
+    // One PR probe, four issue discovery requests, two per matched run.
+    assert_eq!(fake.borrow().requests, 9);
+    assert_eq!(
+        store::load_state(&target)
+            .unwrap()
+            .issue_details()
+            .unwrap()
+            .1,
+        "open"
+    );
+    assert!(store::add_watch(&Watch {
+        target: Target::issue(host, ISSUE_REPO, 2299),
+        pane: "late".into(),
+        since: ISSUE_SINCE + 1,
+    }));
+    fake.borrow_mut().set(
+        &format!("repos/{ISSUE_REPO}/actions/runs/{TRIAGE_RUN}"),
+        TRIAGE,
+    );
+    let out = cycle(ISSUE_SINCE + 30, &live, &mut fetch);
+    assert_eq!(out.mails.len(), 1);
+    let (pane, mail) = &out.mails[0];
+    assert_eq!(pane, "first");
+    assert!(mail
+        .contains("issue #2299 (fullsend-ai/agents) run 47395408375 (fullsend / issues): green"));
+    assert!(mail.contains("dispatch / Triage=success"), "{mail}");
+    assert!(
+        mail.contains("⏭️ Skipped (issue carries skip label"),
+        "{mail}"
+    );
+    assert!(mail.contains("https://github.com/fullsend-ai/agents/actions/runs/47395408375"));
+    assert!(mail.ends_with("Not routed: 47395407327"), "{mail}");
+    // Only the active run is checked again. Its jobs and discovery are 304.
+    assert_eq!((fake.borrow().requests, fake.borrow().full), (15, 10));
+
+    let out = cycle(ISSUE_SINCE + 60, &live, &mut fetch);
+    assert!(out.mails.is_empty(), "{:?}", out.mails);
+    assert_eq!((fake.borrow().requests, fake.borrow().full), (19, 10));
+    fake.borrow_mut().set(ISSUE_PATH, &closed.to_string());
+    let out = cycle(ISSUE_SINCE + 90, &live, &mut fetch);
+    assert_eq!(out.mails.len(), 2);
+    assert!(out
+        .mails
+        .iter()
+        .all(|(_, mail)| mail.ends_with("closed; watch ended")));
+    assert!(store::watches().is_empty());
+}
+
+#[test]
+fn forced_issue_watch_flushes_not_routed_after_ten_minutes_without_more_api_calls() {
+    let _turn = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_STATE_HOME", tmp.path());
+    let target = Target::issue("github.com", ISSUE_REPO, 2299);
+    assert!(store::add_watch(&Watch {
+        target: target.clone(),
+        pane: "watcher".into(),
+        since: ISSUE_SINCE,
+    }));
+    let (mut fake, _) = issue_fake(false);
+    let mut fetch = |_: Forge, _: &str, p: &str, e: Option<&str>| {
+        assert!(!p.contains("/pulls/"));
+        fake.get(p, e)
+    };
+    let live = |_: &str| true;
+
+    assert!(cycle(ISSUE_SINCE, &live, &mut fetch).mails.is_empty());
+    assert_eq!(fake.requests, 6);
+    let waiting = store::load_state(&target).unwrap();
+    assert!(store::owed("watcher", Some(&waiting), ISSUE_SINCE + 599));
+
+    let mut no_fetch = |_: Forge, _: &str, _: &str, _: Option<&str>| {
+        panic!("buffered mail should not require an API request");
+    };
+    // Persisted state survives a restarted poller and its deadline ticks
+    // independently of the next scheduled API poll.
+    let mut state = waiting;
+    state.next = ISSUE_SINCE + 1200;
+    assert!(store::save_state(&target, &state));
+    assert!(cycle(ISSUE_SINCE + 599, &live, &mut no_fetch)
+        .mails
+        .is_empty());
+    let out = cycle(ISSUE_SINCE + 600, &live, &mut no_fetch);
+    assert_eq!(
+        out.mails,
+        vec![(
+            "watcher".into(),
+            "ci: issue #2299 (fullsend-ai/agents) — Not routed: 47395407327".into(),
+        )]
+    );
+    assert!(cycle(ISSUE_SINCE + 605, &live, &mut no_fetch)
+        .mails
+        .is_empty());
+    assert!(cycle(ISSUE_SINCE + 610, &|_| false, &mut no_fetch)
+        .mails
+        .is_empty());
+    assert!(store::watches().is_empty());
+}
