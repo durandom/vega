@@ -191,7 +191,7 @@ mod tests {
         let get = |v: &vega_registry::View, c: &hosts::Config| {
             select(v, c, "github.com/team/project", seat, "codex", "budget").unwrap()
         };
-        assert_eq!(get(&view, &config), "gpt-6-luna");
+        assert_eq!(get(&view, &config), "gpt-6.1-terra");
         config.apply(&hosts::Change {
             seat: seat.into(),
             lane: "codex".into(),

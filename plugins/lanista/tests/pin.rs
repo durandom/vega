@@ -35,7 +35,7 @@ fn project_reads_fall_back_visibly_and_mutations_fail_without_registry() {
     let out = run(dir.path(), &["pin", "codex", "--tier", "budget"]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("model: gpt-6-luna\n"), "{text}");
+    assert!(text.contains("model: gpt-6.1-terra\n"), "{text}");
     assert!(text.contains("source: global seats\n"), "{text}");
     assert!(text.contains("using global seats"), "{text}");
     assert!(text.contains("project:"), "{text}");

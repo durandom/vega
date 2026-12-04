@@ -481,10 +481,10 @@ mod tests {
             "gpt-6.2-astra",
             "balanced",
             "normal implementation",
-            "gpt-6.2-sol",
+            "gpt-6.1-sol",
             "budget",
             "mechanical",
-            "gpt-6-luna",
+            "gpt-6.1-terra",
         ] {
             assert!(failure.hint.contains(text), "{} lacks {text}", failure.hint);
         }
@@ -546,7 +546,7 @@ mod tests {
         // Non-pi kinds keep their repo pins.
         assert_eq!(
             select("codex", Some("budget"), &[], None, None).unwrap().model,
-            Some("gpt-6-luna".into())
+            Some("gpt-6.1-terra".into())
         );
         // An explicit model flag still wins over the overlay.
         let selected = select(

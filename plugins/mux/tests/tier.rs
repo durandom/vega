@@ -27,10 +27,10 @@ fn missing_tier_exits_two_with_models_before_reading_a_brief() {
         "gpt-6.2-astra",
         "--tier balanced",
         "normal implementation",
-        "gpt-6.2-sol",
+        "gpt-6.1-sol",
         "--tier budget",
         "mechanical",
-        "gpt-6-luna",
+        "gpt-6.1-terra",
     ] {
         assert!(stdout.contains(text), "{stdout} lacks {text}");
     }

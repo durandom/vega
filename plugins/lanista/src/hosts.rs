@@ -982,7 +982,7 @@ mod tests {
         .into_iter()
         .find(|r| r["lane"] == "codex" && r["tier"] == "budget")
         .unwrap();
-        assert_eq!(row["model"], "gpt-6-luna");
+        assert_eq!(row["model"], "gpt-6.1-terra");
         assert_eq!(row["cost"], Value::Null);
         assert_eq!(row["cost_origin"], Value::Null);
     }
