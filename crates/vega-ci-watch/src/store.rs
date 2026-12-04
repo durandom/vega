@@ -258,6 +258,10 @@ impl State {
         self.issue.as_ref().map(|issue| issue.details())
     }
 
+    pub fn issue_truncated(&self) -> impl Iterator<Item = &str> {
+        self.issue.iter().flat_map(|issue| issue.truncated())
+    }
+
     pub fn summary(&self) -> Summary {
         summarize(&self.checks())
     }

@@ -46,8 +46,8 @@ if every endpoint changed every time, 0 when nothing did. A run target costs 2 p
 
 An open issue target polls every 30 s. It uses four discovery requests plus two per active run per
 cycle when each list fits on one page. Hence a watch without active runs makes up to 480 requests/h,
-and up to another 240/h for each active run. Unchanged endpoints return free 304s. Pages beyond the
-first each cost one extra conditional request. The initial automatic detection also tries `pulls/n`.
+and up to another 240/h for each active run. Unchanged endpoints return free 304s. With the five-page
+cap per endpoint, discovery uses at most 16 requests and each active run uses at most six.
 Panes watching the same issue share the entire poll. Due issue targets also share identical
 repository run-list and sub-target requests within the same cycle.
 
@@ -65,8 +65,9 @@ sentinel ──vega ci──► reads the cache, no API call
 - The watch's owner is `--for <pane>` (any pane on this host), else the caller's pane: the herdr pane whose process tree
   holds the caller (`vega_herdr::me`), with `HERDR_PANE_ID` only a hint, as it is stale in long-lived processes
   and missing when a tool shell drops it (Codex `inherit = "core"`). Outside every pane it fails with `not_in_herdr` and registers nothing.
-- `vega ci watch` registers with the shared poller. For an explicit GitHub PR URL it also prints the
-  PR title and state from a one-off lookup. The event arrives as mail (`vega post`),
+- `vega ci watch` registers with the shared poller. For GitHub numbers it looks up the PR title once
+  and falls back to the issue title on a PR 404. Explicit PR URLs only look up the PR. If a number
+  cannot resolve immediately, vegad retries during polling. The event arrives as mail (`vega post`),
   with the usual pointer when the owner is free.
 - vegad (`vega post relay`) runs the poller in its own thread, next to the herdr event stream, so a slow
   `gh` call never stalls mail delivery.
@@ -200,12 +201,15 @@ no-checks grace of PR and branch watches does not apply.
 
 ## Issue workflow runs
 
-On GitHub, vegad tries `pulls/n` for a numbered target and checks `issues/n` on a 404. An issue URL or
+On GitHub, the CLI tries `pulls/n` for a numbered target and checks `issues/n` on a 404. If the CLI
+cannot resolve the number, vegad follows the same steps. An issue URL or
 `vega ci watch --issue n -R owner/repo` selects the issue directly. Each poll matches runs whose
 `display_title` exactly equals the current issue title, plus run IDs in issue comments marked
 `<!-- fullsend:agent-status:<run_id> -->`. Issue runs and comments are queried since the watch started
 (the earliest start when panes share the watch). Each pane gets completions for runs created since it
 registered. Matching a run by title can also match another issue with the same title.
+Each run, job or comment list is capped at five pages per cycle. `vega ci show` identifies lists that
+had more pages, so a busy repository's older results may be outside the scan.
 
 Each completed run mails its workflow, event, verdict, job conclusions and URL. If its status comment
 contains `<!-- fullsend:status:terminal -->`, the mail includes the outcome line. The agent can report

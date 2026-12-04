@@ -1,7 +1,8 @@
 TARGET: 42, #42, a PR, issue or run URL, owner/repo#42, owner/repo@branch, owner/repo/run/<id>,
 or a branch name. Without TARGET: the current branch (its upstream name) of this checkout.
 A bare number resolves against this checkout's origin: in a group's coordination checkout, pass
-owner/repo#42 for a member repo. An explicit GitHub PR URL prints the PR's title and state.
+owner/repo#42 for a member repo. A GitHub number prints the PR or issue title when available.
+An explicit GitHub PR URL prints the PR's title and state.
 The watch mails this pane: the one whose process tree holds the caller (HERDR_PANE_ID is a hint);
 outside a pane it fails with not_in_herdr. --for <pane> mails that pane instead (any pane on this host): for yourself, pass your own pane, not the one you report to.
 One mail per new verdict of the head (green, or red with the failed checks), one when the
@@ -16,6 +17,7 @@ On GitHub a number resolves to an issue if it has no PR. Use --issue <n> to sele
 Vegad mails each completed workflow run the issue triggers after registration, including jobs and
 any Fullsend terminal outcome. Runs that did not route an agent are grouped in one line in the
 next verdict mail or sent after 10 min. The watch ends when the issue closes.
+vega ci show lists any run, comment or job lists still incomplete at the five-page cap.
 
 A workflow_dispatch run (GitHub Actions) has no PR and its own sha: watch the run.
 --run <id> (gh workflow run prints the run URL), or --workflow <file> [--ref <branch|sha>]:

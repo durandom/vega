@@ -1322,3 +1322,44 @@ fn forced_issue_watch_flushes_not_routed_after_ten_minutes_without_more_api_call
         .is_empty());
     assert!(store::watches().is_empty());
 }
+
+#[test]
+fn issue_discovery_caps_and_caches_paginated_results() {
+    let _turn = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_STATE_HOME", tmp.path());
+    let target = Target::issue("github.com", ISSUE_REPO, 2299);
+    assert!(store::add_watch(&Watch {
+        target: target.clone(),
+        pane: "watcher".into(),
+        since: ISSUE_SINCE,
+    }));
+    let (mut fake, _) = issue_fake(false);
+    let start = vega_ci_watch::gh::escape(&poll::iso(ISSUE_SINCE));
+    let capped = format!(
+        "repos/{ISSUE_REPO}/actions/runs?event=issue_comment&created=%3E%3D{start}&per_page=100"
+    );
+    let empty = r#"{"workflow_runs":[]}"#;
+    fake.set(&capped.replace("issue_comment", "issues"), empty);
+    for page in 2..=5 {
+        fake.set(&format!("{capped}&page={page}"), empty);
+    }
+    let fake = RefCell::new(fake);
+    let mut fetch = |_: Forge, _: &str, path: &str, etag: Option<&str>| {
+        assert!(!path.ends_with("&page=6"));
+        let mut response = fake.borrow_mut().get(path, etag)?;
+        response.has_next_page = response.status == 200 && path.starts_with(&capped);
+        Ok(response)
+    };
+    for (offset, full) in [(0, 8), (30, 8)] {
+        let out = cycle(ISSUE_SINCE + offset, &|_| true, &mut fetch);
+        assert!(out.mails.is_empty(), "{:?}", out.mails);
+        assert_eq!(fake.borrow().full, full);
+        let state = store::load_state(&target).unwrap();
+        assert_eq!(
+            state.issue_truncated().collect::<Vec<_>>(),
+            [capped.as_str()]
+        );
+    }
+    assert_eq!(fake.borrow().requests, 16);
+}

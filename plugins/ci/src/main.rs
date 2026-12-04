@@ -12,6 +12,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
 use vega_ci_watch::checks::BUCKETS;
 use vega_ci_watch::forge;
+use vega_ci_watch::gh::{self, Resp};
 use vega_ci_watch::store::{self, Watch};
 use vega_ci_watch::target::parse_remote;
 use vega_ci_watch::{unix_now, Bucket, Target};
@@ -298,12 +299,20 @@ fn poller_line() -> &'static str {
 }
 
 fn watch(sel: &Sel, pane: Option<String>) -> Result<(), Failure> {
-    let t = resolve(sel)?;
+    let target = resolve(sel)?;
     let pane = my_pane(pane)?;
+    let since = unix_now();
+    let url = sel
+        .target
+        .as_deref()
+        .is_some_and(|arg| arg.trim().starts_with("https://"));
+    // Name the number immediately so a watch started in the wrong checkout
+    // shows the mismatch. If the lookup fails, vegad can resolve it later.
+    let (t, lines) = lookup_number(target, url, |host, path| gh::get(host, path, None));
     let w = Watch {
         target: t.clone(),
         pane: pane.clone(),
-        since: unix_now(),
+        since,
     };
     if !store::add_watch(&w) {
         return Err(Failure::new(
@@ -317,19 +326,8 @@ fn watch(sel: &Sel, pane: Option<String>) -> Result<(), Failure> {
         .filter(|o| o.target.same_watch(&t) && o.pane != pane)
         .count();
     println!("watch: {} for {pane}", t.label());
-    // Keep the title diagnostic for explicit PR URLs. Numbered watches are
-    // resolved by vegad, which can fall back to an issue.
-    let pr_url = sel
-        .target
-        .as_deref()
-        .is_some_and(|arg| arg.trim().starts_with("https://"));
-    if let (Some(n), true) = (t.pr, t.forge.is_github() && pr_url) {
-        let path = format!("repos/{}/pulls/{n}", t.repo);
-        if let Ok(r) = vega_ci_watch::gh::get(&t.host, &path, None) {
-            for line in pr_lines(r.status, &r.body, &t.repo, n) {
-                println!("{line}");
-            }
-        }
+    for line in lines {
+        println!("{line}");
     }
     if others > 0 {
         println!("shared: {others} other pane(s) watch it; one poll serves all");
@@ -337,6 +335,44 @@ fn watch(sel: &Sel, pane: Option<String>) -> Result<(), Failure> {
     println!("{}", poller_line());
     println!("help: the verdict arrives as mail; do not poll. `vega ci` shows the cached state");
     Ok(())
+}
+
+fn lookup_number(
+    t: Target,
+    url: bool,
+    mut get: impl FnMut(&str, &str) -> Result<Resp, String>,
+) -> (Target, Vec<String>) {
+    let mut lines = Vec::new();
+    if !t.forge.is_github() {
+        return (t, lines);
+    }
+    let number = if let Some(n) = t.pr {
+        match get(&t.host, &format!("repos/{}/pulls/{n}", t.repo)) {
+            Ok(r) if r.status == 404 && !url => n,
+            Ok(r) => {
+                lines = pr_lines(r.status, &r.body, &t.repo, n);
+                return (t, lines);
+            }
+            Err(_) => return (t, lines),
+        }
+    } else if let Some(n) = t.issue.filter(|_| !url) {
+        n
+    } else {
+        return (t, lines);
+    };
+    if let Ok(r) = get(&t.host, &format!("repos/{}/issues/{number}", t.repo)) {
+        if r.status == 200 {
+            let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
+            if let Some(title) = body["title"]
+                .as_str()
+                .filter(|_| body["pull_request"].is_null())
+            {
+                lines.push(format!("issue: {}", cell(title)));
+                return (Target::issue(&t.host, &t.repo, number).on(t.forge), lines);
+            }
+        }
+    }
+    (t, lines)
 }
 
 /// `pr:` with title and state; a warning when the PR is no longer open.
@@ -547,6 +583,9 @@ fn show(sel: &Sel, all: bool) -> Result<(), Failure> {
     println!("target: {}", t.label());
     if let Some((title, state)) = s.issue_details() {
         println!("issue: {} ({state})", cell(title));
+        for path in s.issue_truncated() {
+            println!("truncated: {}", cell(path));
+        }
     } else {
         println!("head: {}", s.head.as_deref().unwrap_or("-"));
     }
@@ -673,6 +712,45 @@ mod tests {
             vec!["pr: New (open, draft)".to_string()]
         );
         assert!(super::pr_lines(404, "{}", "o/r", 1).is_empty());
+    }
+
+    #[test]
+    fn numbered_watch_looks_up_the_issue_only_after_a_pr_404() {
+        let target = Target::pr("github.com", "o/r", 42);
+        let mut paths = Vec::new();
+        let (resolved, lines) = lookup_number(target.clone(), false, |_, path| {
+            paths.push(path.to_string());
+            Ok(if path.ends_with("pulls/42") {
+                Resp {
+                    status: 404,
+                    ..Resp::default()
+                }
+            } else {
+                Resp {
+                    status: 200,
+                    body: r#"{"title":"Build the feature","state":"open"}"#.into(),
+                    ..Resp::default()
+                }
+            })
+        });
+        assert_eq!(paths, ["repos/o/r/pulls/42", "repos/o/r/issues/42"]);
+        assert_eq!(resolved, Target::issue("github.com", "o/r", 42));
+        assert_eq!(lines, ["issue: Build the feature"]);
+        let (unresolved, lines) = lookup_number(target.clone(), false, |_, path| {
+            assert_eq!(path, "repos/o/r/pulls/42");
+            Err("offline".into())
+        });
+        assert_eq!(unresolved, target);
+        assert!(lines.is_empty());
+        let (_, lines) = lookup_number(target, false, |_, path| {
+            assert_eq!(path, "repos/o/r/pulls/42");
+            Ok(Resp {
+                status: 200,
+                body: r#"{"title":"Fix the build","state":"open"}"#.into(),
+                ..Resp::default()
+            })
+        });
+        assert_eq!(lines, ["pr: Fix the build (open)"]);
     }
 
     #[test]

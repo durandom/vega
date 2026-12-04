@@ -9,6 +9,7 @@ use crate::{Bucket, Check, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
 const NOT_ROUTED_AFTER: i64 = 10 * 60;
+const MAX_PAGES: usize = 5;
 const AGENT_STATUS: &str = "<!-- fullsend:agent-status:";
 const TERMINAL: &str = "<!-- fullsend:status:terminal -->";
 
@@ -74,6 +75,8 @@ struct Completed {
     id: u64,
     info: RunInfo,
     jobs: Vec<Job>,
+    #[serde(default)]
+    jobs_truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -85,6 +88,12 @@ struct Page<T> {
 impl Issue {
     pub(crate) fn details(&self) -> (&str, &str) {
         (&self.info.title, &self.info.state)
+    }
+
+    pub(crate) fn truncated(&self) -> impl Iterator<Item = &str> {
+        truncated(&self.lists)
+            .chain(truncated(&self.comments))
+            .chain(self.active.values().flat_map(|run| truncated(&run.jobs)))
     }
 
     pub(crate) fn checks(&self) -> impl Iterator<Item = Check> + '_ {
@@ -131,7 +140,7 @@ where
     T: Clone,
 {
     let mut result = BTreeMap::new();
-    for number in 1.. {
+    for number in 1..=MAX_PAGES {
         let path = if number == 1 {
             base.to_string()
         } else {
@@ -154,6 +163,14 @@ where
         }
     }
     Ok(result)
+}
+
+/// Cached even after a 304. Report the capped endpoint without the page number.
+fn truncated<T>(pages: &BTreeMap<String, Page<T>>) -> impl Iterator<Item = &str> {
+    let last_page = format!("&page={MAX_PAGES}");
+    pages
+        .iter()
+        .filter_map(move |(path, page)| page.next.then(|| path.strip_suffix(&last_page)).flatten())
 }
 
 fn agent_statuses(body: &str) -> Result<Vec<AgentStatus>, PollError> {
@@ -285,9 +302,11 @@ pub(super) fn poll(
                 } else {
                     issue.retired.insert(id);
                     if let Some(info) = next.info.take().filter(|info| info.created_at >= start) {
+                        let jobs_truncated = truncated(&next.jobs).next().is_some();
                         issue.completed.push(Completed {
                             id,
                             info,
+                            jobs_truncated,
                             jobs: next
                                 .jobs
                                 .into_values()
@@ -351,7 +370,8 @@ fn poll_run(run: &mut Run, path: &str, start: &str, req: &mut Req) -> Result<boo
 
 impl Completed {
     fn not_routed(&self) -> bool {
-        self.info.conclusion.as_deref() == Some("success")
+        !self.jobs_truncated
+            && self.info.conclusion.as_deref() == Some("success")
             && self.jobs.iter().all(|job| {
                 let name = job.name.rsplit(" / ").next().unwrap_or(&job.name);
                 let name = name.to_ascii_lowercase();
@@ -384,8 +404,13 @@ impl Completed {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let job_label = if self.jobs_truncated {
+            "Jobs (truncated)"
+        } else {
+            "Jobs"
+        };
         let mut text = format!(
-            "ci: {title} run {} ({} / {}): {verdict}. Jobs: {jobs}\n{}",
+            "ci: {title} run {} ({} / {}): {verdict}. {job_label}: {jobs}\n{}",
             self.id, info.name, info.event, info.html_url
         );
         if let Some(line) = outcome {
