@@ -625,6 +625,11 @@ fn show(sel: &Sel, all: bool) -> Result<(), Failure> {
         }
     }
     println!("verdict: {}", sum.verdict.as_str());
+    if sum.verdict == vega_ci_watch::Verdict::Green {
+        if let Some(note) = s.green_note() {
+            println!("note: {note}");
+        }
+    }
     println!("polled: {}", ago(unix_now() - s.polled));
     if let Some(e) = &s.error {
         println!("error: {}", cell(e));

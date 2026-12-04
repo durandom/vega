@@ -103,6 +103,11 @@ A newly observed GitHub head stays `settling` for at least 90 s before green. It
 poll interval so a workflow created just after the first poll can still block green. Red and
 cancelled verdicts can mail during this window. A newly discovered workflow run or rerun attempt
 on a mailed head re-arms the verdict mail even if the head and final verdict match the previous mail.
+If vegad sees a PR move from draft to ready, it reads the PR timeline for the `ready_for_review`
+timestamp. Green stays `settling` until a `pull_request` workflow appears for the head at or after
+that time. Only observed transitions incur timeline requests. If no such run appears within five
+minutes, green includes `(no run after ready_for_review)`. The newest run can still change the
+verdict when it appears, and cancellation prevents green.
 Forgejo remains based on commit statuses: its Actions API has not been measured (see Open questions).
 
 Verdict per head: `red` as soon as one check or workflow fails (failed names listed, pending count added), else `pending`

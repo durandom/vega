@@ -2,8 +2,9 @@
 mod common;
 #[test]
 fn hc_watch_registers_own_address_and_rejects_stale_identity() {
-    let (_dir, mut c) = common::fixture(env!("CARGO_BIN_EXE_vega-ci"));
-    c.args(["watch", "acme/repo#42"]);
+    let (dir, mut c) = common::fixture(env!("CARGO_BIN_EXE_vega-ci"));
+    c.env("VEGA_CI_GH", dir.path().join("offline-gh"))
+        .args(["watch", "acme/repo#42"]);
     let o = c.output().unwrap();
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{text}");
@@ -15,8 +16,9 @@ fn hc_watch_registers_own_address_and_rejects_stale_identity() {
 
 #[test]
 fn forced_issue_uses_the_same_address_for_unwatch() {
-    let (_dir, mut watch) = common::fixture(env!("CARGO_BIN_EXE_vega-ci"));
+    let (dir, mut watch) = common::fixture(env!("CARGO_BIN_EXE_vega-ci"));
     let output = watch
+        .env("VEGA_CI_GH", dir.path().join("offline-gh"))
         .args(["watch", "--issue", "42", "-R", "acme/repo"])
         .output()
         .unwrap();

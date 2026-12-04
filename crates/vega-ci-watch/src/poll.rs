@@ -14,6 +14,7 @@ use crate::store::{self, Rate, State, Watch};
 use crate::target::Target;
 
 pub(crate) mod issue;
+pub(crate) mod ready;
 
 /// Poll interval while checks run (or none exist yet), and once settled.
 pub const PENDING_EVERY: i64 = 30;
@@ -305,12 +306,19 @@ fn apply_pull(s: &mut State, body: &str, github: bool, now: i64) -> Result<bool,
     };
     let mut changed = false;
     if head != s.head {
+        if s.ready
+            .as_ref()
+            .is_some_and(|ready| ready.has_run(s.head_pr_run_at.as_deref()))
+        {
+            s.ready = None;
+        }
         s.head = head;
         s.runs.clear();
         s.statuses.clear();
         s.head_workflows = None;
         s.head_seen_at = github.then_some(now);
         s.head_workflow_attempts.clear();
+        s.head_pr_run_at = None;
         changed = true;
     }
     if s.pr_state.as_deref() != Some(state) {
@@ -318,6 +326,7 @@ fn apply_pull(s: &mut State, body: &str, github: bool, now: i64) -> Result<bool,
         changed = true;
     }
     if github {
+        changed |= ready::observe(s, &v, now);
         // `mergeable` is null and `mergeable_state` `unknown` while GitHub
         // computes them, after a push to the head or the base.
         let merge = match (v["mergeable"].as_bool(), v["mergeable_state"].as_str()) {
@@ -387,6 +396,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
                 s.head_workflows = None;
                 s.head_seen_at = Some(now);
                 s.head_workflow_attempts.clear();
+                s.head_pr_run_at = None;
                 changed = true;
             }
             if statuses != s.statuses {
@@ -451,6 +461,10 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
                     s.head_workflow_attempts.extend(workflows.attempts);
                     changed = true;
                 }
+                if workflows.latest_pr_run_at > s.head_pr_run_at {
+                    s.head_pr_run_at = workflows.latest_pr_run_at;
+                    changed = true;
+                }
                 s.head_workflows = Some(workflows.checks);
             }
             Ok(Got::Same) if s.head_workflows.is_some() => {}
@@ -467,6 +481,14 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
             changed |= find_zombies(s, &mut req, &b, now)?;
         }
     }
+    if let Some(n) = t.pr.filter(|_| s.ready.is_some()) {
+        changed |= ready::probe(
+            s,
+            &format!("repos/{repo}/issues/{n}/timeline"),
+            now,
+            &mut req,
+        )?;
+    }
     s.etags = req.used;
     s.polled = now;
     if changed {
@@ -478,6 +500,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
 struct HeadWorkflows {
     checks: Vec<Check>,
     attempts: BTreeSet<(u64, u64)>,
+    latest_pr_run_at: Option<String>,
 }
 
 /// One page per head at most. Never call a truncated list green: the unseen
@@ -493,6 +516,12 @@ fn head_workflows(body: &str, head: &str) -> Result<HeadWorkflows, PollError> {
         .clone()
         .filter_map(|r| Some((r["id"].as_u64()?, r["run_attempt"].as_u64().unwrap_or(1))))
         .collect();
+    let latest_pr_run_at = matching
+        .clone()
+        .filter(|r| r["event"].as_str() == Some("pull_request"))
+        .filter_map(|r| r["created_at"].as_str())
+        .max()
+        .map(String::from);
     let mut checks: Vec<_> = matching
         .map(|r| Check {
             name: format!(
@@ -511,7 +540,11 @@ fn head_workflows(body: &str, head: &str) -> Result<HeadWorkflows, PollError> {
             note: None,
         });
     }
-    Ok(HeadWorkflows { checks, attempts })
+    Ok(HeadWorkflows {
+        checks,
+        attempts,
+        latest_pr_run_at,
+    })
 }
 
 /// The zombie check of a PR or branch, asked only once its checks are no
@@ -741,6 +774,12 @@ pub fn mails(s: &mut State, panes: &[String]) -> Vec<(String, String)> {
     let head = s.head.clone().unwrap_or_default();
     let short: String = head.chars().take(7).collect();
     let key = format!("{head}:{}", sum.verdict.as_str());
+    let green_note = if sum.verdict == Verdict::Green {
+        s.green_note()
+            .map_or_else(String::new, |note| format!(" ({note})"))
+    } else {
+        String::new()
+    };
     let text = match sum.verdict {
         Verdict::Red => {
             let mut names = sum
@@ -765,7 +804,7 @@ pub fn mails(s: &mut State, panes: &[String]) -> Vec<(String, String)> {
             )
         }
         _ => format!(
-            "ci: {title} head {short}: {} ({}). vega ci show {}",
+            "ci: {title} head {short}: {}{green_note} ({}). vega ci show {}",
             sum.verdict.as_str(),
             sum.counts_text(),
             t.label()

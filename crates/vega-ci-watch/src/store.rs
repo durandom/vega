@@ -159,6 +159,10 @@ pub struct State {
     /// PR state: `open`, `merged`, `closed`.
     #[serde(default)]
     pub pr_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pr_draft: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ready: Option<crate::poll::ready::Ready>,
     #[serde(default)]
     pub runs: Vec<Check>,
     #[serde(default)]
@@ -173,6 +177,9 @@ pub struct State {
     /// Workflow run IDs and attempt numbers observed on the current head.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) head_workflow_attempts: BTreeSet<(u64, u64)>,
+    /// Latest known pull_request run created for this head (GitHub UTC ISO format).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_pr_run_at: Option<String>,
     /// ETag per request path of the current head.
     #[serde(default)]
     pub etags: BTreeMap<String, String>,
@@ -277,13 +284,22 @@ impl State {
                 .target
                 .as_ref()
                 .is_some_and(|t| t.forge.is_github() && !t.is_run())
-            && self
+            && (self
                 .head_seen_at
                 .is_none_or(|at| self.polled < at.saturating_add(crate::poll::HEAD_SETTLE))
+                || self.ready.as_ref().is_some_and(|ready| {
+                    !ready.has_run(self.head_pr_run_at.as_deref()) && !ready.expired(self.polled)
+                }))
         {
             summary.verdict = crate::Verdict::Settling;
         }
         summary
+    }
+
+    pub fn green_note(&self) -> Option<&'static str> {
+        let ready = self.ready.as_ref()?;
+        (ready.expired(self.polled) && !ready.has_run(self.head_pr_run_at.as_deref()))
+            .then_some("no run after ready_for_review")
     }
 
     /// True when the PR cannot merge as it is: conflicts (`dirty`), or behind a

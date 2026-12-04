@@ -20,6 +20,7 @@ pub struct Resp {
     pub reset: Option<i64>,
     pub retry_after: Option<i64>,
     pub has_next_page: bool,
+    pub last_page: Option<usize>,
     pub body: String,
 }
 
@@ -81,12 +82,28 @@ pub fn parse(out: &str) -> Option<Resp> {
             "x-ratelimit-remaining" => r.remaining = v.parse().ok(),
             "x-ratelimit-reset" => r.reset = v.parse().ok(),
             "retry-after" => r.retry_after = v.parse().ok(),
-            "link" => r.has_next_page = v.contains("rel=\"next\""),
+            "link" => {
+                r.has_next_page = v.contains("rel=\"next\"");
+                r.last_page = last_page(v);
+            }
             _ => {}
         }
     }
     r.body = out.get(consumed.min(out.len())..).unwrap_or("").to_string();
     Some(r)
+}
+
+fn last_page(link: &str) -> Option<usize> {
+    link.split(',').find_map(|part| {
+        let (url, relation) = part.trim().split_once(">;")?;
+        if relation.trim() != "rel=\"last\"" {
+            return None;
+        }
+        url.split_once('?')?
+            .1
+            .split('&')
+            .find_map(|param| param.strip_prefix("page=")?.parse().ok())
+    })
 }
 
 /// A path segment with `/` and other reserved characters escaped (branch

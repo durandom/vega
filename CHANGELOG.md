@@ -9,6 +9,8 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 
 - feature: GitHub CI watches allow 90 seconds for workflows to appear on a newly observed head
   before mailing green. A late workflow or rerun can mail a new verdict for the same head.
+- feature: When a watched GitHub PR leaves draft, vegad waits for a new PR run. If none appears
+  within five minutes, a green mail says no run appeared after `ready_for_review`.
 
 ## 310 · 2026-12-04
 

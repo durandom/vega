@@ -1438,3 +1438,152 @@ fn github_head_settles_and_rearms_after_a_late_workflow_appears() {
     assert!(mailed.mails[0].1.contains("green (3 pass)"));
     assert!(cycle(360, &live, &mut fetch).mails.is_empty());
 }
+
+fn ready_pr_fixture() -> (Fake, serde_json::Value) {
+    let mut fake = Fake::default();
+    let draft = r#"{"state":"open","draft":true,"head":{"sha":"abc"}}"#;
+    fake.set("repos/o/r/pulls/42", draft);
+    fake.set("repos/o/r/commits/abc/status", NO_STATUSES);
+    fake.set(
+        "repos/o/r/commits/abc/check-runs?per_page=100",
+        &runs(&[
+            ("DCO", "completed", Some("success")),
+            ("gates", "completed", Some("skipped")),
+        ]),
+    );
+    let old = serde_json::json!({
+        "id": 101, "name": "CI", "head_sha": "abc", "event": "pull_request",
+        "created_at": poll::iso(1), "status": "completed", "conclusion": "success"
+    });
+    let timeline = serde_json::json!([
+        {"event": "ready_for_review", "created_at": poll::iso(2)},
+        {"event": "ready_for_review", "created_at": poll::iso(200)}
+    ]);
+    fake.set(
+        "repos/o/r/issues/42/timeline?per_page=100",
+        &timeline.to_string(),
+    );
+    (fake, old)
+}
+
+fn set_ready_run_list(fake: &mut Fake, runs: &[serde_json::Value]) {
+    fake.set(
+        "repos/o/r/actions/runs?head_sha=abc&per_page=100",
+        &serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}).to_string(),
+    );
+}
+
+#[test]
+fn ready_pr_waits_for_a_new_pull_request_run_and_reports_its_cancellation() {
+    let (mut fake, stale) = ready_pr_fixture();
+    let target = Target::pr("github.com", "o/r", 42);
+    let mut state = store::State::new(&target, 0);
+    let panes = ["watcher".into()];
+    set_ready_run_list(&mut fake, std::slice::from_ref(&stale));
+    for now in [0, 90] {
+        poll::poll(&mut state, now, &mut |_, _, path, etag| {
+            assert!(!path.contains("/timeline"));
+            fake.get(path, etag)
+        })
+        .unwrap();
+    }
+    assert!(poll::mails(&mut state, &panes)[0].1.contains("green"));
+
+    fake.set(
+        "repos/o/r/pulls/42",
+        r#"{"state":"open","draft":false,"head":{"sha":"abc"}}"#,
+    );
+    let mut unrelated = stale.clone();
+    unrelated["id"] = 102.into();
+    unrelated["event"] = "push".into();
+    unrelated["created_at"] = poll::iso(201).into();
+    set_ready_run_list(&mut fake, &[stale.clone(), unrelated]);
+    let timeline = "repos/o/r/issues/42/timeline?per_page=100";
+    let latest = format!("{timeline}&page=7");
+    let event_page = fake.pages.get(timeline).unwrap().2.clone();
+    fake.set(&latest, &event_page);
+    fake.set(timeline, "[]");
+    let mut timeline_requests = Vec::new();
+    poll::poll(&mut state, 210, &mut |_, _, path, etag| {
+        let mut response = fake.get(path, etag)?;
+        if path.starts_with(timeline) {
+            timeline_requests.push(path.to_string());
+        }
+        if path == timeline {
+            let headers = vega_ci_watch::gh::parse(
+                "HTTP/2 200 OK\r\nLink: <https://api.github.com/repos/o/r/issues/42/timeline?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repos/o/r/issues/42/timeline?per_page=100&page=7>; rel=\"last\"\r\n\r\n",
+            ).unwrap();
+            response.has_next_page = headers.has_next_page;
+            response.last_page = headers.last_page;
+        }
+        Ok(response)
+    })
+    .unwrap();
+    assert_eq!(timeline_requests, [timeline, latest.as_str()]);
+    assert_eq!(state.summary().verdict, Verdict::Settling);
+    assert!(poll::mails(&mut state, &panes).is_empty());
+
+    let mut ready = stale.clone();
+    ready["id"] = 103.into();
+    ready["created_at"] = poll::iso(205).into();
+    ready["status"] = "in_progress".into();
+    ready["conclusion"] = serde_json::Value::Null;
+    set_ready_run_list(&mut fake, &[stale.clone(), ready.clone()]);
+    poll::poll(&mut state, 240, &mut |_, _, path, etag| {
+        assert!(!path.contains("/timeline"));
+        fake.get(path, etag)
+    })
+    .unwrap();
+    assert_eq!(state.summary().verdict, Verdict::Pending);
+    assert!(poll::mails(&mut state, &panes).is_empty());
+
+    ready["status"] = "completed".into();
+    ready["conclusion"] = "cancelled".into();
+    set_ready_run_list(&mut fake, &[stale, ready]);
+    poll::poll(&mut state, 270, &mut |_, _, path, etag| {
+        fake.get(path, etag)
+    })
+    .unwrap();
+    assert_eq!(state.summary().verdict, Verdict::Cancelled);
+    assert!(poll::mails(&mut state, &panes)[0].1.contains("cancelled"));
+}
+
+#[test]
+fn ready_pr_warns_after_five_minutes_and_mails_a_late_success() {
+    let (mut fake, stale) = ready_pr_fixture();
+    let target = Target::pr("github.com", "o/r", 42);
+    let mut state = store::State::new(&target, 0);
+    let panes = ["watcher".into()];
+    set_ready_run_list(&mut fake, std::slice::from_ref(&stale));
+    poll::poll(&mut state, 90, &mut |_, _, path, etag| fake.get(path, etag)).unwrap();
+    fake.set(
+        "repos/o/r/pulls/42",
+        r#"{"state":"open","draft":false,"head":{"sha":"abc"}}"#,
+    );
+    for now in [210, 499] {
+        poll::poll(&mut state, now, &mut |_, _, path, etag| {
+            fake.get(path, etag)
+        })
+        .unwrap();
+        assert_eq!(state.summary().verdict, Verdict::Settling);
+        assert!(poll::mails(&mut state, &panes).is_empty());
+    }
+    poll::poll(&mut state, 500, &mut |_, _, path, etag| {
+        fake.get(path, etag)
+    })
+    .unwrap();
+    assert!(poll::mails(&mut state, &panes)[0]
+        .1
+        .contains("green (no run after ready_for_review)"));
+
+    let mut late = stale.clone();
+    late["id"] = 104.into();
+    late["created_at"] = poll::iso(510).into();
+    set_ready_run_list(&mut fake, &[stale, late]);
+    poll::poll(&mut state, 620, &mut |_, _, path, etag| {
+        fake.get(path, etag)
+    })
+    .unwrap();
+    let mail = &poll::mails(&mut state, &panes)[0].1;
+    assert!(mail.contains("green (3 pass, 1 skip)"), "{mail}");
+}
