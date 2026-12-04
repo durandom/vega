@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 311 · 2026-12-04
+
+- feature: GitHub CI watches allow 90 seconds for workflows to appear on a newly observed head
+  before mailing green. A late workflow or rerun can mail a new verdict for the same head.
+
 ## 310 · 2026-12-04
 
 - feature: `vega ci watch owner/repo#42` now watches GitHub issue workflows when the number has no

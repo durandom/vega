@@ -171,7 +171,8 @@ fn two_watchers_one_poller_mails_on_verdicts() {
         );
     }
     let only_p2 = |p: &str| p == "w1:p2";
-    let out = cycle(1000, &only_p2, &mut fetch);
+    assert!(cycle(1000, &only_p2, &mut fetch).mails.is_empty());
+    let out = cycle(1000 + poll::HEAD_SETTLE, &only_p2, &mut fetch);
     assert_eq!(
         out.mails,
         vec![(
@@ -217,7 +218,8 @@ fn two_watchers_one_poller_mails_on_verdicts() {
         "repos/o/r/commits/feat%2Fx/check-runs?per_page=100",
         &runs(&[]),
     );
-    let out = cycle(3000, &live, &mut fetch);
+    assert!(cycle(3000, &live, &mut fetch).mails.is_empty());
+    let out = cycle(3000 + poll::HEAD_SETTLE, &live, &mut fetch);
     assert_eq!(
         out.mails[0].1,
         "ci: o/r@feat/x head ccccccc: green (1 pass). vega ci show o/r@feat/x"
@@ -1035,7 +1037,7 @@ fn workflow_probe_errors_and_new_heads_cannot_reuse_green() {
     }
     f.set("repos/o/r/pulls/42", &pull("old", "open", false));
     poll::poll(&mut s, 0, &mut |_, _, p, e| f.get(p, e)).unwrap();
-    assert_eq!(s.summary().verdict, Verdict::Green);
+    assert_eq!(s.summary().verdict, Verdict::Settling);
     f.set("repos/o/r/pulls/42", &pull("new", "open", false));
     let path = "repos/o/r/actions/runs?head_sha=new&per_page=100";
     for (status, body) in [
@@ -1056,7 +1058,7 @@ fn workflow_probe_errors_and_new_heads_cannot_reuse_green() {
     // A pending run for a different head must not affect this head.
     f.set(path, &fixture("runs-head.json"));
     poll::poll(&mut s, 60, &mut |_, _, p, e| f.get(p, e)).unwrap();
-    assert_eq!(s.summary().verdict, Verdict::Green);
+    assert_eq!(s.summary().verdict, Verdict::Settling);
     // After a failed probe of the same head, don't accept a 304 without its
     // cached workflow body. Fetch it again even if its ETag did not change.
     f.pages
@@ -1147,6 +1149,11 @@ fn current_head_cancellation_mails_cancelled_but_superseded_runs_do_not_vote() {
             workflows,
         );
         poll::poll(&mut s, 480, &mut |_, _, p, e| f.get(p, e)).unwrap();
+        assert_eq!(s.summary().verdict, Verdict::Settling);
+        poll::poll(&mut s, 480 + poll::HEAD_SETTLE, &mut |_, _, p, e| {
+            f.get(p, e)
+        })
+        .unwrap();
         assert_eq!(s.summary().verdict, Verdict::Green);
         let mail = poll::mails(&mut s, &panes);
         assert_eq!(mail.len(), 1);
@@ -1362,4 +1369,72 @@ fn issue_discovery_caps_and_caches_paginated_results() {
         );
     }
     assert_eq!(fake.borrow().requests, 16);
+}
+
+#[test]
+fn github_head_settles_and_rearms_after_a_late_workflow_appears() {
+    let _turn = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_STATE_HOME", tmp.path());
+    let target = Target::pr("github.com", "o/r", 2298);
+    store::add_watch(&Watch {
+        target: target.clone(),
+        pane: "watcher".into(),
+        since: 0,
+    });
+    let head = "e2d553f";
+    let list_path = format!("repos/o/r/actions/runs?head_sha={head}&per_page=100");
+    let mut fake = Fake::default();
+    fake.set("repos/o/r/pulls/2298", &pull(head, "open", false));
+    fake.set(&format!("repos/o/r/commits/{head}/status"), NO_STATUSES);
+    fake.set(
+        &format!("repos/o/r/commits/{head}/check-runs?per_page=100"),
+        &runs(&[("DCO", "completed", Some("success"))]),
+    );
+    let fake = RefCell::new(fake);
+    let mut fetch =
+        |_: Forge, _: &str, path: &str, etag: Option<&str>| fake.borrow_mut().get(path, etag);
+    let live = |_: &str| true;
+    // The DCO check appeared before GitHub created the Actions runs.
+    assert!(cycle(0, &live, &mut fetch).mails.is_empty());
+    let s = store::load_state(&target).unwrap();
+    assert_eq!((s.summary().verdict, s.next), (Verdict::Settling, 30));
+    assert!(store::owed("watcher", Some(&s), 0));
+
+    let run = serde_json::json!({
+        "id": 101, "run_attempt": 1, "name": "CI", "head_sha": head, "status": "in_progress"
+    });
+    let list = |runs: &[serde_json::Value]| {
+        serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
+    };
+    fake.borrow_mut()
+        .set(&list_path, &list(std::slice::from_ref(&run)));
+    assert!(cycle(30, &live, &mut fetch).mails.is_empty());
+    assert_eq!(
+        store::load_state(&target).unwrap().summary().verdict,
+        Verdict::Pending
+    );
+
+    let mut complete = run.clone();
+    complete["status"] = "completed".into();
+    complete["conclusion"] = "success".into();
+    fake.borrow_mut()
+        .set(&list_path, &list(std::slice::from_ref(&complete)));
+    assert!(cycle(60, &live, &mut fetch).mails.is_empty());
+    let mailed = cycle(90, &live, &mut fetch);
+    assert_eq!(mailed.mails.len(), 1);
+    assert!(mailed.mails[0].1.contains("green (2 pass)"));
+
+    let mut late = run;
+    late["id"] = 102.into();
+    fake.borrow_mut()
+        .set(&list_path, &list(&[complete.clone(), late.clone()]));
+    assert!(cycle(210, &live, &mut fetch).mails.is_empty());
+    late["status"] = "completed".into();
+    late["conclusion"] = "success".into();
+    fake.borrow_mut().set(&list_path, &list(&[complete, late]));
+    let mailed = cycle(240, &live, &mut fetch);
+    assert_eq!(mailed.mails.len(), 1);
+    assert!(mailed.mails[0].1.contains("green (3 pass)"));
+    assert!(cycle(360, &live, &mut fetch).mails.is_empty());
 }

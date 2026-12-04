@@ -126,7 +126,7 @@ pub fn owed(pane: &str, s: Option<&State>, now: i64) -> bool {
     }
     let sum = s.summary();
     match sum.verdict {
-        crate::Verdict::Pending => true,
+        crate::Verdict::Pending | crate::Verdict::Settling => true,
         crate::Verdict::None => now - s.changed < NO_CHECKS_GRACE,
         v => {
             let key = format!("{}:{}", s.head.as_deref().unwrap_or(""), v.as_str());
@@ -167,6 +167,12 @@ pub struct State {
     /// including caches written before workflow runs were checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_workflows: Option<Vec<Check>>,
+    /// First at this head, even if its jobs have not started yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_seen_at: Option<i64>,
+    /// Workflow run IDs and attempt numbers observed on the current head.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) head_workflow_attempts: BTreeSet<(u64, u64)>,
     /// ETag per request path of the current head.
     #[serde(default)]
     pub etags: BTreeMap<String, String>,
@@ -263,7 +269,21 @@ impl State {
     }
 
     pub fn summary(&self) -> Summary {
-        summarize(&self.checks())
+        let mut summary = summarize(&self.checks());
+        if summary.verdict == crate::Verdict::Green
+            && self.head.is_some()
+            && self.issue.is_none()
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|t| t.forge.is_github() && !t.is_run())
+            && self
+                .head_seen_at
+                .is_none_or(|at| self.polled < at.saturating_add(crate::poll::HEAD_SETTLE))
+        {
+            summary.verdict = crate::Verdict::Settling;
+        }
+        summary
     }
 
     /// True when the PR cannot merge as it is: conflicts (`dirty`), or behind a
@@ -388,6 +408,8 @@ mod tests {
     fn state(head: &str, buckets: &[Bucket]) -> State {
         let t = Target::pr(crate::target::GITHUB, "o/r", 42);
         let mut s = State::new(&t, 1000);
+        s.polled = 1000;
+        s.head_seen_at = Some(s.polled - crate::poll::HEAD_SETTLE);
         s.head_workflows = Some(Vec::new());
         s.head = Some(head.into());
         s.runs = buckets

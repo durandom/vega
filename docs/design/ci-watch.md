@@ -99,6 +99,10 @@ pending; completed runs use the same conclusion buckets as jobs. A failed workfl
 failed job check. A truncated list stays pending rather than spending more calls on pagination.
 Missing or malformed responses cannot produce a green mail; an old cache without workflow data also waits
 for this probe. Runs of other heads do not affect this head's verdict.
+A newly observed GitHub head stays `settling` for at least 90 s before green. It keeps the 30 s
+poll interval so a workflow created just after the first poll can still block green. Red and
+cancelled verdicts can mail during this window. A newly discovered workflow run or rerun attempt
+on a mailed head re-arms the verdict mail even if the head and final verdict match the previous mail.
 Forgejo remains based on commit statuses: its Actions API has not been measured (see Open questions).
 
 Verdict per head: `red` as soon as one check or workflow fails (failed names listed, pending count added), else `pending`
@@ -113,9 +117,10 @@ No branch-protection lookup is needed: any reported current-head cancellation pr
 
 ## Events
 
-Each watcher gets one mail per new (head, verdict) with verdict `green`, `red`, or `cancelled`, plus one when the target
-ends. A watcher that registers after CI finished gets the current verdict on the next cycle. `pending` and
-`none` send nothing; `vega ci` shows them.
+Each watcher gets a mail per new (head, verdict) for `green`, `red`, or `cancelled`. A newly observed
+workflow attempt on a mailed head can repeat its verdict. A target that ends also mails. A watcher
+joining a cached, settled target gets its current verdict on the next cycle. `pending`, `settling`,
+and `none` send nothing and appear in `vega ci`.
 
 ```
 ci: PR #42 (o/r) head 1a2b3c4: green (12 pass, 2 skip). vega ci show o/r#42

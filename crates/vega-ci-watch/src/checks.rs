@@ -156,6 +156,8 @@ pub enum Verdict {
     /// At least one check failed (even while others still run).
     Red,
     Pending,
+    /// A head looks green before its workflow discovery window has elapsed.
+    Settling,
     /// Acceptance did not complete: at least one current-head check cancelled.
     Cancelled,
     /// No checks, or only skipped ones.
@@ -168,6 +170,7 @@ impl Verdict {
             Verdict::Green => "green",
             Verdict::Red => "red",
             Verdict::Pending => "pending",
+            Verdict::Settling => "settling",
             Verdict::None => "none",
             Verdict::Cancelled => "cancelled",
         }

@@ -18,6 +18,8 @@ pub(crate) mod issue;
 /// Poll interval while checks run (or none exist yet), and once settled.
 pub const PENDING_EVERY: i64 = 30;
 pub const SETTLED_EVERY: i64 = 120;
+/// Give GitHub time to create workflows for a newly observed head.
+pub const HEAD_SETTLE: i64 = 90;
 /// Below this many remaining core requests, poll four times less often.
 pub const SLOW_BELOW: i64 = 1000;
 /// Below this, poll nothing until the limit resets.
@@ -292,7 +294,7 @@ fn newest_run(body: &str, cutoff: &str) -> Result<Option<u64>, PollError> {
 /// The PR's head sha and state (`open`, `closed`, `merged`) from a `pulls/n`
 /// body, which is the same on GitHub and Forgejo, and on GitHub its merge
 /// state and head branch. True if any changed.
-fn apply_pull(s: &mut State, body: &str, github: bool) -> Result<bool, PollError> {
+fn apply_pull(s: &mut State, body: &str, github: bool, now: i64) -> Result<bool, PollError> {
     let v: Value =
         serde_json::from_str(body).map_err(|e| PollError::Other(format!("pull: {e}")))?;
     let head = v["head"]["sha"].as_str().map(String::from);
@@ -307,6 +309,8 @@ fn apply_pull(s: &mut State, body: &str, github: bool) -> Result<bool, PollError
         s.runs.clear();
         s.statuses.clear();
         s.head_workflows = None;
+        s.head_seen_at = github.then_some(now);
+        s.head_workflow_attempts.clear();
         changed = true;
     }
     if s.pr_state.as_deref() != Some(state) {
@@ -357,7 +361,7 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
     let head_ref = match (t.pr, &t.branch) {
         (Some(n), _) => {
             match req.get(format!("repos/{repo}/pulls/{n}"))? {
-                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, true)?,
+                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, true, now)?,
                 Got::Same => {}
                 Got::Status(404) => return issue::poll(s, &t, n, now, req),
                 Got::Status(st) => return Err(PollError::Other(format!("pull: HTTP {st}"))),
@@ -381,6 +385,8 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
             if t.pr.is_none() && sha.is_some() && sha != s.head {
                 s.head = sha;
                 s.head_workflows = None;
+                s.head_seen_at = Some(now);
+                s.head_workflow_attempts.clear();
                 changed = true;
             }
             if statuses != s.statuses {
@@ -414,6 +420,9 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
         Got::Same => {}
         Got::Status(st) => return Err(PollError::Other(format!("check-runs: HTTP {st}"))),
     }
+    // A cached head from before settling support starts the window on its
+    // first fresh poll after upgrade.
+    s.head_seen_at.get_or_insert(now);
     // Pending job checks already prevent green. Otherwise ask the head's
     // workflows too: a queued run may not have registered any job checks yet.
     // Keep the branch-wide zombie probe independent of these run buckets.
@@ -433,11 +442,16 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
         )) {
             Ok(Got::Fresh(Resp { body, .. })) => {
                 let previous = s.head_workflows.take();
-                let runs = head_workflows(&body, head)?;
-                if previous.as_ref() != Some(&runs) {
+                let workflows = head_workflows(&body, head)?;
+                if previous.as_ref() != Some(&workflows.checks) {
                     changed = true;
                 }
-                s.head_workflows = Some(runs);
+                if !workflows.attempts.is_subset(&s.head_workflow_attempts) {
+                    s.notified.clear();
+                    s.head_workflow_attempts.extend(workflows.attempts);
+                    changed = true;
+                }
+                s.head_workflows = Some(workflows.checks);
             }
             Ok(Got::Same) if s.head_workflows.is_some() => {}
             other => {
@@ -461,17 +475,25 @@ fn poll_github(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, PollE
     Ok(changed)
 }
 
+struct HeadWorkflows {
+    checks: Vec<Check>,
+    attempts: BTreeSet<(u64, u64)>,
+}
+
 /// One page per head at most. Never call a truncated list green: the unseen
 /// runs may still be queued. Filter defensively so an older head cannot vote.
-fn head_workflows(body: &str, head: &str) -> Result<Vec<Check>, PollError> {
+fn head_workflows(body: &str, head: &str) -> Result<HeadWorkflows, PollError> {
     let v: Value =
         serde_json::from_str(body).map_err(|e| PollError::Other(format!("runs: {e}")))?;
     let runs = v["workflow_runs"]
         .as_array()
         .ok_or(PollError::Other("runs: no workflow_runs".into()))?;
-    let mut checks: Vec<_> = runs
-        .iter()
-        .filter(|r| r["head_sha"].as_str() == Some(head))
+    let matching = runs.iter().filter(|r| r["head_sha"].as_str() == Some(head));
+    let attempts = matching
+        .clone()
+        .filter_map(|r| Some((r["id"].as_u64()?, r["run_attempt"].as_u64().unwrap_or(1))))
+        .collect();
+    let mut checks: Vec<_> = matching
         .map(|r| Check {
             name: format!(
                 "workflow: {} (run {})",
@@ -489,7 +511,7 @@ fn head_workflows(body: &str, head: &str) -> Result<Vec<Check>, PollError> {
             note: None,
         });
     }
-    Ok(checks)
+    Ok(HeadWorkflows { checks, attempts })
 }
 
 /// The zombie check of a PR or branch, asked only once its checks are no
@@ -586,7 +608,7 @@ fn poll_forgejo(s: &mut State, now: i64, fetch: &mut Fetch) -> Result<bool, Poll
     match (t.pr, &t.branch) {
         (Some(n), _) => {
             match req.get(format!("repos/{repo}/pulls/{n}"))? {
-                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, false)?,
+                Got::Fresh(Resp { body, .. }) => changed |= apply_pull(s, &body, false, now)?,
                 Got::Same => {}
                 Got::Status(404) => {
                     s.ended = Some("not found".into());
