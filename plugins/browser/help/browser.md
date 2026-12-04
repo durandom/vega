@@ -7,6 +7,7 @@ Commands:
                               Dedicated headed VPN Chromium via SSH SOCKS to puck.
                               Requires autossh and BatchMode SSH access. Status makes
                               one bounded corp HTTPS probe; stop preserves the profile.
+                              Start relaunches a quit browser while the tunnel is up.
   ab --profile vpn --session <name> <args>
                               Use session-owned tabs in the running VPN profile (start it first).
   install                     Converge the npm global pin or print the required mise update.

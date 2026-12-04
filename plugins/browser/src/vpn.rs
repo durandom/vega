@@ -276,6 +276,26 @@ impl Vpn {
             }
         }
         if self.supervisor().is_some() {
+            // The user may have quit the browser while the tunnel stayed up:
+            // relaunch only the browser instead of refusing.
+            if self.control("check")
+                && listening(self.socks)
+                && self.browser_pids().is_empty()
+                && cdp::probe(self.port) == Probe::Nothing
+                && procs::with_profile(&procs::scan(), &self.profile.display().to_string())
+                    .is_empty()
+            {
+                let browser = self.browser();
+                if !browser.chromium.is_file() {
+                    return Err(Failure::new(
+                        "missing_chromium",
+                        format!("VPN browser is missing at {}", browser.chromium.display()),
+                        "run vega browser install, or correct chromium in browser-vpn.json or CDP_CHROMIUM",
+                    ));
+                }
+                self.trust()?;
+                ensure_chromium(&browser, None, false)?;
+            }
             self.require_running()?;
             return self.trust();
         }

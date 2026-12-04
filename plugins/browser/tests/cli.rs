@@ -386,7 +386,11 @@ case "$*" in *"-O check"*) test -e "$VEGA_FIX/tunnel";;
     );
     let chromium = fs::read_to_string(f.bin.join("chromium"))
         .unwrap()
-        .replace("> \"$VEGA_FIX/ps\"", ">> \"$VEGA_FIX/ps\"");
+        .replace("> \"$VEGA_FIX/ps\"", ">> \"$VEGA_FIX/ps\"")
+        .replace(
+            "\"$VEGA_FIX\" &\n",
+            "\"$VEGA_FIX\" &\necho $! > \"$VEGA_FIX/cdp-responder\"\n",
+        );
     fs::write(f.bin.join("chromium"), chromium).unwrap();
     // Fake kill only removes exact recorded rows; it never signals fixture PID 4242.
     script(
@@ -421,6 +425,41 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
         out(&again),
         fs::read_to_string(f.path("ps")).unwrap(),
         out(&run(&f, &["vpn", "status", "--json"], &[]))
+    );
+    // The user quits the browser while the tunnel stays up: start relaunches
+    // only the browser instead of refusing with "not running".
+    let cdp = fs::read_to_string(f.path("cdp-responder")).unwrap();
+    std::process::Command::new("/bin/kill")
+        .arg(cdp.trim())
+        .status()
+        .unwrap();
+    let ps = fs::read_to_string(f.path("ps")).unwrap();
+    let rest: String = ps
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("4242 "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(f.path("ps"), rest).unwrap();
+    fs::remove_file(f.path("chromium-argv")).unwrap();
+    let supervisors = fs::read_to_string(f.path("vpn-supervisors")).unwrap();
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let relaunched = run(&f, &["vpn", "start"], &[("CDP_CHROMIUM", String::new())]);
+    assert!(
+        relaunched.status.success(),
+        "{}{}",
+        out(&relaunched),
+        err(&relaunched)
+    );
+    assert!(f.path("chromium-argv").exists(), "browser relaunched");
+    assert_eq!(
+        fs::read_to_string(f.path("vpn-supervisors")).unwrap(),
+        supervisors,
+        "tunnel kept, no new autossh"
     );
     let argv = fs::read_to_string(f.path("chromium-argv")).unwrap();
     assert!(argv.contains(&format!("--remote-debugging-port={port}")));

@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 308 · 2026-12-04
+
+- feature: `vega browser vpn start` relaunches the VPN browser after you quit it while the SSH
+  tunnel stays up; before, it refused with "VPN profile is not running" until `vpn stop`.
+
 ## 307 · 2026-12-04
 
 - feature: `vega mux spawn` explicitly requests medium reasoning effort for Codex, Claude Code,
