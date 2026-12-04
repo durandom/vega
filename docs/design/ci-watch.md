@@ -221,14 +221,18 @@ registered. Matching a run by title can also match another issue with the same t
 Each run, job or comment list is capped at five pages per cycle. `vega ci show` identifies lists that
 had more pages, so a busy repository's older results may be outside the scan.
 
-Each completed run mails its workflow, event, verdict, job conclusions and URL. If its status comment
-contains `<!-- fullsend:status:terminal -->`, the mail includes the outcome line. The agent can report
-a skip even when its job concludes `success`, as in fullsend-ai/agents run 47395408375.
+A completed run's verdict mail lists its workflow, event, verdict, job conclusions and URL. If its
+status comment contains `<!-- fullsend:status:terminal -->`, the mail includes the outcome line.
+The agent can report a skip even when its job concludes `success`, as in fullsend-ai/agents run
+47395408375.
 
 A successful run whose jobs are all skipped or routing jobs is reported as “Not routed”. A routing
-job's final ` / ` segment contains `dispatch` or `route`, case-insensitively. These run IDs share one
-line in the next verdict mail, or arrive on their own after ten minutes without a verdict. Run
-47395407327 is an example.
+job's final ` / ` segment contains `dispatch` or `route`, case-insensitively. A run with a complete,
+nonempty job list also counts as “Not routed” when every job was skipped, including the dispatch
+job. For example, the triage bot's status comment on fullsend-ai/agents#2309 triggered fullsend
+run 47433863809 with both jobs skipped. Not-routed run IDs share one line in the next verdict mail,
+or arrive on their own after ten minutes without a verdict. The line includes any Fullsend terminal
+outcome from the status comment.
 
 ## Ownership
 

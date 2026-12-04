@@ -1331,6 +1331,101 @@ fn forced_issue_watch_flushes_not_routed_after_ten_minutes_without_more_api_call
 }
 
 #[test]
+fn all_skipped_issue_comment_run_uses_the_not_routed_mail() {
+    let _turn = serial();
+    let since = 1796421568;
+    let issue_path = "repos/fullsend-ai/agents/issues/2309";
+    let run_path = "repos/fullsend-ai/agents/actions/runs";
+    let skipped_run = include_str!("fixtures/issue-run-47433863809.json");
+    let skipped_jobs = include_str!("fixtures/issue-jobs-47433863809.json");
+    let skipped: serde_json::Value = serde_json::from_str(skipped_run).unwrap();
+    let start = vega_ci_watch::gh::escape(&poll::iso(since));
+    let comments = format!("{issue_path}/comments?since={start}&per_page=100");
+    let list = format!("{run_path}?event=issue_comment&created=%3E%3D{start}&per_page=100");
+    let live = |_: &str| true;
+
+    for next_verdict in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_STATE_HOME", tmp.path());
+        let target = Target::issue("github.com", ISSUE_REPO, 2309);
+        assert!(store::add_watch(&Watch {
+            target: target.clone(),
+            pane: "watcher".into(),
+            since,
+        }));
+        let mut fake = Fake::default();
+        fake.set(issue_path, r#"{"state":"open","title":"Issue 2309"}"#);
+        fake.set(
+            &list.replace("issue_comment", "issues"),
+            r#"{"workflow_runs":[]}"#,
+        );
+        fake.set(
+            &list,
+            &serde_json::json!({"workflow_runs": [skipped]}).to_string(),
+        );
+        fake.set(&comments, "[]");
+        fake.set(&format!("{run_path}/47433863809"), skipped_run);
+        fake.set(
+            &format!("{run_path}/47433863809/jobs?per_page=100"),
+            skipped_jobs,
+        );
+        let out = cycle(since + 30, &live, &mut |_, _, p, e| fake.get(p, e));
+        assert!(out.mails.is_empty(), "{:?}", out.mails);
+
+        if next_verdict {
+            let mut routed = skipped.clone();
+            routed["id"] = 42.into();
+            routed["conclusion"] = "success".into();
+            routed["created_at"] = poll::iso(since + 45).into();
+            routed["html_url"] = "https://github.com/fullsend-ai/agents/actions/runs/42".into();
+            let mut jobs: serde_json::Value = serde_json::from_str(skipped_jobs).unwrap();
+            jobs["jobs"][1]["conclusion"] = "success".into();
+            fake.set(&format!("{run_path}/42"), &routed.to_string());
+            fake.set(
+                &format!("{run_path}/42/jobs?per_page=100"),
+                &jobs.to_string(),
+            );
+            fake.set(
+                &list,
+                &serde_json::json!({"workflow_runs": [skipped, routed]}).to_string(),
+            );
+            fake.set(
+                &comments,
+                r#"[{"body":"<!-- fullsend:agent-status:47433863809 -->\n<!-- fullsend:status:terminal -->\nReported by Fullsend"}]"#,
+            );
+            let out = cycle(since + 60, &live, &mut |_, _, p, e| fake.get(p, e));
+            assert_eq!(out.mails.len(), 1);
+            let (pane, mail) = &out.mails[0];
+            assert_eq!(pane, "watcher");
+            assert!(
+                mail.contains("run 42 (fullsend / issue_comment): green"),
+                "{mail}"
+            );
+            assert!(
+                mail.ends_with("\nNot routed: 47433863809 (Reported by Fullsend)"),
+                "{mail}"
+            );
+        } else {
+            let mut state = store::load_state(&target).unwrap();
+            state.next = since + 1200;
+            assert!(store::save_state(&target, &state));
+            let mut no_fetch = |_: Forge, _: &str, _: &str, _: Option<&str>| {
+                panic!("buffered mail should not require an API request");
+            };
+            assert!(cycle(since + 629, &live, &mut no_fetch).mails.is_empty());
+            assert_eq!(
+                cycle(since + 630, &live, &mut no_fetch).mails,
+                vec![(
+                    "watcher".into(),
+                    "ci: issue #2309 (fullsend-ai/agents) — Not routed: 47433863809".into(),
+                )]
+            );
+            assert!(cycle(since + 635, &live, &mut no_fetch).mails.is_empty());
+        }
+    }
+}
+
+#[test]
 fn issue_discovery_caps_and_caches_paginated_results() {
     let _turn = serial();
     let tmp = tempfile::tempdir().unwrap();

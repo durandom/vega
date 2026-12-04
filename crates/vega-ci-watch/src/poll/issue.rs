@@ -370,8 +370,18 @@ fn poll_run(run: &mut Run, path: &str, start: &str, req: &mut Req) -> Result<boo
 
 impl Completed {
     fn not_routed(&self) -> bool {
-        !self.jobs_truncated
-            && self.info.conclusion.as_deref() == Some("success")
+        if self.jobs_truncated {
+            return false;
+        }
+        if !self.jobs.is_empty()
+            && self
+                .jobs
+                .iter()
+                .all(|job| job.conclusion.as_deref() == Some("skipped"))
+        {
+            return true;
+        }
+        self.info.conclusion.as_deref() == Some("success")
             && self.jobs.iter().all(|job| {
                 let name = job.name.rsplit(" / ").next().unwrap_or(&job.name);
                 let name = name.to_ascii_lowercase();
