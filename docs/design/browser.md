@@ -511,3 +511,37 @@ to exit, without escalation to SIGKILL. Preferences are updated atomically only
 while the profile is stopped, preserving unrelated keys and rejecting malformed
 or symlinked files. Existing healthy browsers need one user quit/start to gain
 the persisted proxy. Other Helium profiles and macOS policy domains are untouched.
+
+
+### VPN tunnel recovery and exit evidence (vega-s1hk)
+
+Start may reuse a healthy CDP endpoint only when the process table attributes it
+with the exact VPN profile/port and proxy argument, with no degraded main browser.
+It restores the supervisor and SOCKS tunnel without launching or signalling that
+browser. An unrelated listener still fails closed. Failed startup cleans up only
+the tunnel, so a failed recovery also preserves open windows. Live Preferences
+remain Chromium's property: missing proxy persistence is deferred until the user
+quits the browser and starts it again (UAC-approved scope adjustment).
+
+Read-only investigation on proteus on 2026-12-07 around 19:00 CET found no logs in
+`~/.local/state/vega/browser/vpn`; the previous launcher discarded all stderr.
+The state PID/socket had already been replaced at 18:57:44 by the manual recovery.
+Unified logs for 18:40–18:58 had no autossh entries. The exact cause of the earlier
+supervisor death is unknown. `launchctl print gui/501/local.helium-vpn` showed one
+run, exit 0, and no running job. Its plist uses RunAtLoad and AbandonProcessGroup,
+with a startup retry loop that exits on success and no KeepAlive: launchd cannot
+restart a later dead supervisor. There is no evidence that launchd killed it.
+`ssh -G puck` showed ControlMaster false and ControlPersist no; the VPN command
+explicitly overrides ControlMaster and uses ServerAlive checks. Reachability of
+puck after the event does not establish why the earlier connection exited.
+
+A detached internal observer now starts autossh in a new session, drains stderr
+into two rotating 64 KiB files, and atomically records the supervisor's exit code
+or signal and Unix start/exit times. It observes SIGKILL too, even if a surviving
+SSH child retains stderr. Killing the observer itself remains unobservable.
+Status exposes the historical exit and log path and names `vega browser vpn start`
+when the supervisor is absent; it does not pretend an unobserved death has a known
+cause. Intentional stops also produce an exit record. Autossh's initial connection
+gate is disabled and inherited restart limits are cleared, allowing transient
+initial failures to retry; the CLI still bounds startup to 12 seconds and cleans
+up on failure. This does not install a continuous launchd monitor.

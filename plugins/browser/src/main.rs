@@ -27,6 +27,13 @@ const DAY: i64 = 86400;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args == [vpn::supervisor::WORKER] {
+        return if vpn::supervisor::run().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args == [vega_browser::dev::share::WORKER] {
         return match vega_browser::dev::share::worker() {
             Ok(()) => ExitCode::SUCCESS,

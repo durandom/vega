@@ -148,8 +148,20 @@ therefore retain that proxy; CDP and the other launch flags still require start.
 No writes to live Preferences or other profiles; invalid/symlink files fail closed.
 On an existing healthy browser without the persisted proxy, quit it once and run
 start to initialize it. This is a profile preference, not a managed browser policy.
-VPN status reports browser_version, proxy_persisted (null if unreadable), and
-degraded_browser_pids. Status never restarts anything. Start repairs missing
+If the supervisor/tunnel dies while the healthy VPN browser stays open, start
+restores only the supervisor and tunnel; its windows stay open. Unrelated CDP or
+SOCKS listeners remain refused. Recovery defers missing proxy persistence until
+you quit the browser and run start; it never writes live Preferences.
+VPN status reports browser_version, proxy_persisted (null if unreadable),
+degraded_browser_pids, last_supervisor_exit (Unix start/exit times, exit code or
+signal; null for an unobserved exit), supervisor_log, and recovery_command.
+The detached observer keeps supervisor.log plus supervisor.log.1 under the VPN
+state directory (64 KiB each); these include autossh and SSH stderr. Exit records
+also include intentional stops; they describe the previous supervisor, not the
+current tunnel. Killing the observer itself cannot produce a death record.
+Autossh retries failed initial connections as well as later disconnects; startup
+still times out after 12 seconds. A dead supervisor needs vega browser vpn start;
+a login-only launchd job does not monitor it. Status never restarts anything. Start repairs missing
 proxy/CDP/safety flags only on the configured executable and exact VPN directory;
 it waits for graceful shutdown and never force kills a browser.
 Examples: vega browser vpn start; vega browser vpn status --json;

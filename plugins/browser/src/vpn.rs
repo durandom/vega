@@ -1,6 +1,7 @@
 //! Dedicated VPN profile; Chromium mechanics remain in the shared launcher.
 use super::*;
 mod proxy;
+pub(super) mod supervisor;
 mod trust;
 use std::fs::{File, OpenOptions};
 use std::net::{TcpListener, TcpStream};
@@ -380,20 +381,28 @@ impl Vpn {
             self.require_running()?;
             return self.trust();
         }
+        let reuse_browser = !self.browser_pids().is_empty()
+            && self.degraded_browsers(&procs::scan()).is_empty()
+            && cdp::probe(self.port) == Probe::Cdp;
         for port in [self.port, self.socks] {
+            if port == self.port && reuse_browser {
+                continue;
+            }
             TcpListener::bind(("127.0.0.1", port)).map_err(|_| {
                 fail(format!(
                     "port {port} is already occupied; refusing to attach"
                 ))
             })?;
         }
-        if !procs::with_profile(&procs::scan(), &self.profile.display().to_string()).is_empty() {
+        if !reuse_browser
+            && !procs::with_profile(&procs::scan(), &self.profile.display().to_string()).is_empty()
+        {
             return Err(fail(
                 "VPN profile already has a browser; stop it before starting",
             ));
         }
         let browser = self.browser();
-        if !browser.chromium.is_file() {
+        if !reuse_browser && !browser.chromium.is_file() {
             return Err(Failure::new(
                 "missing_chromium",
                 format!("VPN browser is missing at {}", browser.chromium.display()),
@@ -401,43 +410,14 @@ impl Vpn {
             ));
         }
         self.trust()?;
-        self.persist_proxy()?;
-        let _ = fs::remove_file(self.socket());
-        let mut child = Command::new("nohup")
-            .args(["autossh", "-M", "0", "-N", "-T", "-a", "-D"])
-            .arg(format!("127.0.0.1:{}", self.socks))
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ExitOnForwardFailure=yes",
-                "-o",
-                "ConnectTimeout=10",
-                "-o",
-                "ServerAliveInterval=30",
-                "-o",
-                "ServerAliveCountMax=3",
-                "-o",
-                "ControlMaster=yes",
-                "-o",
-                "ControlPersist=no",
-                "-S",
-            ])
-            .arg(self.socket())
-            .arg(&self.host)
-            .env("AUTOSSH_GATETIME", "30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| fail(e.to_string()))?;
-        if let Err(e) = fs::write(self.state.join("autossh.pid"), child.id().to_string())
-            .and_then(|_| fs::write(self.state.join("active.json"), self.settings().to_string()))
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(fail(e.to_string()));
+        // Chromium owns live Preferences. Recovery must not race its writer.
+        if !reuse_browser {
+            self.persist_proxy()?;
         }
+        let _ = fs::remove_file(self.socket());
+        fs::write(self.state.join("active.json"), self.settings().to_string())
+            .map_err(|e| fail(e.to_string()))?;
+        let mut child = supervisor::spawn()?;
         let result = (|| {
             for _ in 0..60 {
                 if child.try_wait().map_err(|e| fail(e.to_string()))?.is_some() {
@@ -446,14 +426,18 @@ impl Vpn {
                     ));
                 }
                 if listening(self.socks) && self.control("check") {
-                    return ensure_chromium(&browser, None, false).map(|_| ());
+                    return if reuse_browser {
+                        self.require_running()
+                    } else {
+                        ensure_chromium(&browser, None, false).map(|_| ())
+                    };
                 }
                 thread::sleep(Duration::from_millis(200));
             }
             Err(fail("SSH SOCKS startup timed out"))
         })();
         if let Err(original) = &result {
-            if let Err(cleanup) = self.stop() {
+            if let Err(cleanup) = self.stop_tunnel(false) {
                 return Err(fail(format!(
                     "{}; cleanup also failed: {}",
                     original.message, cleanup.message
@@ -467,6 +451,10 @@ impl Vpn {
         for pid in self.browser_pids() {
             signal(pid)?;
         }
+        self.stop_tunnel(true)
+    }
+
+    fn stop_tunnel(&self, wait_for_browser: bool) -> Result<(), Failure> {
         if let Some(pid) = self.supervisor() {
             signal(pid)?;
         }
@@ -475,9 +463,9 @@ impl Vpn {
             self.control("exit");
         }
         for _ in 0..30 {
-            if self.browser_pids().is_empty()
-                && self.supervisor().is_none()
+            if self.supervisor().is_none()
                 && !self.control("check")
+                && (!wait_for_browser || self.browser_pids().is_empty())
             {
                 let _ = fs::remove_file(self.state.join("autossh.pid"));
                 let _ = fs::remove_file(self.state.join("active.json"));
@@ -543,8 +531,11 @@ impl Vpn {
         serde_json::json!({"profile":"vpn", "host":self.host, "cdp_port":self.port, "socks_port":self.socks,
             "ca_sha256":self.ca_sha256, "ca_trusted":self.ca_trusted().ok(),
             "degraded_browser_pids":degraded, "proxy_persisted":proxy_persisted,
-            "supervisor":supervisor, "tunnel":tunnel, "browser":browser, "browser_version":browser_version, "corp_http":corp,
-            "hint": if !degraded.is_empty() { "VPN browser is missing required proxy/CDP flags; run vega browser vpn start to restart only this VPN browser (windows close; profile/logins retained)" } else if proxy_persisted != Some(true) { "Proxy is not persisted for bare app-shim launches; quit the VPN browser, then run vega browser vpn start" } else if corp.is_none() { "Corp host unavailable; check VPN on puck (no automatic probe retries)" } else { "" }})
+            "supervisor":supervisor, "tunnel":tunnel,
+            "supervisor_log":self.state.join("supervisor.log"),
+            "last_supervisor_exit":supervisor::last_exit(&self.state),
+            "recovery_command": if !supervisor { "vega browser vpn start" } else { "" }, "browser":browser, "browser_version":browser_version, "corp_http":corp,
+            "hint": if !supervisor { "VPN supervisor is absent; past cause is unknown without an exit record. See last_supervisor_exit and supervisor_log; run vega browser vpn start (healthy VPN browser windows stay open)" } else if !tunnel { "Supervisor is running but SSH SOCKS is unavailable; see supervisor_log for SSH errors; autossh retries failed connections" } else if !degraded.is_empty() { "VPN browser is missing required proxy/CDP flags; run vega browser vpn start to restart only this VPN browser (windows close; profile/logins retained)" } else if proxy_persisted != Some(true) { "Proxy is not persisted for bare app-shim launches; quit the VPN browser, then run vega browser vpn start" } else if corp.is_none() { "Corp host unavailable; check VPN on puck (no automatic probe retries)" } else { "" }})
     }
 }
 

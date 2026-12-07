@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 323 · 2026-12-07
+
+- feature: VPN start restores a dead supervisor and SOCKS tunnel while keeping a
+  healthy VPN browser's windows open, including when recovery fails. Missing
+  proxy persistence waits until the browser quits. Status now reports the last
+  observed supervisor exit, a bounded SSH/autossh log, and the recovery command;
+  transient initial SSH failures are retried during the bounded startup wait.
+
 ## 322 · 2026-12-07
 
 - feature: Skills libraries can provide an executable `scripts/vega-skills-regenerate`

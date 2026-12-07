@@ -371,6 +371,9 @@ printf '%s\n' "$*" > "$VEGA_FIX/ssh-argv"
 printf '%s 0:01 /fake/autossh %s\n' "$$" "$*" >> "$VEGA_FIX/ps"
 port=$(printf '%s\n' "$*" | tr ' ' '\n' | sed -n 's/^127.0.0.1://p')
 python3 "$VEGA_FIX/responder.py" "$port" "$VEGA_FIX" &
+echo $! > "$VEGA_FIX/tunnel-responder"
+echo "fake autossh diagnostic" >&2
+printf '%s %s\n' "$AUTOSSH_GATETIME" "$AUTOSSH_MAXSTART" > "$VEGA_FIX/autossh-env"
 touch "$VEGA_FIX/tunnel"
 trap 'exit 0' TERM
 while :; do sleep 1; done
@@ -447,6 +450,110 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
         fs::read_to_string(f.path("ps")).unwrap(),
         out(&run(&f, &["vpn", "status", "--json"], &[]))
     );
+    // Lose the supervisor and tunnel, while the user's healthy browser stays up.
+    let old_supervisor = fs::read_to_string(f.path("vpn-supervisors")).unwrap();
+    for path in ["vpn-supervisors", "tunnel-responder"] {
+        let pid = fs::read_to_string(f.path(path)).unwrap();
+        Command::new("/bin/kill")
+            .args(["-KILL", pid.trim()])
+            .status()
+            .unwrap();
+    }
+    let ps = fs::read_to_string(f.path("ps")).unwrap();
+    fs::write(
+        f.path("ps"),
+        ps.lines()
+            .filter(|l| !l.contains("/fake/autossh"))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    fs::remove_file(f.path("tunnel")).unwrap();
+    for _ in 0..50 {
+        if f.state
+            .join("vega/browser/vpn/supervisor-exit.json")
+            .exists()
+            && std::net::TcpStream::connect(("127.0.0.1", socks)).is_err()
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let status: Value =
+        serde_json::from_str(&out(&run(&f, &["vpn", "status", "--json"], &[]))).unwrap();
+    assert_eq!(status["supervisor"], false);
+    assert_eq!(status["browser"], true);
+    assert_eq!(status["last_supervisor_exit"]["signal"], 9);
+    assert!(
+        status["last_supervisor_exit"]["exited_unix"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(status["recovery_command"], "vega browser vpn start");
+    let log_path = status["supervisor_log"].as_str().unwrap();
+    assert!(fs::read_to_string(log_path)
+        .unwrap()
+        .contains("fake autossh diagnostic"));
+    assert_eq!(
+        fs::read_to_string(f.path("autossh-env")).unwrap().trim(),
+        "0 -1"
+    );
+    let browser_argv = fs::read(f.path("chromium-argv")).unwrap();
+    // Simulate an existing healthy browser whose preference was never seeded.
+    fs::write(
+        &pref_path,
+        r#"{"browser":{"custom_setting":true},"proxy":{"mode":"direct"}}"#,
+    )
+    .unwrap();
+    let live_prefs = fs::read(&pref_path).unwrap();
+    let autossh_script = fs::read_to_string(f.bin.join("autossh")).unwrap();
+    script(
+        &f.bin.join("autossh"),
+        "echo fake-startup-failure >&2; exit 7",
+    );
+    let failed = run(&f, &["vpn", "start"], &[]);
+    assert!(!failed.status.success(), "{}", out(&failed));
+    assert!(
+        !f.path("killed").exists(),
+        "failed recovery preserves browser too"
+    );
+    assert_eq!(fs::read(&pref_path).unwrap(), live_prefs);
+    let exit: Value = serde_json::from_slice(
+        &fs::read(f.state.join("vega/browser/vpn/supervisor-exit.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exit["code"], 7);
+    fs::write(f.bin.join("autossh"), autossh_script).unwrap();
+    let recovered = run(&f, &["vpn", "start"], &[]);
+    assert!(
+        recovered.status.success(),
+        "{}{}",
+        out(&recovered),
+        err(&recovered)
+    );
+    assert!(
+        !f.path("killed").exists(),
+        "recovery never stops the browser"
+    );
+    assert_eq!(fs::read(f.path("chromium-argv")).unwrap(), browser_argv);
+    assert_eq!(
+        fs::read(&pref_path).unwrap(),
+        live_prefs,
+        "no live preference writes"
+    );
+    assert_ne!(
+        fs::read_to_string(f.path("vpn-supervisors")).unwrap(),
+        old_supervisor
+    );
+    let status: Value =
+        serde_json::from_str(&out(&run(&f, &["vpn", "status", "--json"], &[]))).unwrap();
+    assert_eq!(status["tunnel"], true);
+    assert_eq!(status["proxy_persisted"], false);
+    assert!(status["hint"]
+        .as_str()
+        .unwrap()
+        .contains("quit the VPN browser"));
     // The user quits the browser while the tunnel stays up: start relaunches
     // only the browser instead of refusing with "not running".
     let cdp = fs::read_to_string(f.path("cdp-responder")).unwrap();
