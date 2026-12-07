@@ -475,3 +475,39 @@ fixture. It starts its own loopback sshd with temporary keys, two projects,
 an approved app and a denied listener. It exercises the real reverse forward
 and verifies group/context isolation, denied requests, WebSocket restrictions,
 stop, TTL and loss of the disposable browser.
+
+### VPN Helium app-shim launch (2026-12-07)
+
+On proteus, `ps` showed Helium PID 85932, parent 1, started at 13:58:02,
+with only `--user-data-dir=…/vega-chromium-vpn-helium --no-startup-window`.
+The macOS unified log at 13:58:02 shows Google Calendar's app shim (85919,
+`net.imput.helium.app.kjbdgfilnfhdoflbpgamdcdgpehopbep`) launching immediately
+before launchd spawned Helium. The shim's Info.plist identifies this VPN
+user-data-dir. This is a web-app shim launch, rather than evidence of an update
+or session-restore restart. No live browser was stopped during the investigation.
+
+Chromium's [AppShimController::FindOrLaunchChrome](https://github.com/chromium/chromium/blob/main/chrome/app_shim/app_shim_controller.mm)
+constructs a fresh command line with the user-data-dir and (for silent launch)
+no-startup-window. It does not forward proxy or CDP switches. By comparison,
+[GetRelaunchCommandLine](https://github.com/chromium/chromium/blob/main/chrome/browser/first_run/upgrade_util.cc)
+copies existing switches for an ordinary browser restart.
+
+Persist the `proxy` dictionary (`fixed_servers`, SOCKS server, `<-loopback>`
+bypass subtraction) in this dedicated Default profile's Preferences before
+launch. Chromium's [PrefProxyConfigTrackerImpl](https://github.com/chromium/chromium/blob/main/components/proxy_config/pref_proxy_config_tracker_impl.cc)
+registers this profile preference and gives explicit user settings precedence
+over system settings. This uses the inherited Chromium preference implementation;
+verification here uses fake browsers, not the user's live Helium or logins.
+It is not a managed policy: extension or administrator policies can override
+user preferences. Newly created browser profiles within the same user-data-dir
+do not inherit Default's preference; normal vega launches still supply the
+process-wide proxy switches.
+
+Status reports persisted configuration separately from live command-line health.
+A bare shim launch still lacks CDP and the UDP safety switches, so start warns
+and gracefully restarts only a main process matching the configured executable
+and exact dedicated directory. It waits for the profile processes and CDP port
+to exit, without escalation to SIGKILL. Preferences are updated atomically only
+while the profile is stopped, preserving unrelated keys and rejecting malformed
+or symlinked files. Existing healthy browsers need one user quit/start to gain
+the persisted proxy. Other Helium profiles and macOS policy domains are untouched.

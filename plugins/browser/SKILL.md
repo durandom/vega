@@ -50,7 +50,8 @@ replacement. Closing the session releases all its tabs.
 - VPN Chromium uses puck's SOCKS tunnel and a pinned corp CA. Run
   `vega browser vpn start`, then
   `vega browser ab --profile vpn --session <name> tab new <url>`.
-  `vega browser vpn status` reports CA trust and makes one corp HTTPS probe.
+  Status reports proxy persistence and degraded PIDs. Start persists Default's proxy
+  and warns before restarting degraded browsers.
 - `ab --session <name> close` disconnects. Only the user signs in.
   Never read or copy credentials, cookies or tokens.
 

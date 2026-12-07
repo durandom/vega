@@ -5,6 +5,16 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 320 · 2026-12-07
+
+- feature: VPN browser start persists the Default profile's SOCKS proxy so macOS
+  web-app shims retain it when launching Helium without vega's flags. VPN status
+  reports persisted proxy and degraded browser PIDs with a recovery hint. Start
+  warns and gracefully restarts only the configured VPN browser when required
+  launch flags are missing; windows close, profile and logins remain. For an
+  already healthy browser, quit once and run `vega browser vpn start` to persist
+  the proxy. No changes to other browser profiles or macOS policies.
+
 ## 319 · 2026-12-07
 
 - feature: The Cmd-K console is a popup again: it drops from the top center and takes
