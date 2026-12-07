@@ -3433,9 +3433,11 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   h.state.set('vega.console.machine', 'io'); // Stale/disallowed preferences are ignored.
   await h.api.toggleConsole(name);
   const spec = h.calls.find(c => c[0] === 'open')[1];
-  assert.equal(spec.kind, 'popup');
+  assert.equal(spec.kind, 'window');
+  assert.equal(spec.key, 'vega-console');
   assert(!('frame' in spec), 'native themed overlay frame stays enabled');
-  assert.equal(spec.at, 'top');
+  assert(!('at' in spec), 'first window centers; its key preserves dropped placement');
+  assert(h.calls.some(c => c[0] === 'run' && c[1] === 'pane.focus' && c[2].terminal === 'proteus/t7'));
   assert.equal(spec.width, 0.8);
   assert.equal(spec.height, 0.5);
   assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
@@ -3457,6 +3459,12 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   for (let i = 1; i <= 4; i++) assert(texts(header).includes(`⌘⌥${i}`));
   assert.equal(header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-')).length, 5);
   assert(!header.handlers.on_key_down, 'Esc is forwarded by the layout overlay to the terminal');
+  assert(texts(header).includes('⌘[ / ⌘]'));
+  for (const control of header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-'))) {
+    const before = h.calls.length;
+    control.handlers['on_mouse_down:left']({}, h.cx);
+    assert.deepEqual(h.calls.slice(before), [['stop']], 'header controls prevent window dragging');
+  }
   // Real overlay headers have their own JS runtime/session, sharing only herdr state.
   const copy = load(name);
   copy.api.shared = h.api.shared;
@@ -3521,7 +3529,57 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console machine k
   assert.equal(keys['cmd-alt-]'], 'space.next');
 });
 
-test('console cancellation, dismissal, errors, and top-anchor fallback are retryable', async () => {
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} bracket keys cycle only the focused console terminal and otherwise navigate agents`, async () => {
+  const h = load(name);
+  let overlay = 0;
+  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `overlay-${++overlay}`; };
+  h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
+    ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
+  h.mod.init({}, h.cx);
+  const command = async key => {
+    h.commands.shift()(key);
+    await new Promise(resolve => setImmediate(resolve));
+    await h.flush();
+  };
+  const fallback = async () => {
+    for (const direction of ['next', 'prev']) {
+      const count = h.calls.filter(c => c[0] === 'open').length;
+      await command(`console-${direction}`);
+      assert.deepEqual(h.calls.at(-1), ['run', `agent.${direction}`]);
+      assert.equal(h.calls.filter(c => c[0] === 'open').length, count);
+    }
+  };
+  await fallback();
+  await command('console');
+  for (const focus of [null, {pane: 'p1', terminal: 'proteus/t7'},
+    {pane: null, terminal: 'other/t7'}, {pane: null, terminal: null}]) {
+    h.api.focused = () => focus;
+    await fallback();
+  }
+  // Overlay terminals have no pane; use the exact displayed terminal, including host.
+  h.api.focused = () => ({pane: null, terminal: h.state.get('vega.console.overlay')?.terminal});
+  for (const [direction, machine] of [['prev', 'rhea'], ['next', 'proteus'],
+    ['next', 'ganymede'], ['next', 'puck'], ['next', 'rhea'], ['next', 'proteus']]) {
+    const before = h.calls.length;
+    await command(`console-${direction}`);
+    assert.equal(h.state.get('vega.console.machine'), machine);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.calls.slice(before).filter(c => c[0] === 'run'))),
+      [['run', 'pane.focus', {terminal: `${machine}/t7`}]]);
+    assert.equal(h.calls.findLast(c => c[0] === 'open')[1].key, 'vega-console');
+  }
+  const state = h.state.get('vega.console.overlay');
+  h.state.set('vega.console.overlay', {...state, session: 'another-opener'});
+  await fallback();
+  h.state.set('vega.console.overlay', state);
+  await command('console');
+  h.api.focused = () => ({pane: null, terminal: state.terminal});
+  await fallback(); // Closed, even if focused() still reports its former terminal.
+  const keys = JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json', import.meta.url))).global;
+  assert.equal(keys['cmd-]'], 'vega.console-next');
+  assert.equal(keys['cmd-['], 'vega.console-prev');
+});
+
+test('console cancellation, layout closure, and errors are retryable', async () => {
   const h = load('vega-window-tabs');
   let finish;
   h.api.exec = () => new Promise(resolve => { finish = resolve; });
@@ -3536,21 +3594,20 @@ test('console cancellation, dismissal, errors, and top-anchor fallback are retry
   assert.match(h.calls.at(-1)[1].body, /offline/);
   h.api.exec = async () => ({code: 0, stdout: '{"address":"proteus/t7"}'});
   h.api.openOverlay = spec => {
-    if (spec.at === 'top') throw new Error('unsupported anchor');
     h.calls.push(['open', spec]); return 'fallback';
   };
   await h.api.toggleConsole('vega-window-tabs');
-  const spec = h.calls.at(-1)[1];
-  assert.deepEqual(JSON.parse(JSON.stringify(spec.at)), {x: 8, y: 8});
+  const spec = h.calls.findLast(c => c[0] === 'open')[1];
+  assert.equal(spec.kind, 'window');
   h.setProps({...spec.layout.children[0].content.props, overlay: 'fallback'});
-  h.mod.close(); // Outside click, layout change, terminal exit: no stale toggle id.
+  h.mod.close(); // Layout change or terminal exit: no stale toggle id.
   assert.equal(h.state.get('vega.console.overlay'), null);
   await h.api.toggleConsole('vega-window-tabs');
-  assert.equal(h.calls.at(-1)[0], 'open');
+  assert.equal(h.calls.at(-1)[1], 'pane.focus');
   const opens = h.calls.filter(c => c[0] === 'open').length;
   h.api.exec = () => new Promise(resolve => { finish = resolve; });
   h.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
-  h.mod.close(); // Outside dismissal while another machine is connecting cancels that open too.
+  h.mod.close(); // Layout closure while another machine is connecting cancels that open too.
   finish({code: 0, stdout: '{"address":"ganymede/t8"}'});
   await h.flush();
   assert.equal(h.state.get('vega.console.overlay'), null);

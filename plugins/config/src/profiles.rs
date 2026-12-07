@@ -462,6 +462,8 @@ mod tests {
         let keys: Value =
             serde_json::from_slice(&fs::read(target.join("keys.json")).unwrap()).unwrap();
         assert_eq!(keys["global"]["cmd-k"], "vega-window-tabs.console");
+        assert_eq!(keys["global"]["cmd-]"], "vega-window-tabs.console-next");
+        assert_eq!(keys["global"]["cmd-["], "vega-window-tabs.console-prev");
         for i in 1..=4 {
             assert_eq!(
                 keys["global"][format!("cmd-alt-{i}")],

@@ -26,22 +26,23 @@ review/commit, rebuild/install, apply, then reset local edits.
 Requires vega-window-tabs; success acknowledges a queued request. Focus sampling
 may briefly use the previous state. See `vega window --help` for management commands.
 
-Cmd-K toggles a console OVER the current layout, independently of profiles.
+Cmd-K toggles a console over the current layout.
 Apply herdr-app.vega, herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles.
-Tabs: proteus/ganymede/puck/rhea; io awaits herdr-core #437. Python 3 and hc are
-required on the selected machine. Host-side locking reuses one labelled hc keep shell
-from any Mac, including old profile shells. Labels: vega.window=console and
+Tabs: proteus/ganymede/puck/rhea; io awaits herdr-core #437. Requires Python 3 and hc.
+Host-side locking reuses one labelled hc keep shell across Macs, including old profile shells.
+Labels: vega.window=console and
 vega.window.slot=<machine>-shell. Only the selected machine is contacted.
-Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; these keys
-do nothing when closed. Normal Cmd-1…9 and tab/space navigation stay unchanged.
+Cmd-Alt-1…4 selects machines while open; closed, it does nothing.
+Cmd-] / Cmd-[ cycles machines when the console terminal has focus; otherwise it runs
+agent.next / agent.prev. Cmd-1…9 and space keys stay unchanged.
 New shells start in the selected machine's HOME; existing live shells keep their directory.
-Cmd-K, ×, or an outside click closes it; Esc goes to the terminal. Keep survives
+Cmd-K or × closes it; clicking beside it leaves it open. Esc goes to the terminal. Keep survives
 client loss, not shell exit/reboot. Failed connects are retryable.
 
-Size: 80% width, half height, top-centered (8px inset), no slide animation.
-at:"top" with offset is verified in herdr-app 0.1.20 (source d158230), though undeclared
-in herdr.d.ts. If rejected, the pixel fallback {x:8,y:8} opens top-left.
-The padded header uses opaque theme colors, active pills and shortcut hints; the popup
+The draggable window is 80% width / half height. First open centers; later opens and
+machine switches retain dropped placement. Opening focuses the shell. Drag the empty
+header; controls do not drag. Window kind ignores the popup top anchor. No slide animation.
+The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
 has a themed border, rounded corners and shadow. Terminal opacity inherits the CURRENT WINDOW settings.
 Overlay layout terminal_opacity cannot override it. Customize Cmd-K in keys.json.
 The separate console profile/Karabiner rule are removed. Close any old console window

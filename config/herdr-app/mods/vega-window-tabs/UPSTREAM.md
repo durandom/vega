@@ -28,10 +28,17 @@ Console keyboard/frame research (2026-12-07, installed `herdr.d.ts` and read-onl
 herdr-app `src/keys.rs`, `src/mods.rs`, `src/window.rs`): keys.json accepts only
 `global`, `terminal`, `layout:<name>` and `mod:<name>` sections. Layout overlays
 with terminals do not have an Overlay key context; `mod:<name>` covers the header,
-not the focused shell. There is no console-open predicate, so Cmd-Alt-1…4 is
-dedicated to console selection rather than overriding normal tab/space keys.
+not the focused shell. Cmd-Alt-1…4 remains dedicated to console selection. Cmd-[ / Cmd-] dispatch
+console-prev/next through the opener, which checks focused(): only pane:null and
+the exact displayed console terminal cycles machines; otherwise run(agent.prev/next).
 `nextCommand()` receives commands broadcast to shown copies of the named mod;
 only the opener listens, and session ownership prevents other copies acting.
 Header clicks use their overlay ID because each copy has a separate JS runtime.
 Omitting `frame: "none"` enables Herdr's theme popover background, border, rounded
 corners, shadow and occlusion around the whole layout overlay.
+
+Console window research (2026-12-07): `window/movable.rs::render_window` uses
+the saved keyed place or centers; it does not read the popup `top` anchor.
+Use kind: "window", key: "vega-console" without `at`, keeping the 80% / half size.
+`run("pane.focus", {terminal})` after opening gives its terminal the keyboard.
+Header controls stop left mouse-down propagation; empty header space can drag.

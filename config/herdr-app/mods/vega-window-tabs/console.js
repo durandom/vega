@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals } from "herdr";
+import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals, focused, run } from "herdr";
 
 // io stays excluded until herdr-core #437 is fixed (remote connect can start session 0).
 export const CONSOLE_MACHINES = ["proteus", "ganymede", "puck", "rhea"];
@@ -38,7 +38,7 @@ export function consoleClosed(overlay) {
 async function showConsole(machine, mod, previous) {
   if (!CONSOLE_MACHINES.includes(machine)) return;
   const request = `${Date.now()}-${Math.random()}`;
-  const state = { session: previous?.session ?? CONSOLE_SESSION, request, id: previous?.id ?? null, machine };
+  const state = { session: previous?.session ?? CONSOLE_SESSION, request, id: previous?.id ?? null, terminal: previous?.terminal ?? null, machine };
   setShared(CONSOLE_STATE, state);
   try {
     const result = await exec("python3", ["-c", consoleShell, machine], { on: machine, timeout: 30000 });
@@ -48,24 +48,19 @@ async function showConsole(machine, mod, previous) {
     // Cmd-K/close while connecting cancels showing it; the keep shell remains reusable.
     if (shared(CONSOLE_STATE)?.request !== request) return;
     const spec = {
-      kind: "popup", key: "vega-console", width: 0.8, height: 0.5,
-      // Verified in herdr-app 0.1.20 (source d158230, window.rs render_overlays).
-      // Runtime supports top centering; herdr.d.ts does not yet declare it.
-      at: "top", offset: 0,
+      kind: "window", key: "vega-console", width: 0.8, height: 0.5,
+      // Window overlays ignore the popup top anchor: first open is centered;
+      // the key preserves the dropped position, including across machine switches.
       layout: { type: "column", children: [
         { type: "block", size: { px: 44 }, content: { mod, props: { consoleMachine: machine } } },
         { type: "block", size: { weight: 1 }, content: { terminal: address } },
       ] },
     };
-    let id;
-    // An older API may reject the undeclared anchor. Keep the console usable at
-    // the top left in that case; it cannot center without viewport dimensions.
-    // @ts-ignore at:"top" is supported by the verified runtime above.
-    try { id = openOverlay(spec); }
-    catch (_) { id = openOverlay({ ...spec, kind: "popup", at: { x: 8, y: 8 } }); }
-    setShared(CONSOLE_STATE, { ...state, id });
+    const id = openOverlay(spec);
+    setShared(CONSOLE_STATE, { ...state, id, terminal: address });
     if (previous?.id) closeOverlay(previous.id);
     setShared("vega.console.machine", machine);
+    run("pane.focus", { terminal: address });
   } catch (error) {
     if (shared(CONSOLE_STATE)?.request !== request) return;
     setShared(CONSOLE_STATE, previous ?? null);
@@ -87,6 +82,19 @@ export async function toggleConsole(mod) {
 // No overlay key context exists in herdr-app: dedicated global bindings leave
 // normal tab/space keys untouched. Only the opener listens, never header copies.
 export function consoleCommand(command, mod, cx) {
+  if (command === "console-next" || command === "console-prev") {
+    const previous = shared(CONSOLE_STATE), focus = focused();
+    const direction = command === "console-next" ? 1 : -1;
+    if (previous?.session === CONSOLE_SESSION && previous.id && previous.terminal &&
+        focus?.pane === null && focus.terminal === previous.terminal) {
+      const index = CONSOLE_MACHINES.indexOf(previous.machine);
+      const machine = CONSOLE_MACHINES[(index + direction + CONSOLE_MACHINES.length) % CONSOLE_MACHINES.length];
+      cx.spawn(async () => { await showConsole(machine, mod, previous); });
+    } else {
+      run(direction === 1 ? "agent.next" : "agent.prev");
+    }
+    return true;
+  }
   const match = /^console-([1-4])$/.exec(command);
   if (!match) return false;
   const previous = shared(CONSOLE_STATE);
@@ -117,7 +125,8 @@ export function renderConsole(mod) {
     }).when(machine === p.consoleMachine, b => b.bg(t.raised).border_b_2().border_color(t.accent))
       .child(div().text_size(10).text_color(t.dim).child(`⌘⌥${index + 1}`)));
   }
-  return bar.child(div().flex_1()).child(button("console-close", "×", () => {
+  return bar.child(div().flex_1()).child(div().text_size(10).text_color(t.dim).child("⌘[ / ⌘]"))
+    .child(button("console-close", "×", () => {
     const previous = shared(CONSOLE_STATE);
     if (previous?.id === p.overlay) setShared(CONSOLE_STATE, null);
     closeOverlay(p.overlay);
