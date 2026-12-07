@@ -35,6 +35,7 @@ On macOS first open seeds a top-centered frame: 80% main-display width, half hei
 Later opens preserve window.json. Normal level, minimize/raise; no slide or always-on-top.
 Other platforms require manually saved placement. Profile terminal_opacity defaults
 to 0.9 (0..1), with a clear backdrop. Keep survives client loss, not shell exit/reboot.
-The in-app ^ key is configurable in keys.json. The optional global Karabiner rule
+The in-app Cmd-K key is configurable in keys.json. The optional global Karabiner rule
 is config/karabiner/vega-console.json; install/enable manually, never auto-applied.
+Global Cmd-K steals the shortcut from other apps (Slack, browsers, VS Code).
 `vega window --help` explains placement limits and hotkey customization.

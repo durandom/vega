@@ -1,14 +1,17 @@
 {
-  "title": "Vega console (German ^ key)",
+  "title": "Vega console (Cmd-K)",
   "rules": [
     {
-      "description": "Toggle Vega console with the key left of 1 (change from.key_code to customize)",
+      "description": "Toggle Vega console with Cmd-K globally (change from.key_code and modifiers to customize)",
       "manipulators": [
         {
           "type": "basic",
           "from": {
-            "key_code": "grave_accent_and_tilde",
+            "key_code": "k",
             "modifiers": {
+              "mandatory": [
+                "command"
+              ],
               "optional": [
                 "caps_lock"
               ]

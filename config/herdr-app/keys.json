@@ -1,6 +1,6 @@
 {
   "global": {
-    "^": "vega.console",
+    "cmd-k": "vega.console",
     "cmd-q": "app.quit",
     "cmd-h": "app.hide",
     "cmd-alt-h": "app.hide_others",

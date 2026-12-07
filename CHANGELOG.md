@@ -12,9 +12,10 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
   active minimizes, otherwise opens/raises. On macOS first open places it at the top,
   centered at 80% width and half main-display height; later opens retain saved placement.
   Profile terminal_opacity defaults to 0.9 and can be changed locally.
-  This native fallback has normal window level and no slide animation. The in-app ^
+  This native fallback has normal window level and no slide animation. The in-app Cmd-K
   key toggles it; config/karabiner/vega-console.json ships an optional global rule
-  for the German key left of 1, to install and enable manually in Karabiner.
+  for Cmd-K, to install and enable manually in Karabiner. Global Cmd-K steals the
+  shortcut from other apps (Slack, browsers, VS Code).
 
 ## 313 · 2026-12-07
 

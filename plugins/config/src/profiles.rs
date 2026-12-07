@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(profile.tabs.len(), 4);
         let keys: Value =
             serde_json::from_slice(&fs::read(target.join("keys.json")).unwrap()).unwrap();
-        assert_eq!(keys["global"]["^"], "vega-window-tabs.console");
+        assert_eq!(keys["global"]["cmd-k"], "vega-window-tabs.console");
         assert_eq!(keys["global"]["ctrl-tab"], "vega-window-tabs.next");
         assert_eq!(keys["global"]["cmd-2"], "vega-window-tabs.select-2");
         assert_eq!(keys["global"]["ctrl-s p"], "vega-window-tabs.prev");

@@ -35,11 +35,12 @@ slide animation or true hide. Minimize can show the window in the Dock. An inact
 console is raised rather than minimized. Window focus is sampled by herdr-app; an
 immediate toggle during a focus transition can use its previous focus state.
 
-The in-app key is `^` in herdr-app/keys.json (`vega.console`, remapped for profiles).
+The in-app key is `cmd-k` in herdr-app/keys.json (`vega.console`, remapped for profiles).
 Change that key in the local config source and apply herdr-app.keys and herdr-app.profiles.
 For a global hotkey, the repo ships config/karabiner/vega-console.json. Copy it to
 ~/.config/karabiner/assets/complex_modifications/ and enable its rule in Karabiner
-manually. Nothing applies it automatically. Its default physical key is
-`grave_accent_and_tilde` (left of 1, German ^); change `from.key_code` to customize.
-Unmodified presses are captured; Shift remains available for the key's other symbol.
+manually. Nothing applies it automatically. Its default is Cmd-K (`key_code: k`,
+mandatory `command` modifier); change `from.key_code` and modifiers to customize.
+A global Cmd-K steals Cmd-K from other apps, including Slack, browsers and VS Code.
+Leave the Karabiner rule disabled to keep the shortcut limited to herdr-app.
 The shell command expects vega at ~/.local/bin/vega; adjust it for another install.
