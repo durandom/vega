@@ -40,8 +40,13 @@ else:
     if a and a[0] == 'check':
         assert pathlib.Path(a[1], 'main.js').is_file()
         sys.exit(0)
-    assert os.environ['HERDR_APP_HOME'] == str(root/'config/herdr-app-status')
-    if a: assert a == ['do','layout.switch','--name','vega-window'] or a == ['status']
+    app_home = pathlib.Path(os.environ['HERDR_APP_HOME'])
+    assert app_home in [root/'config/herdr-app-status', root/'config/herdr-app-console']
+    if app_home.name == 'herdr-app-console':
+        marker = root/'console-open'
+        if a == ['status'] and not marker.exists(): sys.exit(1)
+        if not a: marker.touch()
+    if a: assert a == ['do','layout.switch','--name','vega-window'] or a == ['status'] or a == ['do','vega-window-tabs.toggle-window']
     print(json.dumps({'layout':'vega-window','errors':[]}))
 "#;
     for name in ["hc", "herdr-app"] {
@@ -99,6 +104,14 @@ else:
     assert_eq!(fs::read(&layout_path).unwrap(), first_layout);
     assert!(second.contains("started: 0"));
     assert!(second.contains("reused: 3"));
+    let before_toggle = fs::read(d.path().join("terminals.json")).unwrap();
+    let toggle = command(env!("CARGO_BIN_EXE_vega-window"), &["toggle", "status"]);
+    assert!(toggle.contains("toggle requested"));
+    assert_eq!(
+        fs::read(d.path().join("terminals.json")).unwrap(),
+        before_toggle
+    );
+
     let generated: serde_json::Value = serde_json::from_slice(&first_layout).unwrap();
     assert_eq!(
         generated["children"][0]["content"]["props"]["order"],
@@ -190,4 +203,37 @@ else:
         serde_json::json!([]),
         "machine chooses its own shell"
     );
+    // Console's first toggle opens; subsequent toggles only ask the mod, with no
+    // inventory or terminal creation. Saved geometry is app-owned on every open.
+    let console = config.join("herdr-app-console");
+    fs::write(console.join("window.json"), "saved frame sentinel").unwrap();
+    let first = command(exe, &["toggle", "console"]);
+    assert!(first.contains("started: 4"));
+    assert!(command(exe, &["toggle", "console"]).contains("toggle requested"));
+    assert!(command(exe, &["console"]).contains("reused: 4"));
+    assert_eq!(
+        fs::read_to_string(console.join("window.json")).unwrap(),
+        "saved frame sentinel"
+    );
+    let calls = fs::read_to_string(d.path().join("calls")).unwrap();
+    let starts: Vec<serde_json::Value> = calls
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|call| {
+            call[0] == "hc"
+                && call[1][0] == "run"
+                && call[1]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg == "vega.window=console")
+        })
+        .collect();
+    assert_eq!(starts.len(), 4);
+    for call in starts {
+        let args = call[1].as_array().unwrap();
+        assert!(args.iter().any(|arg| arg == "--keep"));
+        assert!(!args.iter().any(|arg| arg == "io"));
+        assert_eq!(args.last().unwrap(), "--", "machine starts a plain shell");
+    }
 }

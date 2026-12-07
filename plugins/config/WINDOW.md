@@ -1,6 +1,6 @@
 ---
 name: vega-window
-description: Opens or raises independent herdr-app profile windows and starts missing terminals. Use when asked to open the status window or another applied profile.
+description: Opens, raises or toggles independent herdr-app profile windows and starts missing terminals. Use when asked to open the status window, console or another applied profile.
 ---
 
 # vega window
@@ -13,15 +13,11 @@ Profiles live in `config/herdr-app/profiles/<name>.toml`; local overrides use
 (or under XDG_CONFIG_HOME). HERDR_APP_HOME in the calling shell is ignored.
 Live terminals are reused by window and slot labels; closing the window leaves
 programs running. Changing argv/machine does not replace an already-live slot.
-The status window has top tabs: proteus, ganymede, optional io (btop), and tokens
-(token-burn tui on ganymede). Missing io btop is skipped with a warning.
 Profiles use [[tab]] name and one or two [[tab.terminals]] entries; two split
 horizontally. Include vega-window-tabs in mods and a profile:tabs stack in the
 layout. Flat [[terminals]] profiles remain supported. Tab switching keeps the
 usual Ctrl-Tab, Cmd-Shift-[ / ], Cmd-1..9 and ctrl-s n/p/1..9 keys.
-Tabs are layout groups, without shared core spaces or a sidebar.
-New homes skip welcome; existing shared state is preserved. No terminal cleanup
-is automatic. A partial launch can be retried without replacing successful slots.
+Partial launches are retryable; no terminal cleanup is automatic.
 Manage grouped tabs in the top bar: + (or leader-c) chooses a machine for a
 plain shell; double-click a tab to rename, drag to reorder, × to hide without killing.
 Config shows the applied repo → effective diff and offers promote/reset. Local edits persist in
@@ -30,4 +26,15 @@ Config shows the applied repo → effective diff and offers promote/reset. Local
 profile (defaults to the current checkout). Review/commit, rebuild/install, apply
 the new profile, then reset local edits.
 `vega window show <name>` prints effective config, overlay and unified diff as JSON.
-`add`, `rename`, `move`, `close`, `reset` expose the same edits; use `--help`.
+
+`vega window toggle <name>` minimizes when active and visible, otherwise opens/raises.
+Requires vega-window-tabs; success acknowledges a queued request. Closed windows
+reuse labelled terminals. Focus transitions may briefly use the previous state.
+The console has keep shells on proteus, ganymede, puck and rhea; io awaits #437.
+On macOS first open seeds a top-centered frame: 80% main-display width, half height.
+Later opens preserve window.json. Normal level, minimize/raise; no slide or always-on-top.
+Other platforms require manually saved placement. Profile terminal_opacity defaults
+to 0.9 (0..1), with a clear backdrop. Keep survives client loss, not shell exit/reboot.
+The in-app ^ key is configurable in keys.json. The optional global Karabiner rule
+is config/karabiner/vega-console.json; install/enable manually, never auto-applied.
+`vega window --help` explains placement limits and hotkey customization.

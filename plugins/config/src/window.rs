@@ -14,6 +14,8 @@ use vega_config::{
 };
 use vega_herdr::{cell, print_failure, Failure};
 
+mod window_frame;
+
 const GUIDE: &str = include_str!("../WINDOW.md");
 #[derive(Parser)]
 #[command(name = "vega window", bin_name = "vega window", disable_version_flag = true,
@@ -31,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Minimize an active profile, otherwise open or raise it.
+    Toggle { name: String },
     /// Effective profile and local overlay (JSON for the config view).
     Show { name: String },
     /// Add a plain shell on a machine (use local for this computer).
@@ -66,7 +70,8 @@ enum Action {
 impl Action {
     fn name(&self) -> &str {
         match self {
-            Self::Show { name }
+            Self::Toggle { name }
+            | Self::Show { name }
             | Self::Add { name, .. }
             | Self::Rename { name, .. }
             | Self::Move { name, .. }
@@ -221,6 +226,9 @@ fn start_args(window: &str, t: &Terminal) -> Vec<String> {
         let on = args.iter().position(|a| a == "--on").unwrap();
         args.drain(on..on + 2);
     }
+    if t.keep {
+        args.insert(1, "--keep".into());
+    }
     args.extend(t.argv.clone());
     args
 }
@@ -240,6 +248,10 @@ fn launch(
     mut layout: Value,
     backend: &mut impl Backend,
 ) -> Result<Launch, String> {
+    if let Some(opacity) = p.terminal_opacity {
+        layout["terminal_opacity"] = opacity.into();
+        layout["window_blur"] = (opacity < 1.0).into();
+    }
     // Validate slots before terminal side effects, including hand-edited applied profiles.
     let placeholders = p
         .terminals()
@@ -326,10 +338,13 @@ fn launch(
 
 fn run(cli: Cli) -> Result<(), String> {
     let env = Env::from_env().ok_or("HOME is required")?;
-    if let Some(action) = cli.action {
-        return manage(&env, action);
-    }
-    let Some(name) = cli.name else {
+    let toggle = matches!(cli.action, Some(Action::Toggle { .. }));
+    let name = match cli.action {
+        Some(Action::Toggle { name }) => Some(name),
+        Some(action) => return manage(&env, action),
+        None => cli.name,
+    };
+    let Some(name) = name else {
         println!(
             "bin: {}",
             cell(
@@ -365,6 +380,36 @@ fn run(cli: Cli) -> Result<(), String> {
         .map_err(|_| "this profile is already opening; retry vega window after it finishes")?;
     let (base, layout) = profiles::read_applied(&home)?;
     let profile = overlay::effective(&base, &overlay::read(&overlay::path(&env, &name))?)?;
+    if toggle {
+        if !profile.mods.iter().any(|m| m == "vega-window-tabs") {
+            return Err("toggle requires a profile with vega-window-tabs".into());
+        }
+        let status = Command::new("herdr-app")
+            .env("HERDR_APP_HOME", &home)
+            .arg("status")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if status.status.success() {
+            let out = Command::new("herdr-app")
+                .env("HERDR_APP_HOME", &home)
+                .args(["do", "vega-window-tabs.toggle-window"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            let reply: Value =
+                serde_json::from_slice(&out.stdout).map_err(|_| "invalid window toggle reply")?;
+            if !out.status.success() || reply.get("error").is_some() {
+                return Err(format!(
+                    "profile toggle failed: {reply}; reapply the profile mods"
+                ));
+            }
+            println!("window: {}", cell(&name));
+            println!("status: toggle requested (active minimizes; otherwise raises)");
+            return Ok(());
+        }
+    }
+    if name == "console" {
+        window_frame::seed(&home)?;
+    }
     let result = launch(&home, &name, &profile, layout, &mut Live { raise: true })?;
     println!("window: {}", cell(&name));
     println!("started: {}", result.started);
@@ -503,6 +548,35 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn console_shells_are_kept_and_do_not_include_io() {
+        let p = profiles::parse(include_str!(
+            "../../../config/herdr-app/profiles/console.toml"
+        ))
+        .unwrap();
+        assert_eq!(
+            p.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["proteus", "ganymede", "puck", "rhea"]
+        );
+        assert_eq!(p.terminal_opacity, Some(0.9));
+        for terminal in p.terminals() {
+            assert!(terminal.argv.is_empty());
+            assert!(start_args("console", terminal).contains(&"--keep".into()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = Fake::default();
+        let layout = serde_json::from_str(include_str!(
+            "../../../config/herdr-app/layouts/status.json"
+        ))
+        .unwrap();
+        launch(dir.path(), "console", &p, layout, &mut fake).unwrap();
+        let rendered: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("layouts/vega-window.json")).unwrap())
+                .unwrap();
+        assert_eq!(rendered["terminal_opacity"], 0.9);
+        assert_eq!(rendered["window_blur"], true);
+    }
+
     #[test]
     fn promote_defaults_to_the_build_checkout() {
         let root = super::build_checkout().expect("tests run inside the vega checkout");

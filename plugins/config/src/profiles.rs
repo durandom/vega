@@ -13,6 +13,9 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub layout: String,
+    /// Terminal background alpha; also enables window blur for a translucent profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_opacity: Option<f64>,
     #[serde(default)]
     pub mods: Vec<String>,
     #[serde(default)]
@@ -50,6 +53,8 @@ pub struct Terminal {
     pub argv: Vec<String>,
     #[serde(default)]
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -62,6 +67,11 @@ pub fn valid_name(name: &str) -> bool {
 
 pub fn parse(text: &str) -> Result<Profile, String> {
     let p: Profile = toml_edit::de::from_str(text).map_err(|e| format!("profile: {e}"))?;
+    if p.terminal_opacity
+        .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+    {
+        return Err("terminal_opacity must be within 0..1".into());
+    }
     let mut names = BTreeSet::new();
     if !valid_name(&p.layout) || p.mods.iter().any(|m| !valid_name(m)) {
         return Err(
@@ -256,6 +266,9 @@ pub fn plan(ctx: &Ctx) -> Result<Plan, String> {
                 serde_json::from_str(&keys_src.text).map_err(|e| e.to_string())?;
             if let Some(global) = keys["global"].as_object_mut() {
                 for binding in global.values_mut() {
+                    if *binding == "vega.console" {
+                        *binding = "vega-window-tabs.console".into();
+                    }
                     if let Some(command) = binding.as_str() {
                         if let Some(action) = command.strip_prefix("tab.") {
                             if matches!(action, "next" | "prev" | "new" | "close" | "rename")
@@ -446,6 +459,7 @@ mod tests {
         assert_eq!(profile.tabs.len(), 4);
         let keys: Value =
             serde_json::from_slice(&fs::read(target.join("keys.json")).unwrap()).unwrap();
+        assert_eq!(keys["global"]["^"], "vega-window-tabs.console");
         assert_eq!(keys["global"]["ctrl-tab"], "vega-window-tabs.next");
         assert_eq!(keys["global"]["cmd-2"], "vega-window-tabs.select-2");
         assert_eq!(keys["global"]["ctrl-s p"], "vega-window-tabs.prev");

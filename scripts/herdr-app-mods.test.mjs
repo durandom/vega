@@ -3390,3 +3390,30 @@ test('services shows what a port is for and opens database URLs and local apps',
   assert.equal(h.calls.at(-2)[1],'mysql://127.0.0.1:59377','copied when no app handles the scheme');
   assert.match(h.calls.at(-1)[1].title,/No app opens mysql/);
 });
+
+test('profile toggle minimizes only an active visible window and otherwise raises', async () => {
+  const h = load('vega-window-tabs');
+  let state = {active:true, visible:true};
+  h.api.window = () => state;
+  h.mod.init({}, h.cx);
+  const command = async name => {
+    h.commands.shift()(name);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await command('toggle-window');
+  assert.deepEqual(h.calls, [['run','window.minimize']]);
+  h.calls.length = 0;
+  state = {active:false, visible:true};
+  await command('toggle-window');
+  assert.equal(h.calls[0][0], 'exec');
+  assert.equal(h.calls[0][1], 'herdr-app');
+  assert.equal(h.calls[0][2].length, 0);
+  h.calls.length = 0;
+  state = {active:true, visible:false};
+  await command('toggle-window');
+  assert.equal(h.calls[0][1], 'herdr-app');
+  h.calls.length = 0;
+  await command('console');
+  assert.equal(h.calls[0][1], 'vega');
+  assert.equal(JSON.stringify(h.calls[0][2]), JSON.stringify(['window','toggle','console']));
+});

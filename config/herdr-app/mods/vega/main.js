@@ -129,7 +129,14 @@ export default class Vega extends View {
       cx.spawn(async (cx) => { await this.refresh(cx); });
     });
     cx.spawn(async () => {
-      for (;;) { if (await nextCommand() === "inbox") this.open(); }
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "inbox") this.open();
+        else if (command === "console") {
+          const r = await exec("vega", ["window", "toggle", "console"]);
+          if (r.code !== 0) notify({ title: "Console unavailable", body: r.stdout || r.stderr, level: "error" });
+        }
+      }
     });
     // Context segments follow the focused terminal's project, as VS Code's status bar does.
     cx.timer.every(1500, (cx) => {

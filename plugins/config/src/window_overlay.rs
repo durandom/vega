@@ -142,6 +142,7 @@ pub fn add(base: &Profile, overlay: &mut Overlay, machine: &str) -> Result<Strin
             machine: machine.into(),
             argv: vec![],
             optional: false,
+            keep: base.terminals().all(|t| t.keep),
         }],
     });
     overlay.order.push(name.clone());

@@ -5,6 +5,17 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 314 · 2026-12-07
+
+- feature: The console profile provides persistent keep shells on proteus, ganymede,
+  puck and rhea. Apply herdr-app.profiles, then run `vega window toggle console`:
+  active minimizes, otherwise opens/raises. On macOS first open places it at the top,
+  centered at 80% width and half main-display height; later opens retain saved placement.
+  Profile terminal_opacity defaults to 0.9 and can be changed locally.
+  This native fallback has normal window level and no slide animation. The in-app ^
+  key toggles it; config/karabiner/vega-console.json ships an optional global rule
+  for the German key left of 1, to install and enable manually in Karabiner.
+
 ## 313 · 2026-12-07
 
 - feature: Hand-started Claude/Codex agents in local hc keep terminals gain reboot resume

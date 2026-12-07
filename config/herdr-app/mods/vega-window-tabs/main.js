@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
-import { layout, nextCommand, run, theme, props, exec, machines, openOverlay, closeOverlay, pickFolder } from "herdr";
+import { layout, nextCommand, run, theme, props, exec, machines, openOverlay, closeOverlay, pickFolder, window, notify } from "herdr";
 import { renderTabs } from "./tabs.js";
 import { diffRows, renderDiff } from "./diff.js";
 import { tabStack, targetTab } from "./navigation.js";
@@ -19,6 +19,17 @@ export default class WindowTabs extends View {
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "toggle-window") {
+          const state = window();
+          if (state.visible && state.active) run("window.minimize");
+          else await exec("herdr-app", []);
+          continue;
+        }
+        if (command === "console") {
+          const r = await exec("vega", ["window", "toggle", "console"]);
+          if (r.code !== 0) notify({ title: "Console unavailable", body: r.stdout || r.stderr, level: "error" });
+          continue;
+        }
         const stack = tabStack(layout());
         const child = targetTab(stack, command);
         if (child) run("layout.select", { stack: stack.id, child });
