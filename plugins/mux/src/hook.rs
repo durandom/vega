@@ -82,8 +82,23 @@ pub fn ask_parent() {
 
 /// Shadow telemetry: all failures are silent and leave Claude running.
 pub fn state() {
-    let _ = capture_state(std::io::stdin(), || {
+    let mut input = String::new();
+    if std::io::stdin().take(1024 * 1024 + 1).read_to_string(&mut input).is_err()
+        || input.len() > 1024 * 1024
+    {
+        return;
+    }
+    let _ = capture_state(input.as_bytes(), || {
         let me = own_terminal().ok()?;
+        if let vega_herdr::Terminal::Hc(id) = &me {
+            if let Some(record) = vega_herdr::pane_state::from_input(&input, 0)
+                .filter(|r| r.event != "SessionEnd")
+            {
+                if let Ok(t) = vega_herdr::hc::hc_local(&["get", id]) {
+                    let _ = vega_herdr::resume::record_verified(&t, Some(record.session_id));
+                }
+            }
+        }
         vega_herdr::pane_state::path(me.pane())
     });
 }

@@ -87,32 +87,14 @@ pub fn own_terminal() -> Result<Terminal, Failure> {
         || crate::reaches_via_container(&pids)
     {
         // Only an ancestry-verified caller may bind its harness session.
-        let kind = match info["status"]["app"].as_str().unwrap_or("") {
-            "claude-code" => "claude",
-            k => k,
-        };
+        let kind = crate::resume::live_kind(&info).unwrap_or("");
         let key = match kind {
             "claude" => "CLAUDE_CODE_SESSION_ID",
             "codex" => "CODEX_THREAD_ID",
             _ => "",
         };
-        if let (Ok(session), Some(mut r)) = (
-            env::var(key),
-            crate::state::spawn_of_on(None, &id, info["name"].as_str().unwrap_or(""), kind),
-        ) {
-            if !session.is_empty() && r.session.as_deref() != Some(&session) {
-                r.session = Some(session);
-                if let Some(file) = crate::state::state_file_on("spawns", None, &id) {
-                    // Independent of the command's remote --machine scope.
-                    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-                    if let Ok(bytes) = serde_json::to_vec(&r) {
-                        if std::fs::write(&tmp, bytes).is_ok() {
-                            let _ = crate::platform::replace(tmp, file);
-                        }
-                    }
-                }
-            }
-        }
+        let session = env::var(key).ok();
+        let _ = crate::resume::record_verified(&info, session);
         Ok(Terminal::Hc(id))
     } else {
         Err(missing())

@@ -60,7 +60,9 @@ pub fn hc_agents(v: &Value) -> Result<Vec<Value>, Failure> {
 }
 
 pub fn hc_list() -> Result<Vec<Value>, Failure> {
-    let mut agents = hc_agents(&vega_herdr::hc::terminal_list()?)?;
+    let list = vega_herdr::hc::terminal_list()?;
+    vega_herdr::resume::record_scan(&list);
+    let mut agents = hc_agents(&list)?;
     // This machine's shared layout supplies a project folder when the launch
     // shell and foreground leader both remain at home. Never inspect remote paths.
     if let Ok(doc) = vega_herdr::hc::rpc(

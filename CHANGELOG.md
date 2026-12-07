@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 313 · 2026-12-07
+
+- feature: Hand-started Claude/Codex agents in local hc keep terminals gain reboot resume
+  records on verified vega calls or existing Claude state hooks; no `vega uac claim` is needed.
+  The daemon also captures explicit resume IDs from foreground argv. Unresolved sessions are skipped.
+
 ## 312 · 2026-12-04
 
 - feature: GitHub issue watches group runs whose jobs were all skipped into a “Not routed” line in the

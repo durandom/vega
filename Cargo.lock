@@ -2845,6 +2845,7 @@ version = "0.1.0"
 dependencies = [
  "tempfile",
  "vega-build",
+ "vega-herdr",
  "vega-plugin",
 ]
 

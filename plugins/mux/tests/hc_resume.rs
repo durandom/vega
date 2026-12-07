@@ -199,25 +199,82 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     let typed = sends(&root);
     assert_eq!(typed[3..], typed[..3]);
 
-    // A UAC started by hand: claim records its own terminal (here t7, the
-    // fake parent, whose pid is this test process).
-    std::env::set_var("HC_TERMINAL_ID", "t7");
-    std::env::set_var("CLAUDE_CODE_SESSION_ID", "s-uac");
-    std::env::remove_var("CODEX_THREAD_ID");
-    let line = vega_herdr::resume::record_own("t7");
-    // The fake's t7 is codex without a foreground argv: recorded as codex.
+    // Hand-started keep agents: an ordinary vega-mux call records them,
+    // without claim. A second call refreshes /clear or resumed session IDs.
+    let path = root.join("terminals.json");
+    let mut ts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (id, kind) in [("t11", "claude"), ("t12", "codex")] {
+        ts[id] = serde_json::json!({"address":id,"name":kind,"state":"live","keep":true,
+            "labels":{},"argv":[],"created_ms":0,"screen":"exact","cols":80,"rows":24,
+            "pid":std::process::id(), "cwd":cwd,
+            "foreground":{"name":kind,"argv":[kind,"--model","hand-model"],"cwd":cwd,"pid":std::process::id()},
+            "status":{"app":kind,"state":"idle"}});
+    }
+    fs::write(&path, ts.to_string()).unwrap();
+    for (id, kind, key) in [
+        ("t11", "claude", "CLAUDE_CODE_SESSION_ID"),
+        ("t12", "codex", "CODEX_THREAD_ID"),
+    ] {
+        for session in ["first", "current"] {
+            ok(mux(&root)
+                .env("HC_TERMINAL_ID", id)
+                .env(key, session)
+                .env("BEADS_ACTOR", "test/uac")
+                .args(["show", id]));
+        }
+        let r = vega_herdr::state::spawn_of_on(None, id, kind, kind).unwrap();
+        assert_eq!(r.session.as_deref(), Some("current"));
+        assert_eq!(r.cwd, cwd);
+        assert_eq!(r.env, ["BEADS_ACTOR=test/uac"]);
+        assert!(r.argv.ends_with(&["--model".into(), "hand-model".into()]));
+    }
+    // Existing Claude SessionStart hook supplies a session even without session env.
+    let mut hook = mux(&root)
+        .env("HC_TERMINAL_ID", "t11")
+        .args(["hook", "state"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"SessionStart","session_id":"current","source":"clear"}"#)
+        .unwrap();
+    assert!(hook.wait().unwrap().success());
+
+    // Scan adopts explicit resume argv and leaves existing spawned metadata alone.
+    let spawned = vega_herdr::state::spawn_of_on(None, "t8", "wc", "claude").unwrap();
+    let snapshot = serde_json::to_value(&spawned).unwrap();
+    let explicit = serde_json::json!({"address":"t13","name":"manual","state":"live","keep":true,
+        "pid":std::process::id(), "foreground":{"argv":["codex","resume","scan-session"],"cwd":cwd},
+        "status":{"app":"codex"}});
+    vega_herdr::resume::record_scan(&serde_json::json!({"terminals":[explicit,
+        {"address":"t8","name":"wc","state":"live","keep":true,
+         "foreground":{"argv":["claude","--resume","wrong"],"cwd":cwd}}]}));
+    let scanned = vega_herdr::state::spawn_of_on(None, "t13", "manual", "codex").unwrap();
+    assert_eq!(scanned.session.as_deref(), Some("scan-session"));
     assert_eq!(
-        line.as_deref(),
-        Some("resume: recorded (codex, no session yet)")
+        serde_json::to_value(vega_herdr::state::spawn_of_on(None, "t8", "wc", "claude").unwrap())
+            .unwrap(),
+        snapshot
     );
-    std::env::set_var("CODEX_THREAD_ID", "s-uac");
-    assert_eq!(
-        vega_herdr::resume::record_own("t7").as_deref(),
-        Some("resume: recorded (codex, session s-uac)")
-    );
-    let r = vega_herdr::state::spawn_of_on(None, "t7", "parent", "codex").unwrap();
-    assert_eq!(
-        (r.backend.as_str(), r.session.as_deref()),
-        ("hc", Some("s-uac"))
-    );
+
+    lose_agents(&root, &["t11", "t12"]);
+    std::env::set_var("VEGA_BOOT_EPOCH", "boot-3");
+    let pass = boot_pass(Mode::Auto).unwrap().unwrap();
+    assert!(pass.failed.is_empty(), "{:?}", pass.failed);
+    assert!(pass.resumed.contains(&"t11".into()));
+    assert!(pass.resumed.contains(&"t12".into()));
+    let typed = sends(&root);
+    for id in ["t11", "t12"] {
+        let line = &typed.iter().find(|(t, _)| t == id).unwrap().1;
+        assert!(line.contains("BEADS_ACTOR=test/uac"));
+        assert!(line.contains("--model hand-model"));
+        assert!(line.ends_with(if id == "t11" {
+            "--resume current"
+        } else {
+            "resume current"
+        }));
+    }
 }

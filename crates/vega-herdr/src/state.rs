@@ -1076,7 +1076,11 @@ pub fn spawn_of_on(
 }
 
 pub fn save_spawn(record: &SpawnRecord) -> std::io::Result<()> {
-    let file = state_file("spawns", &record.pane)
+    save_spawn_on(machine(), record)
+}
+
+pub fn save_spawn_on(machine: Option<&str>, record: &SpawnRecord) -> std::io::Result<()> {
+    let file = state_file_on("spawns", machine, &record.pane)
         .ok_or_else(|| std::io::Error::other("no state directory"))?;
     std::fs::create_dir_all(file.parent().expect("state file has parent"))?;
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));

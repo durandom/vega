@@ -308,8 +308,133 @@ pub fn lost(target: &str) -> Option<(SpawnRecord, String)> {
     session_of(r).map(|s| (r.clone(), s))
 }
 
-/// `vega uac claim`: record the caller's own hc terminal (a hand-started UAC
-/// has no spawn record) so a reboot can resume it. Returns a status line.
+/// Capture a verified caller's current session, independent of --machine scope.
+/// Existing launch records retain their argv, env, parent and selection metadata.
+pub fn record_verified(t: &Value, session: Option<String>) -> Option<SpawnRecord> {
+    let id = t["address"].as_str()?;
+    let kind = live_kind(t)?;
+    let name = t["name"].as_str().unwrap_or("");
+    let old = crate::state::spawn_of_on(None, id, name, kind);
+    let actor = env::var("BEADS_ACTOR").ok();
+    let r = captured(t, session, actor.as_deref(), old.as_ref())?;
+    if old.as_ref().is_none_or(|old| old.session != r.session) {
+        crate::state::save_spawn_on(None, &r).ok()?;
+    }
+    Some(r)
+}
+
+pub(crate) fn live_kind(t: &Value) -> Option<&str> {
+    if t["state"] != "live" || !t["address"].as_str().is_some_and(crate::pane::is_hc_id) {
+        return None;
+    }
+    let program = t["foreground"]["argv"][0]
+        .as_str()
+        .and_then(|a| Path::new(a).file_name()?.to_str());
+    match program.or(t["status"]["app"].as_str())? {
+        "claude" | "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        "pi" => Some("pi"),
+        // Node-based harnesses identify themselves through hc's app detection.
+        "node" => match t["status"]["app"].as_str()? {
+            "claude-code" | "claude" => Some("claude"),
+            "codex" => Some("codex"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn explicit_session(t: &Value, kind: &str) -> Option<String> {
+    let argv = t["foreground"]["argv"].as_array()?;
+    let flag = match kind {
+        "claude" => "--resume",
+        "codex" => "resume",
+        _ => return None,
+    };
+    argv.windows(2).find_map(|w| {
+        (w[0].as_str() == Some(flag))
+            .then(|| w[1].as_str())
+            .flatten()
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .map(String::from)
+    })
+}
+
+fn captured(
+    t: &Value,
+    session: Option<String>,
+    actor: Option<&str>,
+    old: Option<&SpawnRecord>,
+) -> Option<SpawnRecord> {
+    let kind = live_kind(t)?;
+    let session = session
+        .filter(|s| !s.is_empty())
+        .or_else(|| old.and_then(|r| r.session.clone()))
+        .or_else(|| explicit_session(t, kind));
+    let mut r = if let Some(old) = old {
+        old.clone()
+    } else {
+        if t["keep"] != true {
+            return None;
+        }
+        let session = session.clone()?; // No cwd/newest-file guessing.
+        let cwd = t["foreground"]["cwd"].as_str().or(t["cwd"].as_str())?;
+        if cwd.is_empty() {
+            return None;
+        }
+        let argv = t["foreground"]["argv"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|a| a.as_str().map(String::from))
+            .collect::<Vec<_>>();
+        let mut launch = vec![kind.to_string()];
+        launch.extend(
+            crate::launch::default_args(kind)
+                .iter()
+                .map(|a| a.to_string()),
+        );
+        launch.extend(passthrough(&argv));
+        SpawnRecord {
+            backend: "hc".into(),
+            pane: t["address"].as_str()?.into(),
+            name: t["name"].as_str().unwrap_or("").into(),
+            kind: kind.into(),
+            cwd: cwd.into(),
+            mode: "headed".into(),
+            session: Some(session),
+            argv: launch,
+            env: actor
+                .filter(|a| !a.is_empty())
+                .map(|a| format!("BEADS_ACTOR={a}"))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }
+    };
+    r.session = session;
+    Some(r)
+}
+
+/// The daemon scan only adopts explicit session argv, never guesses from cwd.
+/// Existing records (including spawned agents) are left untouched.
+pub fn record_scan(list: &Value) {
+    for t in list["terminals"].as_array().into_iter().flatten() {
+        let Some(kind) = live_kind(t) else { continue };
+        let Some(id) = t["address"].as_str() else {
+            continue;
+        };
+        if crate::state::state_file_on("spawns", None, id).is_some_and(|p| p.exists()) {
+            continue;
+        }
+        if let Some(r) = captured(t, explicit_session(t, kind), None, None) {
+            let _ = crate::state::save_spawn_on(None, &r);
+        }
+    }
+}
+
+/// `vega uac claim` shares automatic recording with every verified caller.
 pub fn record_own(pane: &str) -> Option<String> {
     let crate::Terminal::Hc(id) = crate::own_terminal().ok()? else {
         return None;
@@ -318,63 +443,19 @@ pub fn record_own(pane: &str) -> Option<String> {
         return None;
     }
     let t = crate::hc::hc_local(&["get", &id]).ok()?;
-    let argv: Vec<String> = t["foreground"]["argv"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    let program = argv.first().map(|a| {
-        Path::new(a)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string()
-    });
-    let kind = match t["status"]["app"].as_str().filter(|s| !s.is_empty()) {
-        Some("claude-code") => "claude".to_string(),
-        Some(k) => k.to_string(),
-        None => program.unwrap_or_default(),
-    };
-    if !["claude", "codex", "pi"].contains(&kind.as_str()) {
-        return None;
+    let kind = live_kind(&t)?;
+    if kind == "pi" {
+        let cwd = t["foreground"]["cwd"]
+            .as_str()
+            .or(t["cwd"].as_str())
+            .unwrap_or("");
+        let _ = record_verified(&t, pi_session_current(cwd));
     }
-    let cwd = t["foreground"]["cwd"]
-        .as_str()
-        .or(t["cwd"].as_str())
-        .unwrap_or("")
-        .to_string();
-    let session = match kind.as_str() {
-        "claude" => env::var("CLAUDE_CODE_SESSION_ID").ok(),
-        "codex" => env::var("CODEX_THREAD_ID").ok(),
-        _ => pi_session_current(&cwd),
-    }
-    .filter(|s| !s.is_empty());
-    let name = t["name"].as_str().unwrap_or("").to_string();
-    let mut r = crate::state::spawn_of_on(None, &id, &name, &kind).unwrap_or_else(|| SpawnRecord {
-        backend: "hc".into(),
-        pane: id.clone(),
-        name,
-        kind: kind.clone(),
-        cwd,
-        mode: "headed".into(),
-        extra: passthrough(&argv),
-        env: env::var("BEADS_ACTOR")
-            .ok()
-            .filter(|a| !a.is_empty())
-            .map(|a| format!("BEADS_ACTOR={a}"))
-            .into_iter()
-            .collect(),
-        ..Default::default()
-    });
-    if session.is_some() {
-        r.session = session;
-    }
-    crate::state::save_spawn(&r).ok()?;
-    Some(match &r.session {
-        Some(s) => format!("resume: recorded ({kind}, session {s})"),
-        None => format!("resume: recorded ({kind}, no session yet)"),
-    })
+    let r = crate::state::spawn_of_on(None, &id, t["name"].as_str().unwrap_or(""), kind)?;
+    Some(format!(
+        "resume: recorded ({kind}, session {})",
+        r.session.as_deref().unwrap_or("unknown")
+    ))
 }
 
 /// This boot, as a string; `VEGA_BOOT_EPOCH` overrides it (tests).
@@ -504,6 +585,35 @@ mod tests {
             extra: vec!["--model".into(), "m1".into()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn capture_requires_known_session_and_preserves_spawn_launch() {
+        let mut t = json!({"address":"t1","name":"fix","state":"live","keep":true,
+            "foreground":{"argv":["claude","--model","new","--resume","explicit"],"cwd":"/new"}});
+        let r = captured(&t, None, Some("actor"), None).unwrap();
+        assert_eq!(r.session.as_deref(), Some("explicit"));
+        assert!(!r.argv.contains(&"explicit".into()));
+        let old = record("claude", "t1", Some("old"));
+        let refreshed =
+            captured(&t, Some("current".into()), Some("new-actor"), Some(&old)).unwrap();
+        let mut expected = old.clone();
+        expected.session = Some("current".into());
+        assert_eq!(
+            serde_json::to_value(refreshed).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        t["foreground"]["argv"] = json!(["claude"]);
+        assert!(captured(&t, None, None, None).is_none());
+        t["keep"] = false.into();
+        assert!(captured(&t, Some("s".into()), None, None).is_none());
+        t["keep"] = true.into();
+        t["address"] = "remote/t1".into();
+        assert!(captured(&t, Some("s".into()), None, None).is_none());
+        t["address"] = "t1".into();
+        t["status"] = json!({"app":"claude-code"});
+        t["foreground"]["argv"] = json!(["zsh"]);
+        assert!(captured(&t, Some("s".into()), None, None).is_none());
     }
 
     #[test]

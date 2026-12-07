@@ -374,13 +374,23 @@ address, name, labels and parent, but the agent is gone. vega resumes it in plac
 
 1. **Record.** A spawn record (`~/.local/state/vega/spawns`) holds `kind`, `cwd`, `session`, and now
    `argv` (the launch argv without the task) and `env` (the vars vega set: `BEADS_ACTOR`,
-   `SSH_AUTH_SOCK`, ...) plus `started_ms`. `vega uac claim` writes one for the UAC's own hc terminal
-   (hand-started UACs had none): kind from `status.app`, cwd and model/provider flags from the
-   foreground argv, session from `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID`, for pi the session file
-   the running pi writes (newest in `~/.pi/agent/sessions/--<cwd>--/` whose header `cwd` matches).
-   A pi spawn's session is found later: the first file in that folder started after `started_ms`
-   (later files are other pi runs in that cwd, e.g. game sims). `own_terminal()` keeps refreshing
-   claude/codex ids, so `/clear` or a resume does not leave a stale id.
+   `SSH_AUTH_SOCK`, ...) plus `started_ms`. Hand-started local keep agents are now recorded
+   automatically by ancestry-verified `own_terminal()`, shared with `vega uac claim`:
+   kind from foreground/status, cwd and model/provider flags from foreground, and session from
+   `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`. The umbrella `vega` calls this before dispatch
+   when a harness session env is present; direct mux commands and the existing Claude state hooks
+   also call it. Claude SessionStart/UserPromptSubmit/Stop/Notification hook payloads bind their
+   current session after ancestry verification (including `/clear`). No new hook installation.
+   New records store default harness argv plus model/provider options, without task or old resume
+   arguments, and `BEADS_ACTOR` when present. Existing spawn launch metadata is preserved; only
+   the session is refreshed. Writes always target local state, even with `--machine`.
+   vegad's terminal scan additionally records local live keep harnesses with an explicit session
+   in foreground argv (`claude --resume <id>` or `codex resume <id>`), only if no record exists.
+   It never overwrites spawned records or chooses a newest cwd transcript: concurrent agents
+   make that association unreliable. Unresolved sessions are skipped. A hand-started agent that
+   never runs vega or an installed state hook, and has no explicit session argv, remains unrecorded.
+   A pi spawn's session is found later: the first file in its session folder started after
+   `started_ms` (later files are other pi runs in that cwd, e.g. game sims).
 2. **Detect.** vegad runs one resume pass per boot (epoch: `kern.boottime` / `/proc/stat btime`,
    done marker `~/.local/state/vega/resume/epoch`), retried every 30 s until `terminal.list` answers.
    A candidate is a local live `keep` terminal with a spawn record of the same address and name

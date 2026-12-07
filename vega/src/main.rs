@@ -32,6 +32,14 @@ fn main() -> ExitCode {
         _ => {}
     }
 
+    if env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty())
+        && ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+            .iter()
+            .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
+    {
+        let _ = vega_herdr::own_terminal();
+    }
+
     let bin = format!("{PREFIX}{name}");
     let Some(path) = find_on_path(&bin) else {
         #[cfg(windows)]
