@@ -29,8 +29,8 @@ herdr-app `src/keys.rs`, `src/mods.rs`, `src/window.rs`): keys.json accepts only
 `global`, `terminal`, `layout:<name>` and `mod:<name>` sections. Layout overlays
 with terminals do not have an Overlay key context; `mod:<name>` covers the header,
 not the focused shell. Cmd-Alt-1…4 remains dedicated to console selection. Cmd-[ / Cmd-] dispatch
-console-prev/next through the opener, which checks focused(): only pane:null and
-the exact displayed console terminal cycles machines; otherwise run(agent.prev/next).
+console-prev/next through the opener: while its console is open they cycle machines
+regardless of keyboard focus; closed they run agent.prev/next.
 `nextCommand()` receives commands broadcast to shown copies of the named mod;
 only the opener listens, and session ownership prevents other copies acting.
 Header clicks use their overlay ID because each copy has a separate JS runtime.
@@ -40,5 +40,13 @@ corners, shadow and occlusion around the whole layout overlay.
 Console window research (2026-12-07): `window/movable.rs::render_window` uses
 the saved keyed place or centers; it does not read the popup `top` anchor.
 Use kind: "window", key: "vega-console" without `at`, keeping the 80% / half size.
-`run("pane.focus", {terminal})` after opening gives its terminal the keyboard.
+Read-only herdr-app d158230 source diagnosis: `open_overlay` calls `sync` to mount
+layout terminals synchronously, but window kind skips auto-focus. `pane.focus`
+searches only `shown_chrome().visible_blocks()` and model panes, not overlay
+layouts (herdr-app #781). Retrying cannot help; click the console to type.
+`openOverlay` with the same key replaces the old overlay at its saved position;
+there is no separate API for updating layout content. Closing the old ID after
+replacement is redundant, and a window close does not explicitly restore focus
+as a modal overlay does. The focus-sensitive shortcut guard caused cycling to
+fall through to agent navigation after replacement lost keyboard focus.
 Header controls stop left mouse-down propagation; empty header space can drag.

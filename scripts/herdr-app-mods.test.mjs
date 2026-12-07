@@ -3437,7 +3437,7 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   assert.equal(spec.key, 'vega-console');
   assert(!('frame' in spec), 'native themed overlay frame stays enabled');
   assert(!('at' in spec), 'first window centers; its key preserves dropped placement');
-  assert(h.calls.some(c => c[0] === 'run' && c[1] === 'pane.focus' && c[2].terminal === 'proteus/t7'));
+  assert(!h.calls.some(c => c[0] === 'run' && c[1] === 'pane.focus'), 'pane.focus cannot target overlay terminals until herdr-app #781');
   assert.equal(spec.width, 0.8);
   assert.equal(spec.height, 0.5);
   assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
@@ -3529,10 +3529,21 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console machine k
   assert.equal(keys['cmd-alt-]'], 'space.next');
 });
 
-for (const name of ['vega', 'vega-window-tabs']) test(`${name} bracket keys cycle only the focused console terminal and otherwise navigate agents`, async () => {
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} machine keys cycle the open console despite missing or lost focus`, async () => {
   const h = load(name);
-  let overlay = 0;
-  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `overlay-${++overlay}`; };
+  let overlay = 0, focus = null;
+  const windows = new Map();
+  h.api.focused = () => focus;
+  // Real keyed replacement removes the old copy, retains placement, and leaves
+  // keyboard focus on the underlying pane (window kind does not auto-focus).
+  h.api.openOverlay = spec => {
+    h.calls.push(['open', spec]);
+    const old = windows.get(spec.key), id = `overlay-${++overlay}`;
+    windows.set(spec.key, {id, place: old?.place ?? 'center'});
+    focus = {pane: 'p1', terminal: 't1'};
+    if (old) h.api.consoleClosed(old.id);
+    return id;
+  };
   h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
     ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
   h.mod.init({}, h.cx);
@@ -3551,21 +3562,32 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} bracket keys cycl
   };
   await fallback();
   await command('console');
-  for (const focus of [null, {pane: 'p1', terminal: 'proteus/t7'},
-    {pane: null, terminal: 'other/t7'}, {pane: null, terminal: null}]) {
-    h.api.focused = () => focus;
-    await fallback();
-  }
-  // Overlay terminals have no pane; use the exact displayed terminal, including host.
-  h.api.focused = () => ({pane: null, terminal: h.state.get('vega.console.overlay')?.terminal});
+  assert.deepEqual(focus, {pane: 'p1', terminal: 't1'}, 'Cmd-K leaves keyboard focus alone');
+  windows.get('vega-console').place = {x: 100, y: 120}; // User dragged the console.
+  // Consecutive presses work without a click after Cmd-K or each replacement.
   for (const [direction, machine] of [['prev', 'rhea'], ['next', 'proteus'],
     ['next', 'ganymede'], ['next', 'puck'], ['next', 'rhea'], ['next', 'proteus']]) {
     const before = h.calls.length;
     await command(`console-${direction}`);
     assert.equal(h.state.get('vega.console.machine'), machine);
-    assert.deepEqual(JSON.parse(JSON.stringify(h.calls.slice(before).filter(c => c[0] === 'run'))),
-      [['run', 'pane.focus', {terminal: `${machine}/t7`}]]);
+    assert(!h.calls.slice(before).some(c => c[0] === 'run'), 'no agent navigation or ineffective pane.focus');
+    assert(!h.calls.slice(before).some(c => c[0] === 'close'), 'same key replaces in place without an extra close');
     assert.equal(h.calls.findLast(c => c[0] === 'open')[1].key, 'vega-console');
+    assert.equal(windows.size, 1);
+    assert.deepEqual(windows.get('vega-console').place, {x: 100, y: 120});
+    assert.equal(windows.get('vega-console').id, h.state.get('vega.console.overlay').id);
+  }
+  for (const value of [null, {pane: 'p1', terminal: 'proteus/t7'},
+    {pane: null, terminal: 'other/t7'}, {pane: null, terminal: null},
+    {pane: null, terminal: 't7'}, {pane: null, terminal: 'proteus/t7'}]) {
+    for (const [key, machine] of [['console-2', 'ganymede'], ['console-1', 'proteus'],
+      ['console-next', 'ganymede'], ['console-prev', 'proteus']]) {
+      focus = value;
+      const before = h.calls.length;
+      await command(key);
+      assert.equal(h.state.get('vega.console.machine'), machine);
+      assert(!h.calls.slice(before).some(c => c[0] === 'run'));
+    }
   }
   const state = h.state.get('vega.console.overlay');
   h.state.set('vega.console.overlay', {...state, session: 'another-opener'});
@@ -3603,7 +3625,7 @@ test('console cancellation, layout closure, and errors are retryable', async () 
   h.mod.close(); // Layout change or terminal exit: no stale toggle id.
   assert.equal(h.state.get('vega.console.overlay'), null);
   await h.api.toggleConsole('vega-window-tabs');
-  assert.equal(h.calls.at(-1)[1], 'pane.focus');
+  assert.equal(h.calls.at(-1)[0], 'open');
   const opens = h.calls.filter(c => c[0] === 'open').length;
   h.api.exec = () => new Promise(resolve => { finish = resolve; });
   h.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);

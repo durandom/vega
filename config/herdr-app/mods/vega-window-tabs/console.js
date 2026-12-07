@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals, focused, run } from "herdr";
+import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals, run } from "herdr";
 
 // io stays excluded until herdr-core #437 is fixed (remote connect can start session 0).
 export const CONSOLE_MACHINES = ["proteus", "ganymede", "puck", "rhea"];
@@ -56,11 +56,12 @@ async function showConsole(machine, mod, previous) {
         { type: "block", size: { weight: 1 }, content: { terminal: address } },
       ] },
     };
+    // The same key replaces the old window in place; no separate close is needed.
     const id = openOverlay(spec);
     setShared(CONSOLE_STATE, { ...state, id, terminal: address });
-    if (previous?.id) closeOverlay(previous.id);
     setShared("vega.console.machine", machine);
-    run("pane.focus", { terminal: address });
+    // Window kind does not auto-focus, and pane.focus cannot target overlay
+    // terminals (herdr-app #781). Click the console to type; retrying won't help.
   } catch (error) {
     if (shared(CONSOLE_STATE)?.request !== request) return;
     setShared(CONSOLE_STATE, previous ?? null);
@@ -83,10 +84,9 @@ export async function toggleConsole(mod) {
 // normal tab/space keys untouched. Only the opener listens, never header copies.
 export function consoleCommand(command, mod, cx) {
   if (command === "console-next" || command === "console-prev") {
-    const previous = shared(CONSOLE_STATE), focus = focused();
+    const previous = shared(CONSOLE_STATE);
     const direction = command === "console-next" ? 1 : -1;
-    if (previous?.session === CONSOLE_SESSION && previous.id && previous.terminal &&
-        focus?.pane === null && focus.terminal === previous.terminal) {
+    if (previous?.session === CONSOLE_SESSION) {
       const index = CONSOLE_MACHINES.indexOf(previous.machine);
       const machine = CONSOLE_MACHINES[(index + direction + CONSOLE_MACHINES.length) % CONSOLE_MACHINES.length];
       cx.spawn(async () => { await showConsole(machine, mod, previous); });

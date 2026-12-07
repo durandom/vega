@@ -24,13 +24,13 @@ Small tabs select proteus/ganymede/puck/rhea; io is excluded until herdr-core #4
 It reuses the same labelled hc keep shell on each machine, including old profile shells,
 from any Mac. Python 3 and hc are required on the selected machine.
 Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; these keys
-do nothing when closed. Cmd-] / Cmd-[ cycles machines while the console terminal
-has focus; otherwise it runs agent.next / agent.prev. Normal Cmd-1…9 and space keys stay unchanged.
+do nothing when closed. Cmd-] / Cmd-[ cycles machines while the console is open,
+regardless of focus; closed, it runs agent.next / agent.prev. Normal Cmd-1…9 and space keys stay unchanged.
 New shells start in the selected machine's HOME; existing live shells keep their directory.
 Cmd-K or × closes it; clicking beside it leaves it open. Esc stays with the terminal.
 The draggable window overlay is 80% width / half height. First open is centered;
-it reopens where dropped, including when switching machines. Opening gives the shell
-keyboard focus. Drag the empty header area; tab and close controls do not drag.
+it reopens where dropped, including when switching machines.
+Click the console to type (herdr-app #781). Drag the empty header area; tab and close controls do not drag.
 Herdr's window kind does not support the popup top anchor. No slide animation.
 The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
 has a themed border, rounded corners and shadow. Terminal opacity inherits the window's

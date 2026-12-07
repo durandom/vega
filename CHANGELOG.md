@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 318 · 2026-12-07
+
+- feature: Cmd-] / Cmd-[ now cycles console machines whenever the Cmd-K console
+  is open, regardless of keyboard focus; agent.next / agent.prev resumes when
+  closed. Cmd-Alt-1…4 still selects machines while open. The console stays draggable
+  and machine switches retain its dropped position. Click the console to type
+  (herdr-app #781); window terminals cannot yet be focused programmatically.
+  Reapply herdr-app.vega and herdr-app.vega-window-tabs.
+
 ## 317 · 2026-12-07
 
 - feature: The Cmd-K console is draggable and reopens where dropped, including across

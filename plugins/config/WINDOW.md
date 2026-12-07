@@ -33,14 +33,14 @@ Host-side locking reuses one labelled hc keep shell across Macs, including old p
 Labels: vega.window=console and
 vega.window.slot=<machine>-shell. Only the selected machine is contacted.
 Cmd-Alt-1…4 selects machines while open; closed, it does nothing.
-Cmd-] / Cmd-[ cycles machines when the console terminal has focus; otherwise it runs
+Cmd-] / Cmd-[ cycles machines while the console is open; closed, it runs
 agent.next / agent.prev. Cmd-1…9 and space keys stay unchanged.
 New shells start in the selected machine's HOME; existing live shells keep their directory.
 Cmd-K or × closes it; clicking beside it leaves it open. Esc goes to the terminal. Keep survives
 client loss, not shell exit/reboot. Failed connects are retryable.
 
 The draggable window is 80% width / half height. First open centers; later opens and
-machine switches retain dropped placement. Opening focuses the shell. Drag the empty
+machine switches retain dropped placement. Click the console to type (herdr-app #781). Drag the empty
 header; controls do not drag. Window kind ignores the popup top anchor. No slide animation.
 The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
 has a themed border, rounded corners and shadow. Terminal opacity inherits the CURRENT WINDOW settings.
