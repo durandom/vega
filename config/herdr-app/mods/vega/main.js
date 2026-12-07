@@ -1,3 +1,4 @@
+import { toggleConsole, renderConsole, consoleClosed } from "./console.js";
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, agents, terminals, focused, props } from "herdr";
@@ -112,6 +113,7 @@ const START_OK_MS = 300000, START_RETRY_MS = 60000;
 export default class Vega extends View {
   init(_props, cx) {
     const p = _props ?? props() ?? {};
+    if (p.consoleMachine) return;
     if (p.keychainTitle) { this.keychainTitle = p.keychainTitle; this.overlay = p.overlay; return; }
     this.state = "checking";
     this.keychains = [];
@@ -132,10 +134,7 @@ export default class Vega extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "inbox") this.open();
-        else if (command === "console") {
-          const r = await exec("vega", ["window", "toggle", "console"]);
-          if (r.code !== 0) notify({ title: "Console unavailable", body: r.stdout || r.stderr, level: "error" });
-        }
+        else if (command === "console") cx.spawn(async () => { await toggleConsole("vega"); });
       }
     });
     // Context segments follow the focused terminal's project, as VS Code's status bar does.
@@ -513,7 +512,10 @@ export default class Vega extends View {
     cx.spawn(async () => { try { await exec("hc", ["kill", popup.terminal]); } catch (_) {} });
   }
 
+  close() { consoleClosed(props()?.overlay); }
+
   render(_cx) {
+    if (props()?.consoleMachine) return renderConsole("vega");
     const t = theme();
     if (this.keychainTitle) {
       const row = (shared("vega.keychains") ?? []).find(r => r.host === this.keychainTitle);

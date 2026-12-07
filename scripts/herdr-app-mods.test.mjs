@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 function load(name, {allowFocus=false,crlf=false}={}) {
   const state = new Map(), storage = new Map(), calls = [], tasks = [], commands = [];
@@ -52,6 +55,12 @@ function load(name, {allowFocus=false,crlf=false}={}) {
     const helper=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/${file}`,import.meta.url),'utf8')
       .replace(/^import .*;\r?\n/gm,'').replaceAll('export function','function').replaceAll('export const','const');
     vm.runInContext(helper,context);
+  }
+  if (['vega', 'vega-window-tabs'].includes(name)) {
+    const helper = fs.readFileSync(new URL('../config/herdr-app/mods/vega-window-tabs/console.js', import.meta.url), 'utf8')
+      .replace(/^import .*;\r?\n/gm, '').replaceAll('export async function', 'async function')
+      .replaceAll('export function', 'function').replaceAll('export const', 'const');
+    vm.runInContext(helper, context);
   }
   vm.runInContext(code,context);
   const mod=new context.Mod();
@@ -726,8 +735,6 @@ test('each agent icon stops row propagation and routes its own action',()=>{
 });
 
 // Exercise local badge files and the action transport against a subprocess fake.
-import os from 'node:os';
-import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 // Fixtures move HOME/XDG dirs, which breaks version-manager shims (mise: "config not trusted").
 // Put the real interpreter's directory first so python3 and the fakes' shebangs bypass shims.
@@ -3412,8 +3419,138 @@ test('profile toggle minimizes only an active visible window and otherwise raise
   state = {active:true, visible:false};
   await command('toggle-window');
   assert.equal(h.calls[0][1], 'herdr-app');
-  h.calls.length = 0;
-  await command('console');
-  assert.equal(h.calls[0][1], 'vega');
-  assert.equal(JSON.stringify(h.calls[0][2]), JSON.stringify(['window','toggle','console']));
+});
+
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles inside this window and preserves terminal Esc`, async () => {
+  const h = load(name);
+  let overlaySequence = 0;
+  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `console-${++overlaySequence}`; };
+  h.api.exec = async (...args) => {
+    h.calls.push(['exec', ...args]);
+    const machine = args[1].at(-1);
+    return {code: 0, stdout: JSON.stringify({address: `${machine}/t7`})};
+  };
+  h.state.set('vega.console.machine', 'io'); // Stale/disallowed preferences are ignored.
+  await h.api.toggleConsole(name);
+  const spec = h.calls.find(c => c[0] === 'open')[1];
+  assert.equal(spec.kind, 'popup');
+  assert.equal(spec.frame, 'none');
+  assert.equal(spec.at, 'top');
+  assert.equal(spec.width, 0.8);
+  assert.equal(spec.height, 0.5);
+  assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
+  assert.equal(spec.layout.children[0].content.mod, name);
+  assert(!('terminal_opacity' in spec.layout), 'overlay cannot override window terminal opacity');
+  const call = h.calls.find(c => c[0] === 'exec');
+  assert.equal(call[1], 'python3');
+  assert.equal(call[3].on, 'proteus');
+  h.setProps({...spec.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
+  h.mod.init(spec.layout.children[0].content.props, h.cx);
+  assert.equal(h.commands.length, 0, 'header copies never consume the opener command queue');
+  const header = h.render();
+  assert.equal(header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-')).length, 5);
+  assert(!header.handlers.on_key_down, 'Esc is forwarded by the layout overlay to the terminal');
+  header.items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
+  await h.flush();
+  assert.equal(h.calls.filter(c => c[0] === 'open').at(-1)[1].layout.children[1].content.terminal, 'ganymede/t7');
+  assert.equal(h.state.get('vega.console.machine'), 'ganymede');
+  // Replacing a tab closes its old header asynchronously; it must not clear the new state.
+  h.mod.close();
+  assert(h.state.get('vega.console.overlay'));
+  await h.api.toggleConsole(name);
+  assert.equal(h.state.get('vega.console.overlay'), null);
+  assert.equal(h.calls.at(-1)[0], 'close');
+  await h.api.toggleConsole(name);
+  const last = h.calls.filter(c => c[0] === 'open').at(-1)[1];
+  assert.equal(last.layout.children[1].content.terminal, 'ganymede/t7');
+  h.setProps({...last.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
+  h.render().items.find(x => x.idValue === 'console-close').handlers.on_click({}, h.cx);
+  assert.equal(h.state.get('vega.console.overlay'), null);
+  assert.equal(h.calls.at(-1)[0], 'close');
+});
+
+test('console cancellation, dismissal, errors, and top-anchor fallback are retryable', async () => {
+  const h = load('vega-window-tabs');
+  let finish;
+  h.api.exec = () => new Promise(resolve => { finish = resolve; });
+  const pending = h.api.toggleConsole('vega-window-tabs');
+  await h.api.toggleConsole('vega-window-tabs');
+  finish({code: 0, stdout: '{"address":"proteus/t7"}'});
+  await pending;
+  assert.equal(h.calls.length, 0, 'closing during connect must not reopen when it completes');
+  h.api.exec = async () => ({code: 1, stderr: 'offline'});
+  await h.api.toggleConsole('vega-window-tabs');
+  assert.equal(h.state.get('vega.console.overlay'), null);
+  assert.match(h.calls.at(-1)[1].body, /offline/);
+  h.api.exec = async () => ({code: 0, stdout: '{"address":"proteus/t7"}'});
+  h.api.openOverlay = spec => {
+    if (spec.at === 'top') throw new Error('unsupported anchor');
+    h.calls.push(['open', spec]); return 'fallback';
+  };
+  await h.api.toggleConsole('vega-window-tabs');
+  const spec = h.calls.at(-1)[1];
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.at)), {x: 8, y: 8});
+  h.setProps({...spec.layout.children[0].content.props, overlay: 'fallback'});
+  h.mod.close(); // Outside click, layout change, terminal exit: no stale toggle id.
+  assert.equal(h.state.get('vega.console.overlay'), null);
+  await h.api.toggleConsole('vega-window-tabs');
+  assert.equal(h.calls.at(-1)[0], 'open');
+  const opens = h.calls.filter(c => c[0] === 'open').length;
+  h.api.exec = () => new Promise(resolve => { finish = resolve; });
+  h.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
+  h.mod.close(); // Outside dismissal while another machine is connecting cancels that open too.
+  finish({code: 0, stdout: '{"address":"ganymede/t8"}'});
+  await h.flush();
+  assert.equal(h.state.get('vega.console.overlay'), null);
+  assert.equal(h.calls.filter(c => c[0] === 'open').length, opens);
+});
+
+test('console shell helper reuses host-local labels, keeps new shells, and locks across clients', () => {
+  const h = load('vega-window-tabs');
+  const script = vm.runInContext('consoleShell', h.api);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vega-console-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'hc'), `#!/usr/bin/env python3
+import json,pathlib,sys
+root=pathlib.Path(__file__).parent
+args=sys.argv[1:]
+with (root/'calls').open('a') as f: f.write(json.dumps(args)+'\\n')
+assert args.count('--label')==2
+assert 'vega.window=console' in args and 'vega.window.slot=proteus-shell' in args
+state=root/'terms'
+rows=json.loads(state.read_text()) if state.exists() else []
+if args[0]=='ls': print(json.dumps({'terminals':rows}))
+else:
+ assert args[0]=='run' and '--keep' in args and '--no-parent' in args and '--no-notify' in args
+ assert args[-1]=='--', 'no argv: let the machine choose its shell'
+ row={'address':'t7','state':'live'}
+ state.write_text(json.dumps([row])); print(json.dumps(row))
+`, {mode: 0o755});
+    const env = {...process.env, HOME: dir, PATH: `${dir}:${TEST_PATH}`};
+    const run = () => spawnSync('python3', ['-c', script, 'proteus'], {env, encoding: 'utf8'});
+    let result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).address, 'proteus/t7');
+    result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).address, 'proteus/t7');
+    let calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls.filter(c => c[0] === 'run').length, 1);
+    // Foreign inventory rows must never substitute another machine's shell.
+    fs.writeFileSync(path.join(dir, 'terms'), JSON.stringify([{address:'other/t9',state:'live'}]));
+    assert.equal(run().status, 0);
+    fs.writeFileSync(path.join(dir, 'terms'), JSON.stringify([{address:'t7',state:'live'},{address:'t8',state:'live'}]));
+    result = run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Multiple console shells/);
+    // A second client cannot get past the host lock to create another shell.
+    const locked = spawnSync('python3', ['-c', `import fcntl,pathlib,subprocess,sys
+p=pathlib.Path.home()/'.local/state/vega/console-shell.lock'
+with p.open('a') as f:
+ fcntl.flock(f,fcntl.LOCK_EX)
+ r=subprocess.run([sys.executable,'-c',sys.argv[1],'proteus'],capture_output=True,text=True)
+ assert r.returncode==1 and 'opening on this machine' in r.stderr, r.stderr
+`, script], {env, encoding:'utf8'});
+    assert.equal(locked.status, 0, locked.stderr);
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
 });

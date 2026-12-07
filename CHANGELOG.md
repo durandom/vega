@@ -5,6 +5,20 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 315 · 2026-12-07
+
+- feature: Cmd-K toggles a console overlay inside the current herdr-app window:
+  top-centered, 80% width and half height, with small proteus/ganymede/puck/rhea tabs
+  and a visible ×. Esc goes to the terminal. Each machine reuses its labelled persistent
+  hc keep shell, including shells from the earlier console profile, from any Mac.
+  The header is translucent; terminal opacity inherits the current window's settings.
+  Apply herdr-app.vega, herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles.
+  Python 3 and hc are required on the selected machine. No slide animation.
+- migration: Replaces the separate console window from block 314. The console profile,
+  native frame seeding and optional Karabiner rule are removed. Close any old console
+  window and manually disable an enabled console Karabiner rule so Cmd-K reaches the app.
+  Existing profile homes/local overrides and running shells are retained.
+
 ## 314 · 2026-12-07
 
 - feature: The console profile provides persistent keep shells on proteus, ganymede,

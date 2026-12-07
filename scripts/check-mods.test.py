@@ -38,20 +38,22 @@ case "$2" in */b) exit 7;; esac
             (root / "scripts").mkdir()
             shutil.copy(Path(__file__).with_name("check-mods.sh"), root / "scripts/check-mods.sh")
             mods = root / "config/herdr-app/mods"
-            for name in ["vega", "vega-sidebar"]:
+            for name in ["vega", "vega-sidebar", "vega-window-tabs"]:
                 mod = mods / name
                 mod.mkdir(parents=True)
                 (mod / "mod.json").write_text("{}")
             helper = mods / "vega-sidebar/project-window.js"
             helper.write_text("export const marker = true;")
+            (mods / "vega-window-tabs/console.js").write_text("export const consoleMarker = true;")
             binary = root / "herdr-app"
             binary.write_text('''#!/bin/sh
-cmp "$HELPER" "$2/project-window.js" || exit 1
+case "$2" in */vega|*/vega-sidebar) cmp "$HELPER" "$2/project-window.js" || exit 1;; esac
+case "$2" in */vega) cmp "$CONSOLE_HELPER" "$2/console.js" || exit 1;; esac
 case "$2" in */vega) printf '%s\\n' "$2" > "$CHECKED";; esac
 ''')
             binary.chmod(0o755)
             checked = root / "checked"
-            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", HELPER=str(helper), CHECKED=str(checked))
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", HELPER=str(helper), CONSOLE_HELPER=str(mods / "vega-window-tabs/console.js"), CHECKED=str(checked))
             result = subprocess.run(["sh", str(root / "scripts/check-mods.sh")], env=env)
             self.assertEqual(result.returncode, 0)
             self.assertFalse(Path(checked.read_text().strip()).exists())

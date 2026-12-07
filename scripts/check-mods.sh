@@ -26,6 +26,7 @@ for mod in "$mods"/*; do
         cp -R "$mod" "$staged/vega" || exit 1
         mod="$staged/vega"
         cp "$mods/vega-sidebar/project-window.js" "$mod/" || exit 1
+        cp "$mods/vega-window-tabs/console.js" "$mod/" || exit 1
     fi
     herdr-app check "$mod" || status=$?
     cleanup || exit 1

@@ -172,7 +172,13 @@ const MOD_FILES: [&str; 2] = ["main.js", "mod.json"];
 
 fn mod_files(name: &str) -> &[&str] {
     if name == "vega" {
-        &["main.js", "mod.json", "lock.svg", "project-window.js"]
+        &[
+            "main.js",
+            "mod.json",
+            "lock.svg",
+            "project-window.js",
+            "console.js",
+        ]
     } else if name == "vega-sidebar" {
         &[
             "main.js",
@@ -186,6 +192,7 @@ fn mod_files(name: &str) -> &[&str] {
             "main.js",
             "mod.json",
             "navigation.js",
+            "console.js",
             "tabs.js",
             "diff.js",
             "UPSTREAM.md",
@@ -263,6 +270,8 @@ pub fn plan(ctx: &crate::Ctx, unit: crate::Unit) -> Result<crate::Plan, String> 
             // Herdr resolves imports inside each mod directory.
             let source_mod = if *name == "project-window.js" {
                 "vega-sidebar"
+            } else if *name == "console.js" {
+                "vega-window-tabs"
             } else {
                 mod_name
             };

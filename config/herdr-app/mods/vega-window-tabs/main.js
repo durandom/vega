@@ -1,3 +1,4 @@
+import { toggleConsole, renderConsole, consoleClosed } from "./console.js";
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
 import { layout, nextCommand, run, theme, props, exec, machines, openOverlay, closeOverlay, pickFolder, window, notify } from "herdr";
@@ -7,6 +8,7 @@ import { tabStack, targetTab } from "./navigation.js";
 
 export default class WindowTabs extends View {
   init(_props, cx) {
+    if (props()?.consoleMachine) return;
     this.error = "";
     this.busy = false;
     this.pressed = null;
@@ -26,8 +28,7 @@ export default class WindowTabs extends View {
           continue;
         }
         if (command === "console") {
-          const r = await exec("vega", ["window", "toggle", "console"]);
-          if (r.code !== 0) notify({ title: "Console unavailable", body: r.stdout || r.stderr, level: "error" });
+          cx.spawn(async () => { await toggleConsole("vega-window-tabs"); });
           continue;
         }
         const stack = tabStack(layout());
@@ -89,7 +90,10 @@ export default class WindowTabs extends View {
     this.input.on("blur", finish);
     this.input.focus(); cx.notify();
   }
+  close() { consoleClosed(props()?.overlay); }
+
   render() {
+    if (props()?.consoleMachine) return renderConsole("vega-window-tabs");
     const t = theme();
     const button = (id, label, action) => div().id(id).px(10).py(6).rounded(5)
       .hover(s => s.bg(t.hover)).on_mouse_down("left", (_e,cx) => cx.stop_propagation())

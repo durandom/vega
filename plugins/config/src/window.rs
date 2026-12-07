@@ -14,8 +14,6 @@ use vega_config::{
 };
 use vega_herdr::{cell, print_failure, Failure};
 
-mod window_frame;
-
 const GUIDE: &str = include_str!("../WINDOW.md");
 #[derive(Parser)]
 #[command(name = "vega window", bin_name = "vega window", disable_version_flag = true,
@@ -407,9 +405,6 @@ fn run(cli: Cli) -> Result<(), String> {
             return Ok(());
         }
     }
-    if name == "console" {
-        window_frame::seed(&home)?;
-    }
     let result = launch(&home, &name, &profile, layout, &mut Live { raise: true })?;
     println!("window: {}", cell(&name));
     println!("started: {}", result.started);
@@ -548,35 +543,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn console_shells_are_kept_and_do_not_include_io() {
-        let p = profiles::parse(include_str!(
-            "../../../config/herdr-app/profiles/console.toml"
-        ))
-        .unwrap();
-        assert_eq!(
-            p.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
-            ["proteus", "ganymede", "puck", "rhea"]
-        );
-        assert_eq!(p.terminal_opacity, Some(0.9));
-        for terminal in p.terminals() {
-            assert!(terminal.argv.is_empty());
-            assert!(start_args("console", terminal).contains(&"--keep".into()));
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let mut fake = Fake::default();
-        let layout = serde_json::from_str(include_str!(
-            "../../../config/herdr-app/layouts/status.json"
-        ))
-        .unwrap();
-        launch(dir.path(), "console", &p, layout, &mut fake).unwrap();
-        let rendered: Value =
-            serde_json::from_slice(&fs::read(dir.path().join("layouts/vega-window.json")).unwrap())
-                .unwrap();
-        assert_eq!(rendered["terminal_opacity"], 0.9);
-        assert_eq!(rendered["window_blur"], true);
-    }
-
     #[test]
     fn promote_defaults_to_the_build_checkout() {
         let root = super::build_checkout().expect("tests run inside the vega checkout");

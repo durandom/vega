@@ -78,7 +78,7 @@ pub const DEFAULTS: [(&str, &str); 67] = [
     default!("herdr-app/mods/vega-window-tabs/win-close.svg"),
     default!("herdr-app/mods/vega-window-tabs/win-restore.svg"),
     default!("herdr-app/profiles/status.toml"),
-    default!("herdr-app/profiles/console.toml"),
+    default!("herdr-app/mods/vega-window-tabs/console.js"),
     default!("herdr-app/keys.json"),
     default!("herdr-app/settings.json"),
     default!("herdr-app/themes/catppuccin-latte.json"),
