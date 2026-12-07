@@ -27,11 +27,10 @@ Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; thes
 do nothing when closed. Cmd-] / Cmd-[ cycles machines while the console is open,
 regardless of focus; closed, it runs agent.next / agent.prev. Normal Cmd-1…9 and space keys stay unchanged.
 New shells start in the selected machine's HOME; existing live shells keep their directory.
-Cmd-K or × closes it; clicking beside it leaves it open. Esc stays with the terminal.
-The draggable window overlay is 80% width / half height. First open is centered;
-it reopens where dropped, including when switching machines.
-Click the console to type (herdr-app #781). Drag the empty header area; tab and close controls do not drag.
-Herdr's window kind does not support the popup top anchor. No slide animation.
+Cmd-K, × or a click beside it closes it. Esc stays with the terminal.
+The console is a popup at the top center, 80% width / half height, with keyboard focus.
+It cannot be dragged; the draggable window variant (CONSOLE_KIND = "window" in console.js)
+needs a click to type until herdr-app #781. No slide animation.
 The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
 has a themed border, rounded corners and shadow. Terminal opacity inherits the window's
 settings and cannot be set independently by an overlay. Keep survives client loss, not shell exit/reboot.

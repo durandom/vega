@@ -36,12 +36,12 @@ Cmd-Alt-1…4 selects machines while open; closed, it does nothing.
 Cmd-] / Cmd-[ cycles machines while the console is open; closed, it runs
 agent.next / agent.prev. Cmd-1…9 and space keys stay unchanged.
 New shells start in the selected machine's HOME; existing live shells keep their directory.
-Cmd-K or × closes it; clicking beside it leaves it open. Esc goes to the terminal. Keep survives
+Cmd-K, × or a click beside it closes it. Esc goes to the terminal. Keep survives
 client loss, not shell exit/reboot. Failed connects are retryable.
 
-The draggable window is 80% width / half height. First open centers; later opens and
-machine switches retain dropped placement. Click the console to type (herdr-app #781). Drag the empty
-header; controls do not drag. Window kind ignores the popup top anchor. No slide animation.
+The console is a popup at the top center, 80% width / half height, and takes the
+keyboard at once. It cannot be dragged. A draggable window variant stays in console.js
+(CONSOLE_KIND = "window"); it needs a click to type until herdr-app #781. No slide animation.
 The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
 has a themed border, rounded corners and shadow. Terminal opacity inherits the CURRENT WINDOW settings.
 Overlay layout terminal_opacity cannot override it. Customize Cmd-K in keys.json.

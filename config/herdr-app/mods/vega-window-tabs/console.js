@@ -4,6 +4,8 @@ import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notif
 
 // io stays excluded until herdr-core #437 is fixed (remote connect can start session 0).
 export const CONSOLE_MACHINES = ["proteus", "ganymede", "puck", "rhea"];
+// "popup" (keyboard focus, fixed top) or "window" (draggable, click to type: herdr-app #781).
+export const CONSOLE_KIND = "popup";
 const CONSOLE_STATE = "vega.console.overlay";
 const CONSOLE_SESSION = `${Date.now()}-${Math.random()}`;
 
@@ -47,21 +49,23 @@ async function showConsole(machine, mod, previous) {
     if (typeof address !== "string" || !new RegExp(`^${machine}/t[0-9A-Za-z]+$`).test(address)) throw new Error("Invalid console terminal address");
     // Cmd-K/close while connecting cancels showing it; the keep shell remains reusable.
     if (shared(CONSOLE_STATE)?.request !== request) return;
-    const spec = {
-      kind: "window", key: "vega-console", width: 0.8, height: 0.5,
+    const header = { type: "block", size: { px: 44 }, content: { mod, props: { consoleMachine: machine } } };
+    const body = { type: "block", size: { weight: 1 }, content: { terminal: address } };
+    const layout = { type: "column", children: [header, body] };
+    // Popup takes the keyboard but cannot be dragged; window drags but needs a
+    // click to type until herdr-app #781 lands. Flip CONSOLE_KIND to switch.
+    const spec = CONSOLE_KIND === "window"
       // Window overlays ignore the popup top anchor: first open is centered;
       // the key preserves the dropped position, including across machine switches.
-      layout: { type: "column", children: [
-        { type: "block", size: { px: 44 }, content: { mod, props: { consoleMachine: machine } } },
-        { type: "block", size: { weight: 1 }, content: { terminal: address } },
-      ] },
-    };
-    // The same key replaces the old window in place; no separate close is needed.
+      ? { kind: "window", key: "vega-console", width: 0.8, height: 0.5, layout }
+      // at:"top" is supported by the runtime (window.rs render_overlays); herdr.d.ts does not declare it.
+      : { kind: "popup", frame: "none", key: "vega-console", width: 0.8, height: 0.5, at: "top", offset: 0, layout };
+    // @ts-ignore at:"top" is supported by the runtime, see above.
     const id = openOverlay(spec);
     setShared(CONSOLE_STATE, { ...state, id, terminal: address });
+    // A keyed window replaces itself in place; a popup replacement closes the old one.
+    if (CONSOLE_KIND !== "window" && previous?.id && previous.id !== id) closeOverlay(previous.id);
     setShared("vega.console.machine", machine);
-    // Window kind does not auto-focus, and pane.focus cannot target overlay
-    // terminals (herdr-app #781). Click the console to type; retrying won't help.
   } catch (error) {
     if (shared(CONSOLE_STATE)?.request !== request) return;
     setShared(CONSOLE_STATE, previous ?? null);

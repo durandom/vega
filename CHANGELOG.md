@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 319 · 2026-12-07
+
+- feature: The Cmd-K console is a popup again: it drops from the top center and takes
+  the keyboard at once, so you can type without a click. It is no longer draggable; a
+  click beside it closes it. The draggable window variant stays in the code for when
+  herdr-app #781 lands. Reapply herdr-app.vega and herdr-app.vega-window-tabs.
+
 ## 318 · 2026-12-07
 
 - feature: Cmd-] / Cmd-[ now cycles console machines whenever the Cmd-K console

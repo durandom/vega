@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-function load(name, {allowFocus=false,crlf=false}={}) {
+function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
   const state = new Map(), storage = new Map(), calls = [], tasks = [], commands = [];
   const files = new Map(), fsCalls = [];
   const fakeFs = {
@@ -59,7 +59,8 @@ function load(name, {allowFocus=false,crlf=false}={}) {
   if (['vega', 'vega-window-tabs'].includes(name)) {
     const helper = fs.readFileSync(new URL('../config/herdr-app/mods/vega-window-tabs/console.js', import.meta.url), 'utf8')
       .replace(/^import .*;\r?\n/gm, '').replaceAll('export async function', 'async function')
-      .replaceAll('export function', 'function').replaceAll('export const', 'const');
+      .replaceAll('export function', 'function').replaceAll('export const', 'const')
+      .replace('const CONSOLE_KIND = "popup"', consoleKind ? `const CONSOLE_KIND = ${JSON.stringify(consoleKind)}` : '$&');
     vm.runInContext(helper, context);
   }
   vm.runInContext(code,context);
@@ -3422,7 +3423,7 @@ test('profile toggle minimizes only an active visible window and otherwise raise
 });
 
 for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles inside this window and preserves terminal Esc`, async () => {
-  const h = load(name);
+  const h = load(name, {consoleKind: 'window'});
   let overlaySequence = 0;
   h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `console-${++overlaySequence}`; };
   h.api.exec = async (...args) => {
@@ -3530,7 +3531,7 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console machine k
 });
 
 for (const name of ['vega', 'vega-window-tabs']) test(`${name} machine keys cycle the open console despite missing or lost focus`, async () => {
-  const h = load(name);
+  const h = load(name, {consoleKind: 'window'});
   let overlay = 0, focus = null;
   const windows = new Map();
   h.api.focused = () => focus;
@@ -3601,8 +3602,39 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} machine keys cycl
   assert.equal(keys['cmd-['], 'vega.console-prev');
 });
 
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} popup console drops from the top and replaces itself on machine switch`, async () => {
+  const h = load(name);
+  let overlay = 0;
+  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `popup-${++overlay}`; };
+  h.api.closeOverlay = id => h.calls.push(['close', id]);
+  h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
+    ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
+  h.mod.init({}, h.cx);
+  const command = async key => {
+    h.commands.shift()(key);
+    await new Promise(resolve => setImmediate(resolve));
+    await h.flush();
+  };
+  await command('console');
+  const spec = h.calls.findLast(c => c[0] === 'open')[1];
+  assert.equal(spec.kind, 'popup');
+  assert.equal(spec.at, 'top');
+  assert.equal(spec.offset, 0);
+  assert.equal(spec.frame, 'none');
+  assert.equal(spec.width, 0.8);
+  assert.equal(spec.height, 0.5);
+  assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
+  assert(!h.calls.some(c => c[0] === 'close'));
+  await command('console-next');
+  assert.equal(h.state.get('vega.console.machine'), 'ganymede');
+  assert.deepEqual(h.calls.findLast(c => c[0] === 'close'), ['close', 'popup-1']);
+  assert.equal(h.state.get('vega.console.overlay').id, 'popup-2');
+  await command('console');
+  assert.deepEqual(h.calls.at(-1), ['close', 'popup-2']);
+  assert.equal(h.state.get('vega.console.overlay'), null);
+});
 test('console cancellation, layout closure, and errors are retryable', async () => {
-  const h = load('vega-window-tabs');
+  const h = load('vega-window-tabs', {consoleKind: 'window'});
   let finish;
   h.api.exec = () => new Promise(resolve => { finish = resolve; });
   const pending = h.api.toggleConsole('vega-window-tabs');
