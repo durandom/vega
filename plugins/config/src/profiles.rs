@@ -266,8 +266,10 @@ pub fn plan(ctx: &Ctx) -> Result<Plan, String> {
                 serde_json::from_str(&keys_src.text).map_err(|e| e.to_string())?;
             if let Some(global) = keys["global"].as_object_mut() {
                 for binding in global.values_mut() {
-                    if *binding == "vega.console" {
-                        *binding = "vega-window-tabs.console".into();
+                    if let Some(command) = binding.as_str().and_then(|b| b.strip_prefix("vega.")) {
+                        if command == "console" || command.starts_with("console-") {
+                            *binding = format!("vega-window-tabs.{command}").into();
+                        }
                     }
                     if let Some(command) = binding.as_str() {
                         if let Some(action) = command.strip_prefix("tab.") {
@@ -460,6 +462,12 @@ mod tests {
         let keys: Value =
             serde_json::from_slice(&fs::read(target.join("keys.json")).unwrap()).unwrap();
         assert_eq!(keys["global"]["cmd-k"], "vega-window-tabs.console");
+        for i in 1..=4 {
+            assert_eq!(
+                keys["global"][format!("cmd-alt-{i}")],
+                format!("vega-window-tabs.console-{i}")
+            );
+        }
         assert_eq!(keys["global"]["ctrl-tab"], "vega-window-tabs.next");
         assert_eq!(keys["global"]["cmd-2"], "vega-window-tabs.select-2");
         assert_eq!(keys["global"]["ctrl-s p"], "vega-window-tabs.prev");

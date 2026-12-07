@@ -23,12 +23,16 @@ herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles after upgradin
 Small tabs select proteus/ganymede/puck/rhea; io is excluded until herdr-core #437.
 It reuses the same labelled hc keep shell on each machine, including old profile shells,
 from any Mac. Python 3 and hc are required on the selected machine.
+Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; these keys
+do nothing when closed. Normal Cmd-1…9 and tab/space navigation stay unchanged.
+New shells start in the selected machine's HOME; existing live shells keep their directory.
 Cmd-K, ×, or clicking beside it closes it; Esc stays with the terminal.
 The popup is 80% width / half height at the current window's top center (8px inset),
 without slide animation. at:"top" is verified in herdr-app 0.1.20 (source d158230);
 if rejected, the pixel fallback is {x:8,y:8} at the top left.
-The header is translucent; terminal opacity inherits the window's settings and cannot
-be set independently by an overlay. Keep survives client loss, not shell exit/reboot.
+The padded header uses opaque theme colors, active pills and shortcut hints; the popup
+has a themed border, rounded corners and shadow. Terminal opacity inherits the window's
+settings and cannot be set independently by an overlay. Keep survives client loss, not shell exit/reboot.
 The separate console profile and optional global Karabiner rule are no longer shipped.
 Close a previously applied console window and manually disable its Karabiner rule.
 Existing homes and local overrides are retained. Customize Cmd-K in herdr-app/keys.json.

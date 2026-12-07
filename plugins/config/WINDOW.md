@@ -32,13 +32,17 @@ Tabs: proteus/ganymede/puck/rhea; io awaits herdr-core #437. Python 3 and hc are
 required on the selected machine. Host-side locking reuses one labelled hc keep shell
 from any Mac, including old profile shells. Labels: vega.window=console and
 vega.window.slot=<machine>-shell. Only the selected machine is contacted.
+Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; these keys
+do nothing when closed. Normal Cmd-1…9 and tab/space navigation stay unchanged.
+New shells start in the selected machine's HOME; existing live shells keep their directory.
 Cmd-K, ×, or an outside click closes it; Esc goes to the terminal. Keep survives
 client loss, not shell exit/reboot. Failed connects are retryable.
 
 Size: 80% width, half height, top-centered (8px inset), no slide animation.
 at:"top" with offset is verified in herdr-app 0.1.20 (source d158230), though undeclared
 in herdr.d.ts. If rejected, the pixel fallback {x:8,y:8} opens top-left.
-The header is translucent; terminal opacity inherits the CURRENT WINDOW settings.
+The padded header uses opaque theme colors, active pills and shortcut hints; the popup
+has a themed border, rounded corners and shadow. Terminal opacity inherits the CURRENT WINDOW settings.
 Overlay layout terminal_opacity cannot override it. Customize Cmd-K in keys.json.
 The separate console profile/Karabiner rule are removed. Close any old console window
 and manually disable its Karabiner rule; existing homes/local overrides are retained.

@@ -1,4 +1,4 @@
-import { toggleConsole, renderConsole, consoleClosed } from "./console.js";
+import { toggleConsole, renderConsole, consoleClosed, consoleCommand } from "./console.js";
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, agents, terminals, focused, props } from "herdr";
@@ -133,6 +133,7 @@ export default class Vega extends View {
     cx.spawn(async () => {
       for (;;) {
         const command = await nextCommand();
+        if (consoleCommand(command, "vega", cx)) continue;
         if (command === "inbox") this.open();
         else if (command === "console") cx.spawn(async () => { await toggleConsole("vega"); });
       }

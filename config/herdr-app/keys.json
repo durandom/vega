@@ -1,6 +1,10 @@
 {
   "global": {
     "cmd-k": "vega.console",
+    "cmd-alt-1": "vega.console-1",
+    "cmd-alt-2": "vega.console-2",
+    "cmd-alt-3": "vega.console-3",
+    "cmd-alt-4": "vega.console-4",
     "cmd-q": "app.quit",
     "cmd-h": "app.hide",
     "cmd-alt-h": "app.hide_others",

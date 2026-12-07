@@ -23,3 +23,15 @@ its effective local overlay; this is the same base that Promote validates.
 
 To rebase, compare the snapshots by hash, port stock render/gesture changes to
 `tabs.js` and `diff.js`, then run fake mod tests and `scripts/check-mods.sh`.
+
+Console keyboard/frame research (2026-12-07, installed `herdr.d.ts` and read-only
+herdr-app `src/keys.rs`, `src/mods.rs`, `src/window.rs`): keys.json accepts only
+`global`, `terminal`, `layout:<name>` and `mod:<name>` sections. Layout overlays
+with terminals do not have an Overlay key context; `mod:<name>` covers the header,
+not the focused shell. There is no console-open predicate, so Cmd-Alt-1…4 is
+dedicated to console selection rather than overriding normal tab/space keys.
+`nextCommand()` receives commands broadcast to shown copies of the named mod;
+only the opener listens, and session ownership prevents other copies acting.
+Header clicks use their overlay ID because each copy has a separate JS runtime.
+Omitting `frame: "none"` enables Herdr's theme popover background, border, rounded
+corners, shadow and occlusion around the whole layout overlay.

@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 316 · 2026-12-07
+
+- feature: The Cmd-K console has an opaque themed tab bar with active pills, host glyphs
+  when available, shortcut hints, and a rounded frame with border and shadow.
+  Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while open; normal tab shortcuts stay
+  unchanged. New console shells start in the selected machine's HOME; live shells stay.
+  Reapply herdr-app.vega, herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles.
+
 ## 315 · 2026-12-07
 
 - feature: Cmd-K toggles a console overlay inside the current herdr-app window:

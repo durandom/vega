@@ -1,4 +1,4 @@
-import { toggleConsole, renderConsole, consoleClosed } from "./console.js";
+import { toggleConsole, renderConsole, consoleClosed, consoleCommand } from "./console.js";
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
 import { layout, nextCommand, run, theme, props, exec, machines, openOverlay, closeOverlay, pickFolder, window, notify } from "herdr";
@@ -21,6 +21,7 @@ export default class WindowTabs extends View {
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
+        if (consoleCommand(command, "vega-window-tabs", cx)) continue;
         if (command === "toggle-window") {
           const state = window();
           if (state.visible && state.active) run("window.minimize");

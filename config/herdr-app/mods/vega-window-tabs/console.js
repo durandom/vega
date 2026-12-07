@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify } from "herdr";
+import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals } from "herdr";
 
 // io stays excluded until herdr-core #437 is fixed (remote connect can start session 0).
 export const CONSOLE_MACHINES = ["proteus", "ganymede", "puck", "rhea"];
@@ -25,7 +25,7 @@ with (lockdir/'console-shell.lock').open('a') as lock:
  rows=hc(['ls','--json',*labels])['terminals']
  rows=[t for t in rows if t.get('state')=='live' and '/' not in t.get('address','')]
  if len(rows)>1: sys.exit('Multiple console shells on '+machine+'; inspect hc ls --label vega.window=console')
- t=rows[0] if rows else hc(['run','--keep','--json','--bg','--no-parent','--no-notify','--name',machine+'-shell',*labels,'--'])
+ t=rows[0] if rows else hc(['run','--keep','--json','--bg','--no-parent','--no-notify','--cwd',str(pathlib.Path.home()),'--name',machine+'-shell',*labels,'--'])
  address=t.get('address','')
  if not address or '/' in address: sys.exit('Invalid local console terminal address')
  print(json.dumps({'address':machine+'/'+address}))`;
@@ -48,12 +48,12 @@ async function showConsole(machine, mod, previous) {
     // Cmd-K/close while connecting cancels showing it; the keep shell remains reusable.
     if (shared(CONSOLE_STATE)?.request !== request) return;
     const spec = {
-      kind: "popup", frame: "none", key: "vega-console", width: 0.8, height: 0.5,
+      kind: "popup", key: "vega-console", width: 0.8, height: 0.5,
       // Verified in herdr-app 0.1.20 (source d158230, window.rs render_overlays).
       // Runtime supports top centering; herdr.d.ts does not yet declare it.
       at: "top", offset: 0,
       layout: { type: "column", children: [
-        { type: "block", size: { px: 32 }, content: { mod, props: { consoleMachine: machine } } },
+        { type: "block", size: { px: 44 }, content: { mod, props: { consoleMachine: machine } } },
         { type: "block", size: { weight: 1 }, content: { terminal: address } },
       ] },
     };
@@ -62,7 +62,7 @@ async function showConsole(machine, mod, previous) {
     // the top left in that case; it cannot center without viewport dimensions.
     // @ts-ignore at:"top" is supported by the verified runtime above.
     try { id = openOverlay(spec); }
-    catch (_) { id = openOverlay({ ...spec, kind: "popup", frame: "none", at: { x: 8, y: 8 } }); }
+    catch (_) { id = openOverlay({ ...spec, kind: "popup", at: { x: 8, y: 8 } }); }
     setShared(CONSOLE_STATE, { ...state, id });
     if (previous?.id) closeOverlay(previous.id);
     setShared("vega.console.machine", machine);
@@ -84,20 +84,39 @@ export async function toggleConsole(mod) {
   await showConsole(CONSOLE_MACHINES.includes(saved) ? saved : "proteus", mod, null);
 }
 
+// No overlay key context exists in herdr-app: dedicated global bindings leave
+// normal tab/space keys untouched. Only the opener listens, never header copies.
+export function consoleCommand(command, mod, cx) {
+  const match = /^console-([1-4])$/.exec(command);
+  if (!match) return false;
+  const previous = shared(CONSOLE_STATE);
+  const machine = CONSOLE_MACHINES[Number(match[1]) - 1];
+  if (previous?.session === CONSOLE_SESSION && previous.machine !== machine) {
+    cx.spawn(async () => { await showConsole(machine, mod, previous); });
+  }
+  return true;
+}
+
 export function renderConsole(mod) {
   const p = props(), t = theme();
-  const button = (id, label, action) => div().id(id).px(10).h_full().flex().items_center()
+  const button = (id, label, action) => div().id(id).px(12).h_full().flex().gap(8).items_center().rounded(6)
     .cursor_pointer().hover(s => s.bg(t.hover))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
-  // Terminal alpha is the CURRENT WINDOW's setting, not overlay layout look.
-  const bar = h_flex().size_full().bg("#1e1e2ee6").text_color("#cdd6f4").text_size(12);
-  for (const machine of CONSOLE_MACHINES) bar.child(button(`console-${machine}`, machine, cx => {
-    if (machine === p.consoleMachine) return;
-    const previous = shared(CONSOLE_STATE);
-    if (previous?.id !== p.overlay) return;
-    cx.spawn(async () => { await showConsole(machine, mod, previous); });
-  }).when(machine === p.consoleMachine, b => b.bg("#45475ae6")));
+  // Use the opaque theme surface. The native overlay frame supplies its border,
+  // rounded corners and shadow; terminal alpha still follows the current window.
+  const bar = h_flex().size_full().p(6).gap(4).bg(t.background).text_color(t.foreground)
+    .border_b_1().border_color(t.border).text_size(12);
+  const live = terminals();
+  for (const [index, machine] of CONSOLE_MACHINES.entries()) {
+    const glyph = live.find(row => row.address.startsWith(`${machine}/`) && row.labels?.["vega.host"])?.labels["vega.host"];
+    bar.child(button(`console-${machine}`, glyph ? `${glyph} ${machine}` : machine, cx => {
+      const previous = shared(CONSOLE_STATE);
+      if (previous?.id !== p.overlay || previous.machine === machine) return;
+      cx.spawn(async () => { await showConsole(machine, mod, previous); });
+    }).when(machine === p.consoleMachine, b => b.bg(t.raised).border_b_2().border_color(t.accent))
+      .child(div().text_size(10).text_color(t.dim).child(`⌘⌥${index + 1}`)));
+  }
   return bar.child(div().flex_1()).child(button("console-close", "×", () => {
     const previous = shared(CONSOLE_STATE);
     if (previous?.id === p.overlay) setShared(CONSOLE_STATE, null);

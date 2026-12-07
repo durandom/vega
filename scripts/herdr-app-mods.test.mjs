@@ -3434,7 +3434,7 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   await h.api.toggleConsole(name);
   const spec = h.calls.find(c => c[0] === 'open')[1];
   assert.equal(spec.kind, 'popup');
-  assert.equal(spec.frame, 'none');
+  assert(!('frame' in spec), 'native themed overlay frame stays enabled');
   assert.equal(spec.at, 'top');
   assert.equal(spec.width, 0.8);
   assert.equal(spec.height, 0.5);
@@ -3447,10 +3447,27 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   h.setProps({...spec.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
   h.mod.init(spec.layout.children[0].content.props, h.cx);
   assert.equal(h.commands.length, 0, 'header copies never consume the opener command queue');
+  h.api.theme = () => ({background: 'surface', foreground: 'text', raised: 'pill', accent: 'accent', border: 'border', dim: 'dim'});
+  h.api.terminals = () => [{address: 'ganymede/t1', labels: {'vega.host': '♃'}}];
   const header = h.render();
+  assert.equal(header.bgValue, 'surface');
+  assert.equal(header.text_colorValue, 'text');
+  assert.equal(header.items.find(x => x.idValue === 'console-proteus').bgValue, 'pill');
+  assert(texts(header).includes('♃ ganymede'));
+  for (let i = 1; i <= 4; i++) assert(texts(header).includes(`⌘⌥${i}`));
   assert.equal(header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-')).length, 5);
   assert(!header.handlers.on_key_down, 'Esc is forwarded by the layout overlay to the terminal');
-  header.items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
+  // Real overlay headers have their own JS runtime/session, sharing only herdr state.
+  const copy = load(name);
+  copy.api.shared = h.api.shared;
+  copy.api.setShared = h.api.setShared;
+  copy.api.exec = h.api.exec;
+  copy.api.openOverlay = h.api.openOverlay;
+  copy.api.closeOverlay = h.api.closeOverlay;
+  copy.setProps({...spec.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
+  copy.mod.init(spec.layout.children[0].content.props, copy.cx);
+  assert.equal(copy.commands.length, 0);
+  copy.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
   await h.flush();
   assert.equal(h.calls.filter(c => c[0] === 'open').at(-1)[1].layout.children[1].content.terminal, 'ganymede/t7');
   assert.equal(h.state.get('vega.console.machine'), 'ganymede');
@@ -3467,6 +3484,41 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles i
   h.render().items.find(x => x.idValue === 'console-close').handlers.on_click({}, h.cx);
   assert.equal(h.state.get('vega.console.overlay'), null);
   assert.equal(h.calls.at(-1)[0], 'close');
+});
+
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} console machine keys use the opener queue and ignore closed consoles`, async () => {
+  const h = load(name);
+  h.api.exec = async (...args) => {
+    if (args[0] !== 'python3' || !String(args[1][1]).includes('console-shell.lock')) return {code: 0, stdout: '{}'};
+    h.calls.push(['shell', args[1].at(-1)]);
+    return {code: 0, stdout: JSON.stringify({address: `${args[1].at(-1)}/t7`})};
+  };
+  h.mod.init({}, h.cx);
+  const command = async key => {
+    h.commands.shift()(key);
+    await new Promise(resolve => setImmediate(resolve));
+    await h.flush();
+  };
+  await command('console-2');
+  assert(!h.calls.some(c => c[0] === 'shell'), 'closed console keys do not start shells');
+  await command('console');
+  for (const [key, machine] of [['console-2', 'ganymede'], ['console-3', 'puck'], ['console-4', 'rhea'], ['console-1', 'proteus']]) {
+    await command(key);
+    assert.equal(h.state.get('vega.console.machine'), machine);
+  }
+  const count = h.calls.filter(c => c[0] === 'shell').length;
+  await command('console-1');
+  assert.equal(h.calls.filter(c => c[0] === 'shell').length, count, 'active key does not reopen the overlay');
+  await command('console');
+  await command('console-3');
+  assert.equal(h.calls.filter(c => c[0] === 'shell').length, count);
+  const keys = JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json', import.meta.url))).global;
+  for (let i = 1; i <= 4; i++) {
+    assert.equal(keys[`cmd-alt-${i}`], `vega.console-${i}`);
+    assert.equal(keys[`cmd-${i}`], `tab.select:${i}`);
+  }
+  assert.equal(keys['cmd-alt-['], 'space.prev');
+  assert.equal(keys['cmd-alt-]'], 'space.next');
 });
 
 test('console cancellation, dismissal, errors, and top-anchor fallback are retryable', async () => {
@@ -3522,6 +3574,7 @@ rows=json.loads(state.read_text()) if state.exists() else []
 if args[0]=='ls': print(json.dumps({'terminals':rows}))
 else:
  assert args[0]=='run' and '--keep' in args and '--no-parent' in args and '--no-notify' in args
+ assert args[args.index('--cwd')+1]==str(pathlib.Path.home()), 'new shells start in HOME'
  assert args[-1]=='--', 'no argv: let the machine choose its shell'
  row={'address':'t7','state':'live'}
  state.write_text(json.dumps([row])); print(json.dumps(row))
