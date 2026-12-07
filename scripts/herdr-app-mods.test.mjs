@@ -3606,7 +3606,8 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} popup console dro
   const h = load(name);
   let overlay = 0;
   h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `popup-${++overlay}`; };
-  h.api.closeOverlay = id => h.calls.push(['close', id]);
+  // Real close runs the header copy's close(), which reports consoleClosed.
+  h.api.closeOverlay = id => { h.calls.push(['close', id]); h.api.consoleClosed(id); };
   h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
     ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
   h.mod.init({}, h.cx);
@@ -3627,7 +3628,11 @@ for (const name of ['vega', 'vega-window-tabs']) test(`${name} popup console dro
   assert(!h.calls.some(c => c[0] === 'close'));
   await command('console-next');
   assert.equal(h.state.get('vega.console.machine'), 'ganymede');
-  assert.deepEqual(h.calls.findLast(c => c[0] === 'close'), ['close', 'popup-1']);
+  // Close the old popup before opening the new one: a later close hands the
+  // keyboard to the new popup's frame instead of its terminal (herdr-app).
+  const closeAt = h.calls.findIndex(c => c[0] === 'close' && c[1] === 'popup-1');
+  const openAt = h.calls.findLastIndex(c => c[0] === 'open');
+  assert(closeAt >= 0 && closeAt < openAt, 'old popup closes before the new one opens');
   assert.equal(h.state.get('vega.console.overlay').id, 'popup-2');
   await command('console');
   assert.deepEqual(h.calls.at(-1), ['close', 'popup-2']);

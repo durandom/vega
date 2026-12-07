@@ -60,11 +60,17 @@ async function showConsole(machine, mod, previous) {
       ? { kind: "window", key: "vega-console", width: 0.8, height: 0.5, layout }
       // at:"top" is supported by the runtime (window.rs render_overlays); herdr.d.ts does not declare it.
       : { kind: "popup", frame: "none", key: "vega-console", width: 0.8, height: 0.5, at: "top", offset: 0, layout };
+    // A keyed window replaces itself in place. A popup replacement closes the old
+    // one FIRST: closing a modal overlay gives the keyboard back to the frame of
+    // the newest one (window.rs remove_overlay/restore_focus), not its terminal;
+    // opening a popup focuses its first terminal itself.
+    if (CONSOLE_KIND !== "window" && previous?.id) {
+      setShared(CONSOLE_STATE, { ...state, id: null });
+      closeOverlay(previous.id);
+    }
     // @ts-ignore at:"top" is supported by the runtime, see above.
     const id = openOverlay(spec);
     setShared(CONSOLE_STATE, { ...state, id, terminal: address });
-    // A keyed window replaces itself in place; a popup replacement closes the old one.
-    if (CONSOLE_KIND !== "window" && previous?.id && previous.id !== id) closeOverlay(previous.id);
     setShared("vega.console.machine", machine);
   } catch (error) {
     if (shared(CONSOLE_STATE)?.request !== request) return;

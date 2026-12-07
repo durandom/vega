@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 321 · 2026-12-07
+
+- feature: Cmd-] / Cmd-[ and Cmd-Alt-1…4 keep keyboard focus in the Cmd-K console when
+  switching machines. Reapply herdr-app.vega and herdr-app.vega-window-tabs.
+
 ## 320 · 2026-12-07
 
 - feature: VPN browser start persists the Default profile's SOCKS proxy so macOS
