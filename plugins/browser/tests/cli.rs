@@ -358,7 +358,10 @@ fn vpn_refuses_collisions_bad_config_and_implicit_start() {
 #[test]
 fn vpn_lifecycle_reuses_launcher_and_isolates_agent_attach_and_stop() {
     let f = fix();
-    let (port, socks) = vpn_config(&f, serde_json::json!({}));
+    let (port, socks) = vpn_config(
+        &f,
+        serde_json::json!({"chromium": vega_browser::chrome::binary(&f.home)}),
+    );
     // Real local responder only; no real SSH, autossh, browser or corp request.
     script(
         &f.bin.join("autossh"),
@@ -397,7 +400,8 @@ case "$*" in *"-O check"*) test -e "$VEGA_FIX/tunnel";;
         &f.bin.join("kill"),
         r#"
 printf '%s\n' "$1" >> "$VEGA_FIX/killed"
-case "$1" in 4242) for p in $(cat "$VEGA_FIX/responders"); do /bin/kill "$p"; done;;
+case "$1" in 4343) :;;
+4242) for p in $(cat "$VEGA_FIX/responders"); do /bin/kill "$p"; done;;
 *) /bin/kill "$1"; rm -f "$VEGA_FIX/tunnel";; esac
 awk -v pid="$1" '$1 != pid' "$VEGA_FIX/ps" > "$VEGA_FIX/ps.next"
 mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
@@ -406,6 +410,15 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
     fs::write(
         f.path("ps"),
         format!("{}\n", ours_line(&f).replace("4242", "9999")),
+    )
+    .unwrap();
+    let pref_path = f
+        .home
+        .join(".local/share/vega-chromium-vpn/Default/Preferences");
+    fs::create_dir_all(pref_path.parent().unwrap()).unwrap();
+    fs::write(
+        &pref_path,
+        r#"{"browser":{"custom_setting":true},"proxy":{"mode":"direct"}}"#,
     )
     .unwrap();
     let pinned = vega_browser::chrome::binary(&f.home);
@@ -418,7 +431,15 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
         out(&started),
         err(&started)
     );
+    let saved_prefs = fs::read(&pref_path).unwrap();
+    let prefs: Value = serde_json::from_slice(&saved_prefs).unwrap();
+    assert_eq!(prefs["browser"]["custom_setting"], true);
     let again = run(&f, &["vpn", "start"], &[]);
+    assert_eq!(
+        fs::read(&pref_path).unwrap(),
+        saved_prefs,
+        "no live preferences writes"
+    );
     assert!(
         again.status.success(),
         "{} ps={} status={}",
@@ -439,7 +460,24 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
         .filter(|l| !l.trim_start().starts_with("4242 "))
         .map(|l| format!("{l}\n"))
         .collect();
-    fs::write(f.path("ps"), rest).unwrap();
+    // A macOS app shim restarts the same profile without proxy or CDP.
+    let profile = f
+        .home
+        .join(".local/share/vega-chromium-vpn")
+        .canonicalize()
+        .unwrap();
+    let bare = format!(
+        "4343 0:01 {} --user-data-dir={} --no-startup-window\n",
+        pinned.display(),
+        profile.display()
+    );
+    fs::write(f.path("ps"), format!("{rest}{bare}")).unwrap();
+    let status = run(&f, &["vpn", "status", "--json"], &[]);
+    let status: Value = serde_json::from_str(&out(&status)).unwrap();
+    assert_eq!(status["degraded_browser_pids"], serde_json::json!([4343]));
+    assert_eq!(status["browser"], false);
+    assert!(status["hint"].as_str().unwrap().contains("windows close"));
+    assert!(!f.path("killed").exists(), "status never stops a browser");
     fs::remove_file(f.path("chromium-argv")).unwrap();
     let supervisors = fs::read_to_string(f.path("vpn-supervisors")).unwrap();
     for _ in 0..50 {
@@ -456,6 +494,14 @@ mv "$VEGA_FIX/ps.next" "$VEGA_FIX/ps"
         err(&relaunched)
     );
     assert!(f.path("chromium-argv").exists(), "browser relaunched");
+    assert!(err(&relaunched).contains("windows will close"));
+    assert_eq!(fs::read_to_string(f.path("killed")).unwrap().trim(), "4343");
+    let prefs: Value =
+        serde_json::from_slice(&fs::read(profile.join("Default/Preferences")).unwrap()).unwrap();
+    assert_eq!(
+        prefs["proxy"],
+        serde_json::json!({"mode":"fixed_servers", "server":format!("socks5://127.0.0.1:{socks}"), "bypass_list":"<-loopback>"})
+    );
     assert_eq!(
         fs::read_to_string(f.path("vpn-supervisors")).unwrap(),
         supervisors,
@@ -1414,4 +1460,37 @@ fn vpn_trust_refuses_mismatch_running_profile_symlink_and_unknown_schema() {
     let before = fs::read(&path).unwrap();
     assert!(out(&run(&f, &["vpn", "trust"], &[])).contains("unsupported"));
     assert_eq!(before, fs::read(&path).unwrap());
+}
+
+#[test]
+fn vpn_proxy_refuses_invalid_or_symlink_preferences_without_starting() {
+    for symlink in [false, true] {
+        let f = fix();
+        vpn_config(&f, serde_json::json!({}));
+        let prefs = f
+            .home
+            .join(".local/share/vega-chromium-vpn/Default/Preferences");
+        fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+        if symlink {
+            fs::write(f.path("foreign-prefs"), "{}").unwrap();
+            std::os::unix::fs::symlink(f.path("foreign-prefs"), &prefs).unwrap();
+        } else {
+            fs::write(&prefs, "invalid JSON").unwrap();
+        }
+        let before = fs::read(&prefs).unwrap();
+        let start = run(&f, &["vpn", "start"], &[]);
+        assert!(!start.status.success());
+        assert!(
+            out(&start).contains(if symlink {
+                "symlinks"
+            } else {
+                "invalid VPN Preferences"
+            }),
+            "{}",
+            out(&start)
+        );
+        assert_eq!(fs::read(&prefs).unwrap(), before);
+        assert!(!f.path("chromium-argv").exists());
+        assert!(!f.state.join("vega/browser/vpn/active.json").exists());
+    }
 }

@@ -1,5 +1,6 @@
 //! Dedicated VPN profile; Chromium mechanics remain in the shared launcher.
 use super::*;
+mod proxy;
 mod trust;
 use std::fs::{File, OpenOptions};
 use std::net::{TcpListener, TcpStream};
@@ -240,10 +241,76 @@ impl Vpn {
             .collect()
     }
 
+    // App shims can start the dedicated profile with no VPN/CDP switches.
+    // Attribute only a main process of the configured binary, never helpers or
+    // another browser/profile. ps joins argv with spaces, so strip the full exe.
+    fn degraded_browsers(&self, processes: &[procs::Proc]) -> Vec<u32> {
+        let browser = self.browser();
+        let exe = browser.chromium.display().to_string();
+        let profile = format!("--user-data-dir={}", self.profile.display());
+        let port = format!("--remote-debugging-port={}", self.port);
+        processes
+            .iter()
+            .filter(|p| {
+                let Some(args) = p.cmd.strip_prefix(&exe).and_then(|s| s.strip_prefix(' ')) else {
+                    return false;
+                };
+                let args: Vec<_> = args.split_whitespace().collect();
+                args.contains(&profile.as_str())
+                    && !args.iter().any(|a| a.starts_with("--type="))
+                    && (!args.contains(&port.as_str())
+                        || browser
+                            .extra_args
+                            .iter()
+                            .any(|a| !args.contains(&a.as_str()))
+                        || args.contains(&"--no-proxy-server"))
+            })
+            .map(|p| p.pid)
+            .collect()
+    }
+
+    fn repair_browser(&self) -> Result<(), Failure> {
+        let processes = procs::scan();
+        let degraded = self.degraded_browsers(&processes);
+        if degraded.is_empty() {
+            return Ok(());
+        }
+        if !self.browser().chromium.is_file() {
+            return Err(fail(
+                "VPN browser binary is missing; correct chromium before restarting",
+            ));
+        }
+        // Never stop a browser to discover afterwards that an unrelated process
+        // owns the desired CDP port.
+        if listening(self.port)
+            && !procs::ours(&processes, self.port, &self.profile.display().to_string())
+        {
+            return Err(fail(
+                "CDP port is occupied by an unrelated process; refusing to restart VPN browser",
+            ));
+        }
+        eprintln!("VPN browser is missing required proxy/CDP flags; restarting only {} (PIDs {:?}). Its windows will close; profile and logins are retained. Run vega browser vpn status for details.", self.profile.display(), degraded);
+        for pid in degraded {
+            signal(pid)?;
+        }
+        for _ in 0..50 {
+            if procs::with_profile(&procs::scan(), &self.profile.display().to_string()).is_empty()
+                && !listening(self.port)
+            {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err(fail(
+            "VPN browser has not stopped; no force kill or profile writes performed",
+        ))
+    }
+
     pub(super) fn require_running(&self) -> Result<(), Failure> {
         if self.supervisor().is_none()
             || !self.control("check")
             || !listening(self.socks)
+            || !self.degraded_browsers(&procs::scan()).is_empty()
             || self.browser_pids().is_empty()
             || cdp::probe(self.port) != Probe::Cdp
         {
@@ -275,6 +342,19 @@ impl Vpn {
                 ));
             }
         }
+        // Validate the tunnel before a recovery that closes browser windows.
+        if self.supervisor().is_some() {
+            if !self.control("check") || !listening(self.socks) {
+                return Err(fail(
+                    "VPN tunnel is not running; repair the tunnel before restarting the browser",
+                ));
+            }
+        } else if listening(self.socks) {
+            return Err(fail(
+                "SOCKS port is already occupied; refusing to restart VPN browser",
+            ));
+        }
+        self.repair_browser()?;
         if self.supervisor().is_some() {
             // The user may have quit the browser while the tunnel stayed up:
             // relaunch only the browser instead of refusing.
@@ -294,6 +374,7 @@ impl Vpn {
                     ));
                 }
                 self.trust()?;
+                self.persist_proxy()?;
                 ensure_chromium(&browser, None, false)?;
             }
             self.require_running()?;
@@ -320,6 +401,7 @@ impl Vpn {
             ));
         }
         self.trust()?;
+        self.persist_proxy()?;
         let _ = fs::remove_file(self.socket());
         let mut child = Command::new("nohup")
             .args(["autossh", "-M", "0", "-N", "-T", "-a", "-D"])
@@ -407,6 +489,8 @@ impl Vpn {
     }
 
     fn status(&self) -> serde_json::Value {
+        let degraded = self.degraded_browsers(&procs::scan());
+        let proxy_persisted = self.proxy_persisted().ok();
         let supervisor = self.supervisor().is_some();
         let tunnel = supervisor && self.control("check") && listening(self.socks);
         let endpoint = if self.browser_pids().is_empty() {
@@ -422,7 +506,7 @@ impl Vpn {
                 .ok()
                 .filter(|r| r.status() == 200)
         };
-        let browser = endpoint.is_some();
+        let browser = endpoint.is_some() && degraded.is_empty();
         let browser_version = endpoint
             .and_then(|r| r.into_json::<serde_json::Value>().ok())
             .and_then(|v| v["Browser"].as_str().map(str::to_owned));
@@ -458,8 +542,9 @@ impl Vpn {
         };
         serde_json::json!({"profile":"vpn", "host":self.host, "cdp_port":self.port, "socks_port":self.socks,
             "ca_sha256":self.ca_sha256, "ca_trusted":self.ca_trusted().ok(),
+            "degraded_browser_pids":degraded, "proxy_persisted":proxy_persisted,
             "supervisor":supervisor, "tunnel":tunnel, "browser":browser, "browser_version":browser_version, "corp_http":corp,
-            "hint": if corp.is_none() { "Corp host unavailable; check VPN on puck (no automatic probe retries)" } else { "" }})
+            "hint": if !degraded.is_empty() { "VPN browser is missing required proxy/CDP flags; run vega browser vpn start to restart only this VPN browser (windows close; profile/logins retained)" } else if proxy_persisted != Some(true) { "Proxy is not persisted for bare app-shim launches; quit the VPN browser, then run vega browser vpn start" } else if corp.is_none() { "Corp host unavailable; check VPN on puck (no automatic probe retries)" } else { "" }})
     }
 }
 
@@ -583,4 +668,59 @@ pub(super) fn command(args: &[String]) -> Result<ExitCode, Failure> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degraded_detection_is_scoped_to_main_binary_and_exact_profile() {
+        let v = Vpn {
+            host: "puck".into(),
+            socks: 1080,
+            port: 9224,
+            profile: "/vpn/vega-chromium-vpn".into(),
+            state: "/state".into(),
+            ca_sha256: "00".repeat(32),
+            chromium: Some("/Applications/Helium Browser.app/Contents/MacOS/Helium".into()),
+        };
+        let browser = v.browser();
+        let base = format!(
+            "{} --user-data-dir={}",
+            browser.chromium.display(),
+            v.profile.display()
+        );
+        let good = format!(
+            "{base} --remote-debugging-port=9224 {}",
+            browser.extra_args.join(" ")
+        );
+        for (command, expected) in [
+            (format!("{base} --no-startup-window"), true),
+            (good.replace("--remote-debugging-port=9224", ""), true),
+            (
+                good.replace(&browser.extra_args[0], "--proxy-server=direct://"),
+                true,
+            ),
+            (format!("{good} --no-proxy-server"), true),
+            (good.clone(), false),
+            (format!("{base} --type=renderer"), false),
+            (
+                base.replace(
+                    "--user-data-dir=/vpn/vega-chromium-vpn",
+                    "--user-data-dir=/vpn/vega-chromium-vpn-other",
+                ),
+                false,
+            ),
+            (base.replace("MacOS/Helium", "MacOS/Helium-Other"), false),
+            (format!("/bin/echo {base}"), false),
+        ] {
+            let p = procs::Proc {
+                pid: 123,
+                age: None,
+                cmd: command.clone(),
+            };
+            assert_eq!(!v.degraded_browsers(&[p]).is_empty(), expected, "{command}");
+        }
+    }
 }

@@ -8,6 +8,9 @@ Commands:
                               Requires autossh and BatchMode SSH access. Status makes
                               one bounded corp HTTPS probe; stop preserves the profile.
                               Start relaunches a quit browser while the tunnel is up.
+                              Missing VPN/CDP flags: status reports PIDs and hints;
+                              start warns, gracefully restarts only this VPN browser
+                              (windows close; profile/logins retained), then relaunches.
   ab --profile vpn --session <name> <args>
                               Use session-owned tabs in the running VPN profile (start it first).
   install                     Converge the npm global pin or print the required mise update.
@@ -139,7 +142,16 @@ no PAC or domain list. Only the user logs in. VPN uses the pinned Chrome for
 Testing from vega browser install unless optional "chromium" (an absolute
 binary path, e.g. /Applications/Helium.app/Contents/MacOS/Helium) or
 CDP_CHROMIUM selects another binary; "chromium" wins.
-VPN status reports browser_version from the running browser.
+Start also persists the SOCKS proxy in Default/Preferences while this dedicated
+profile is stopped, preserving other preferences. Bare macOS app-shim launches
+therefore retain that proxy; CDP and the other launch flags still require start.
+No writes to live Preferences or other profiles; invalid/symlink files fail closed.
+On an existing healthy browser without the persisted proxy, quit it once and run
+start to initialize it. This is a profile preference, not a managed browser policy.
+VPN status reports browser_version, proxy_persisted (null if unreadable), and
+degraded_browser_pids. Status never restarts anything. Start repairs missing
+proxy/CDP/safety flags only on the configured executable and exact VPN directory;
+it waits for graceful shutdown and never force kills a browser.
 Examples: vega browser vpn start; vega browser vpn status --json;
 vega browser ab --profile vpn --session corp-vpn-task tab new https://gitlab.cee.redhat.com
 vega browser vpn stop
