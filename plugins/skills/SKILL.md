@@ -14,13 +14,13 @@ Library skills live under `vega skills lib`:
 - `vega skills lib show NAME`: print a library skill, headed by its read-only dir in the library clone; relative paths resolve there. No install needed.
 - `vega skills lib install NAME... [-g]`: install from the library clone; its commit is the pin. Project scope copies into `.agents/skills` with a `.claude/skills` link; commit both and `skills-lock.json`. `-g` installs globally and records the name in `~/.config/vega/skills-global`.
 - `vega skills lib remove NAME... [-g]`: uninstall.
-- `vega skills lib list [-g]`: every skill the project (or machine) sees, one row each: origin (`library`, `own`, `upstream` per skills-lock.json, `local`, `link`, `broken`), agent dirs holding it, status (doctor's checks) and a suggested action (`keep`, a fix, `vega skills lib install NAME`, or `vega skills lib add OWNER -s NAME`). Changes nothing.
+- `vega skills lib list [-g]`: installed skills, origins, dirs, drift and suggested actions; changes nothing.
 - `vega skills lib sync`: clone or pull the library, restore the global set.
-- `vega skills lib doctor [--fix]`: drift, missing Claude links, broken links, and copies in pi/codex dirs (`~/.pi/agent/skills`, `~/.codex/skills`, project `.pi/skills`, `.codex/skills`) that shadow `.agents/skills` and load a skill twice; exit 1 on findings, each with a fix. `--fix` removes shadows that are links or identical copies; a differing copy (`shadow_differs`) is left for you to compare and remove.
+- `vega skills lib doctor [--fix]`: drift, missing Claude links and shadowing copies in pi/codex dirs; exit 1 on findings. `--fix` removes links and identical shadow copies; differing copies need manual comparison.
 - `vega skills lib add OWNER -s NAME...`: vendor skills into the library clone; never install from upstream directly.
 - `vega skills lib update [NAME...]`: re-vendor from the owners in the library's `skills-lock.json`.
 
-`add` and `update` commit in the clone, never push (run the printed `git -C <clone> push`), and refuse a dirty clone.
+`add` and `update` commit in the clone, never push (run the printed `git -C <clone> push`), and refuse a dirty clone. Libraries can provide an executable `scripts/vega-skills-regenerate` (for example, a wrapper running `scripts/readme-index`); it runs from the clone root without arguments after vendoring, before all changes are staged. Generator and commit failures report their output and leave changes staged; fix the failure, regenerate if needed, stage and commit by hand.
 
 The library remote is the first line of `~/.config/vega/skills-remote`; without it the index names the command that sets it.
 

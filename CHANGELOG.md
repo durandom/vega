@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 322 · 2026-12-07
+
+- feature: Skills libraries can provide an executable `scripts/vega-skills-regenerate`
+  to refresh generated files after `vega skills lib add` / `lib update`; its output
+  files are staged before committing. Generator and commit failures show their
+  output and preserve staged changes for manual recovery.
+
 ## 321 · 2026-12-07
 
 - feature: Cmd-] / Cmd-[ and Cmd-Alt-1…4 keep keyboard focus in the Cmd-K console when

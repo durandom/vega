@@ -217,7 +217,7 @@ pub fn slug(url: &str) -> String {
     url.to_string()
 }
 
-/// Runs git in `dir`; returns trimmed stdout, or stderr on failure.
+/// Runs git in `dir`; returns trimmed stdout, or full stdout and stderr on failure.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
@@ -229,7 +229,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        Err(last_line(&String::from_utf8_lossy(&out.stderr)))
+        Err(format!(
+            "git exited {}: {}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        )
+        .trim()
+        .to_string())
     }
 }
 

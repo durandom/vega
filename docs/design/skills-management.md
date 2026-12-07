@@ -424,8 +424,16 @@ and `.claude/skills/<name>` -> `../../.agents/skills/<name>`; the library vendor
 - `lib add OWNER -s NAME...` and `lib update [NAME...]` run `skills add OWNER --copy -s NAME --agent universal -y`
   in the clone (`universal` writes only `.agents/skills`), retry with `--full-depth` on failure, then commit
   (`Add NAME from OWNER`, `Update NAME from their owners`). They never push; the output names `git -C <clone> push`.
-  Refused on a dirty clone; a failed run resets the clone. `update` takes the owner from the clone's
+  Refused on a dirty clone; a failed vendoring run resets the clone. `update` takes the owner from the clone's
   `skills-lock.json`; skills the library owns (`skills/NAME`) have none (`not_vendored`).
 - Fixes in `doctor`/`list` name the new commands: `library_stale` is `vega skills lib update NAME` when the library
   vendors the skill (push the owner first), else `vega skills lib add OWNER -s NAME`; the `add to library` action is
   `vega skills lib add OWNER -s NAME`.
+
+Libraries may declare their regeneration step with an executable `scripts/vega-skills-regenerate`.
+`lib add` and `lib update` run it once, without arguments, from the library root after all vendoring
+succeeds. It can wrap any generators the library needs (for example, `scripts/readme-index`). All
+changes, including generated files, are staged before committing. A generator failure stops the
+commit and preserves staged changes with its stdout/stderr. A refused commit reports the full
+hook output and stages any hook edits too; recovery is to fix the failure, regenerate as needed,
+stage and commit by hand. Libraries without the script retain the ordinary vendoring/commit path.

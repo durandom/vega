@@ -1189,6 +1189,139 @@ printf '{{"version":1,"skills":{{"%s":{{"source":"%s"}}}}}}\n' "$n" "$o" > skill
     assert_eq!(fs::read_to_string(&log).unwrap(), before);
 }
 
+/// A fake vendor and an index check matching the library's real pre-commit
+/// contract: README must be regenerated from the vendored content before commit.
+fn regenerating_library(e: &Env) -> PathBuf {
+    let lib = e.library();
+    fs::create_dir_all(lib.join("scripts")).unwrap();
+    script(
+        &lib.join("scripts/vega-skills-regenerate"),
+        "/bin/cat .agents/skills/zed/SKILL.md > README.md",
+    );
+    e.git(&lib, &["add", "-A"]);
+    e.git(&lib, &["commit", "-qm", "generator"]);
+    let (out, stdout) = e.run(&["lib", "sync"]);
+    assert!(out.status.success(), "{stdout}");
+    script(
+        &e.clone().join(".git/hooks/pre-commit"),
+        r#"/usr/bin/cmp -s README.md .agents/skills/zed/SKILL.md || {
+  echo 'README index is stale; regenerate it'
+  echo 'index check refused the commit' >&2
+  exit 1
+}
+# Check the index too, not just the working copy.
+git diff --quiet -- README.md"#,
+    );
+    script(
+        &e.dir("bin/fake-skills"),
+        r#"/bin/mkdir -p .agents/skills/zed
+/bin/cp "$2/skills/zed/SKILL.md" .agents/skills/zed/SKILL.md
+printf '{"skills":{"zed":{"source":"%s"}}}\n' "$2" > skills-lock.json"#,
+    );
+    owner_repo(e)
+}
+
+#[test]
+fn add_and_update_regenerate_and_stage_before_commit() {
+    let e = Env::new();
+    let owner = regenerating_library(&e);
+    let o = owner.to_str().unwrap();
+    let (out, stdout) = e.with_engine(&["lib", "add", o, "-s", "zed"]);
+    assert!(out.status.success(), "{stdout}");
+    assert_eq!(e.git_status(&e.clone()), "");
+    let first = head(&e, &e.clone());
+    skill(&owner.join("skills/zed"), "zed", "New description.");
+    let (out, stdout) = e.with_engine(&["lib", "update"]);
+    assert!(out.status.success(), "{stdout}");
+    assert_ne!(head(&e, &e.clone()), first);
+    assert_eq!(e.git_status(&e.clone()), "");
+    assert_eq!(
+        fs::read(e.clone().join("README.md")).unwrap(),
+        fs::read(owner.join("skills/zed/SKILL.md")).unwrap(),
+    );
+}
+
+#[test]
+fn refused_commit_reports_full_hook_output_and_leaves_everything_staged() {
+    let e = Env::new();
+    let owner = regenerating_library(&e);
+    // Opt out of regeneration, as in libraries that have not adopted it yet.
+    e.git(&e.clone(), &["rm", "scripts/vega-skills-regenerate"]);
+    e.git(
+        &e.clone(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "remove generator",
+        ],
+    );
+    let before = head(&e, &e.clone());
+    let (out, stdout) = e.with_engine(&["lib", "add", owner.to_str().unwrap(), "-s", "zed"]);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("README index is stale; regenerate it"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("index check refused the commit"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("the changes are staged"), "{stdout}");
+    assert_eq!(head(&e, &e.clone()), before);
+    assert!(e
+        .git_status(&e.clone())
+        .contains("A  .agents/skills/zed/SKILL.md"));
+
+    // A hook that rewrites files must leave those edits staged as well.
+    e.git(&e.clone(), &["reset", "--hard", "HEAD"]);
+    script(
+        &e.clone().join(".git/hooks/pre-commit"),
+        "echo rewritten > README.md; echo hook-refused >&2; exit 1",
+    );
+    let (out, stdout) = e.with_engine(&["lib", "add", owner.to_str().unwrap(), "-s", "zed"]);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("hook-refused"), "{stdout}");
+    assert!(e.git_status(&e.clone()).contains("A  README.md"));
+    e.git(&e.clone(), &["diff", "--exit-code"]);
+}
+
+#[test]
+fn failed_generator_reports_output_and_preserves_staged_changes() {
+    let e = Env::new();
+    let owner = regenerating_library(&e);
+    script(
+        &e.clone().join("scripts/vega-skills-regenerate"),
+        "echo partial > README.md; echo generator-detail; echo generator-failed >&2; exit 1",
+    );
+    e.git(&e.clone(), &["add", "-A"]);
+    e.git(
+        &e.clone(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "failing generator",
+        ],
+    );
+    let before = head(&e, &e.clone());
+    let (out, stdout) = e.with_engine(&["lib", "add", owner.to_str().unwrap(), "-s", "zed"]);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    for message in [
+        "regenerate_failed",
+        "generator-detail",
+        "generator-failed",
+        "the changes are staged",
+    ] {
+        assert!(stdout.contains(message), "{stdout}");
+    }
+    assert_eq!(head(&e, &e.clone()), before);
+    assert!(e.git_status(&e.clone()).contains("A  README.md"));
+    e.git(&e.clone(), &["diff", "--exit-code"]);
+}
+
 #[test]
 fn add_and_update_usage() {
     let e = Env::new();

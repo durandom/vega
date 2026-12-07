@@ -93,35 +93,9 @@ const DOCTOR_HELP: &str = include_str!("../help/doctor.md");
 
 const LIST_HELP: &str = include_str!("../help/list.md");
 
-const ADD_HELP: &str = "\
-Usage: vega skills lib add OWNER -s NAME...
+const ADD_HELP: &str = include_str!("../help/add.md");
 
-Vendors skills from their owner repo into the library clone: runs `skills add
-OWNER --copy -s NAME --agent universal -y` there (lands in .agents/skills,
-recorded in its skills-lock.json), retrying with --full-depth when the skill is
-not found at the top levels, then commits. Never pushes: push the printed
-commit with `git -C <clone> push`. Refused on a dirty clone; on a failure the
-clone is reset to its commit. OWNER: owner/repo on GitHub, a git URL or a local
-path.
-
-Examples:
-  vega skills lib add kunchenguid/axi -s axi
-  vega skills lib add durandom/discord -s discord-search
-";
-
-const UPDATE_HELP: &str = "\
-Usage: vega skills lib update [NAME...]
-
-Re-vendors skills from the owner recorded in the library clone's
-skills-lock.json (all vendored skills without NAME), as `lib add` does, and
-commits the changes. Fixes `library_stale`. Never pushes: push the printed
-commit with `git -C <clone> push`. Refused on a dirty clone. Skills the library
-owns itself (skills/NAME) are not vendored and cannot be updated here.
-
-Examples:
-  vega skills lib update discord-search
-  vega skills lib update
-";
+const UPDATE_HELP: &str = include_str!("../help/update.md");
 
 const SKILL: &str = include_str!("../SKILL.md");
 
@@ -580,11 +554,43 @@ fn vendor(owner: Option<&str>, names: &[String]) -> Result<ExitCode, Failure> {
         };
         rows.push((name.clone(), owner.clone(), status));
     }
+    // A library may declare generators needed by its commit checks. Run once
+    // after all skills are vendored, from the library root, without arguments.
+    let regenerate = clone.join("scripts/vega-skills-regenerate");
+    let regeneration = if regenerate.exists() {
+        Command::new(&regenerate)
+            .current_dir(&clone)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("{} did not start ({e})", regenerate.display()))
+            .and_then(|out| {
+                if out.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} exited {}: {}\n{}",
+                        regenerate.display(),
+                        out.status,
+                        String::from_utf8_lossy(&out.stdout).trim(),
+                        String::from_utf8_lossy(&out.stderr).trim(),
+                    ))
+                }
+            })
+    } else {
+        Ok(())
+    };
     library::git(&clone, &["add", "-A"]).map_err(|e| {
         fail(
             "git_failed",
             format!("git add in {shown}: {e}"),
             "check the clone",
+        )
+    })?;
+    regeneration.map_err(|e| {
+        fail(
+            "regenerate_failed",
+            e,
+            format!("the changes are staged; fix scripts/vega-skills-regenerate in {shown}, rerun it, then git -C {shown} add -A and commit"),
         )
     })?;
     let staged = library::git(&clone, &["diff", "--cached", "--name-only"]).unwrap_or_default();
@@ -610,13 +616,16 @@ fn vendor(owner: Option<&str>, names: &[String]) -> Result<ExitCode, Failure> {
         Some(o) => format!("Add {changed} from {}", library::slug(o)),
         None => format!("Update {changed} from their owners"),
     };
-    library::git(&clone, &["commit", "-q", "-m", &subject]).map_err(|e| {
-        fail(
-            "git_failed",
-            format!("commit in {shown}: {e}"),
-            format!("the changes are staged; commit by hand: git -C {shown} commit"),
-        )
-    })?;
+    if let Err(e) = library::git(&clone, &["commit", "-q", "-m", &subject]) {
+        // Hooks can also rewrite files before refusing the commit. Preserve
+        // those edits alongside the vendored files for manual recovery.
+        let staging = library::git(&clone, &["add", "-A"]);
+        let hint = match staging {
+            Ok(_) => format!("the changes are staged; fix the hook failure and commit by hand: git -C {shown} commit"),
+            Err(e) => format!("restaging hook changes failed: {e}; run git -C {shown} add -A, then commit"),
+        };
+        return Err(fail("git_failed", format!("commit in {shown}: {e}"), hint));
+    }
     let at = library::head(&clone).unwrap_or_else(|| "?".into());
     println!("commit: {at} {}", cell(&subject));
     println!("help: not pushed; publish it: git -C {shown} push");
