@@ -28,8 +28,8 @@ Console keyboard/frame research (2026-12-07, installed `herdr.d.ts` and read-onl
 herdr-app `src/keys.rs`, `src/mods.rs`, `src/window.rs`): keys.json accepts only
 `global`, `terminal`, `layout:<name>` and `mod:<name>` sections. Layout overlays
 with terminals do not have an Overlay key context; `mod:<name>` covers the header,
-not the focused shell. Cmd-Alt-1…4 remains dedicated to console selection. Cmd-[ / Cmd-] dispatch
-console-prev/next through the opener: while its console is open they cycle machines
+not the focused shell. Cmd-Alt-1…9 remains dedicated to console selection. Cmd-[ / Cmd-] dispatch
+console-prev/next through the opener: while its console is open they cycle tabs
 regardless of keyboard focus; closed they run agent.prev/next.
 `nextCommand()` receives commands broadcast to shown copies of the named mod;
 only the opener listens, and session ownership prevents other copies acting.
@@ -50,3 +50,11 @@ replacement is redundant, and a window close does not explicitly restore focus
 as a modal overlay does. The focus-sensitive shortcut guard caused cycling to
 fall through to agent navigation after replacement lost keyboard focus.
 Header controls stop left mouse-down propagation; empty header space can drag.
+
+Console tabs (2026-12-08): console.js discovers host-local labelled inventories on
+open and allocates numbered slots under the same host lock. The machine picker is
+a separate popup rendered by the same header mod; it closes before console replacement.
+Both opener mods already short-circuit init/render on consoleMachine, including the
+picker. Console resize presets stay local to console.js because their dimensions and
+popup close-before-open lifecycle differ from project windows; no new shipped helper
+or staging file is needed. The same file is copied into vega by config apply/check-mods.

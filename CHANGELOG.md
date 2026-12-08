@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 326 · 2026-12-08
+
+- feature: Cmd-K console + adds independent machine shells; tabs are rediscovered
+  from host labels across Macs. Tab × ends its shell, keeping at least one tab.
+  Cmd-Alt-1…9 selects tabs and Cmd-[ / Cmd-] cycles them. Shrink/grow buttons
+  remember the console size; popup tab changes and resize retain terminal focus.
+  Reapply herdr-app.vega, herdr-app.vega-window-tabs, herdr-app.keys and profiles.
+
 ## 325 · 2026-12-08
 
 - feature: Windows relay startup allows up to 60 seconds for Task Scheduler and

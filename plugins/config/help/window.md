@@ -18,22 +18,26 @@ otherwise it raises it. A closed profile opens with its labelled terminals reuse
 Requires vega-window-tabs; reapply profiles after upgrading its mod. Toggle is queued
 in the app, so CLI success means the request was accepted, not an observed focus change.
 
-Cmd-K toggles an in-window console overlay (not a profile). Apply herdr-app.vega,
+Cmd-K toggles a console popup over the current layout. Apply herdr-app.vega,
 herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles after upgrading.
-Small tabs select proteus/ganymede/puck/rhea; io is excluded until herdr-core #437.
-It reuses the same labelled hc keep shell on each machine, including old profile shells,
-from any Mac. Python 3 and hc are required on the selected machine.
-Cmd-Alt-1…4 selects proteus/ganymede/puck/rhea while the console is open; these keys
-do nothing when closed. Cmd-] / Cmd-[ cycles machines while the console is open,
-regardless of focus; closed, it runs agent.next / agent.prev. Normal Cmd-1…9 and space keys stay unchanged.
-New shells start in the selected machine's HOME; existing live shells keep their directory.
-Cmd-K, × or a click beside it closes it. Esc stays with the terminal.
-The console is a popup at the top center, 80% width / half height, with keyboard focus.
-It cannot be dragged; the draggable window variant (CONSOLE_KIND = "window" in console.js)
-needs a click to type until herdr-app #781. No slide animation.
-The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
-has a themed border, rounded corners and shadow. Terminal opacity inherits the window's
-settings and cannot be set independently by an overlay. Keep survives client loss, not shell exit/reboot.
-The separate console profile and optional global Karabiner rule are no longer shipped.
-Close a previously applied console window and manually disable its Karabiner rule.
-Existing homes and local overrides are retained. Customize Cmd-K in herdr-app/keys.json.
+On open it discovers labelled console shells on proteus/ganymede/puck/rhea, ordered
+by machine then slot number, from any Mac. io awaits herdr-core #437. Python 3 and hc
+are required. Unavailable hosts are reported; reopen to retry discovery.
++ opens a machine dropdown; choosing adds a new independent hc keep shell, including
+multiple shells per host. The first uses vega.window.slot=<machine>-shell; later ones
+use <machine>-shell-<n>, all with vega.window=console. Host locking serializes allocation.
+An empty inventory starts one default shell. Tab × immediately ends that shell; at least
+one tab stays. Cmd-Alt-1…9 selects tab N, Cmd-] / Cmd-[ cycles tabs while open, regardless
+of focus. Closed, numbered keys do nothing and brackets run agent.next / agent.prev.
+New shells start in HOME; existing shells keep their directory. Keep survives client
+loss, not shell exit/reboot. Ordinary Cmd-1…9 and space keys stay unchanged.
+Shrink/grow buttons step through Compact, Normal (80% width / half height), Large and
+Near full. Tooltips show the next size, ends are disabled, and size persists locally.
+Cmd-K, header × or clicking beside closes the popup without ending shells. Esc stays
+with the terminal. Switching, adding, ending and resizing retain popup terminal focus.
+The popup cannot drag; CONSOLE_KIND = "window" in console.js keeps draggable keyed
+placement but needs a click to type until herdr-app #781. No slide animation.
+The header uses theme colors; terminal opacity inherits the current window settings.
+The separate console profile/Karabiner rule are removed. Close old console windows
+and manually disable old Karabiner rules; existing homes/local overrides are retained.
+Customize Cmd-K in herdr-app/keys.json.

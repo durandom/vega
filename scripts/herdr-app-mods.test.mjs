@@ -3422,304 +3422,202 @@ test('profile toggle minimizes only an active visible window and otherwise raise
   assert.equal(h.calls[0][1], 'herdr-app');
 });
 
-for (const name of ['vega', 'vega-window-tabs']) test(`${name} console toggles inside this window and preserves terminal Esc`, async () => {
-  const h = load(name, {consoleKind: 'window'});
-  let overlaySequence = 0;
-  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `console-${++overlaySequence}`; };
-  h.api.exec = async (...args) => {
-    h.calls.push(['exec', ...args]);
-    const machine = args[1].at(-1);
-    return {code: 0, stdout: JSON.stringify({address: `${machine}/t7`})};
-  };
-  h.state.set('vega.console.machine', 'io'); // Stale/disallowed preferences are ignored.
-  await h.api.toggleConsole(name);
-  const spec = h.calls.find(c => c[0] === 'open')[1];
-  assert.equal(spec.kind, 'window');
-  assert.equal(spec.key, 'vega-console');
-  assert(!('frame' in spec), 'native themed overlay frame stays enabled');
-  assert(!('at' in spec), 'first window centers; its key preserves dropped placement');
-  assert(!h.calls.some(c => c[0] === 'run' && c[1] === 'pane.focus'), 'pane.focus cannot target overlay terminals until herdr-app #781');
-  assert.equal(spec.width, 0.8);
-  assert.equal(spec.height, 0.5);
-  assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
-  assert.equal(spec.layout.children[0].content.mod, name);
-  assert(!('terminal_opacity' in spec.layout), 'overlay cannot override window terminal opacity');
-  const call = h.calls.find(c => c[0] === 'exec');
-  assert.equal(call[1], 'python3');
-  assert.equal(call[3].on, 'proteus');
-  h.setProps({...spec.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
-  h.mod.init(spec.layout.children[0].content.props, h.cx);
-  assert.equal(h.commands.length, 0, 'header copies never consume the opener command queue');
-  h.api.theme = () => ({background: 'surface', foreground: 'text', raised: 'pill', accent: 'accent', border: 'border', dim: 'dim'});
-  h.api.terminals = () => [{address: 'ganymede/t1', labels: {'vega.host': '♃'}}];
-  const header = h.render();
-  assert.equal(header.bgValue, 'surface');
-  assert.equal(header.text_colorValue, 'text');
-  assert.equal(header.items.find(x => x.idValue === 'console-proteus').bgValue, 'pill');
-  assert(texts(header).includes('♃ ganymede'));
-  for (let i = 1; i <= 4; i++) assert(texts(header).includes(`⌘⌥${i}`));
-  assert.equal(header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-')).length, 5);
-  assert(!header.handlers.on_key_down, 'Esc is forwarded by the layout overlay to the terminal');
-  assert(texts(header).includes('⌘[ / ⌘]'));
-  for (const control of header.items.filter(x => typeof x.idValue === 'string' && x.idValue.startsWith('console-'))) {
-    const before = h.calls.length;
-    control.handlers['on_mouse_down:left']({}, h.cx);
-    assert.deepEqual(h.calls.slice(before), [['stop']], 'header controls prevent window dragging');
-  }
-  // Real overlay headers have their own JS runtime/session, sharing only herdr state.
-  const copy = load(name);
-  copy.api.shared = h.api.shared;
-  copy.api.setShared = h.api.setShared;
-  copy.api.exec = h.api.exec;
-  copy.api.openOverlay = h.api.openOverlay;
-  copy.api.closeOverlay = h.api.closeOverlay;
-  copy.setProps({...spec.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
-  copy.mod.init(spec.layout.children[0].content.props, copy.cx);
-  assert.equal(copy.commands.length, 0);
-  copy.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
-  await h.flush();
-  assert.equal(h.calls.filter(c => c[0] === 'open').at(-1)[1].layout.children[1].content.terminal, 'ganymede/t7');
-  assert.equal(h.state.get('vega.console.machine'), 'ganymede');
-  // Replacing a tab closes its old header asynchronously; it must not clear the new state.
-  h.mod.close();
-  assert(h.state.get('vega.console.overlay'));
-  await h.api.toggleConsole(name);
-  assert.equal(h.state.get('vega.console.overlay'), null);
-  assert.equal(h.calls.at(-1)[0], 'close');
-  await h.api.toggleConsole(name);
-  const last = h.calls.filter(c => c[0] === 'open').at(-1)[1];
-  assert.equal(last.layout.children[1].content.terminal, 'ganymede/t7');
-  h.setProps({...last.layout.children[0].content.props, overlay: h.state.get('vega.console.overlay').id});
-  h.render().items.find(x => x.idValue === 'console-close').handlers.on_click({}, h.cx);
-  assert.equal(h.state.get('vega.console.overlay'), null);
-  assert.equal(h.calls.at(-1)[0], 'close');
-});
-
-for (const name of ['vega', 'vega-window-tabs']) test(`${name} console machine keys use the opener queue and ignore closed consoles`, async () => {
-  const h = load(name);
-  h.api.exec = async (...args) => {
-    if (args[0] !== 'python3' || !String(args[1][1]).includes('console-shell.lock')) return {code: 0, stdout: '{}'};
-    h.calls.push(['shell', args[1].at(-1)]);
-    return {code: 0, stdout: JSON.stringify({address: `${args[1].at(-1)}/t7`})};
-  };
-  h.mod.init({}, h.cx);
-  const command = async key => {
-    h.commands.shift()(key);
-    await new Promise(resolve => setImmediate(resolve));
-    await h.flush();
-  };
-  await command('console-2');
-  assert(!h.calls.some(c => c[0] === 'shell'), 'closed console keys do not start shells');
-  await command('console');
-  for (const [key, machine] of [['console-2', 'ganymede'], ['console-3', 'puck'], ['console-4', 'rhea'], ['console-1', 'proteus']]) {
-    await command(key);
-    assert.equal(h.state.get('vega.console.machine'), machine);
-  }
-  const count = h.calls.filter(c => c[0] === 'shell').length;
-  await command('console-1');
-  assert.equal(h.calls.filter(c => c[0] === 'shell').length, count, 'active key does not reopen the overlay');
-  await command('console');
-  await command('console-3');
-  assert.equal(h.calls.filter(c => c[0] === 'shell').length, count);
-  const keys = JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json', import.meta.url))).global;
-  for (let i = 1; i <= 4; i++) {
-    assert.equal(keys[`cmd-alt-${i}`], `vega.console-${i}`);
-    assert.equal(keys[`cmd-${i}`], `tab.select:${i}`);
-  }
-  assert.equal(keys['cmd-alt-['], 'space.prev');
-  assert.equal(keys['cmd-alt-]'], 'space.next');
-});
-
-for (const name of ['vega', 'vega-window-tabs']) test(`${name} machine keys cycle the open console despite missing or lost focus`, async () => {
-  const h = load(name, {consoleKind: 'window'});
-  let overlay = 0, focus = null;
-  const windows = new Map();
-  h.api.focused = () => focus;
-  // Real keyed replacement removes the old copy, retains placement, and leaves
-  // keyboard focus on the underlying pane (window kind does not auto-focus).
-  h.api.openOverlay = spec => {
-    h.calls.push(['open', spec]);
-    const old = windows.get(spec.key), id = `overlay-${++overlay}`;
-    windows.set(spec.key, {id, place: old?.place ?? 'center'});
-    focus = {pane: 'p1', terminal: 't1'};
-    if (old) h.api.consoleClosed(old.id);
-    return id;
-  };
-  h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
-    ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
-  h.mod.init({}, h.cx);
-  const command = async key => {
-    h.commands.shift()(key);
-    await new Promise(resolve => setImmediate(resolve));
-    await h.flush();
-  };
-  const fallback = async () => {
-    for (const direction of ['next', 'prev']) {
-      const count = h.calls.filter(c => c[0] === 'open').length;
-      await command(`console-${direction}`);
-      assert.deepEqual(h.calls.at(-1), ['run', `agent.${direction}`]);
-      assert.equal(h.calls.filter(c => c[0] === 'open').length, count);
-    }
-  };
-  await fallback();
-  await command('console');
-  assert.deepEqual(focus, {pane: 'p1', terminal: 't1'}, 'Cmd-K leaves keyboard focus alone');
-  windows.get('vega-console').place = {x: 100, y: 120}; // User dragged the console.
-  // Consecutive presses work without a click after Cmd-K or each replacement.
-  for (const [direction, machine] of [['prev', 'rhea'], ['next', 'proteus'],
-    ['next', 'ganymede'], ['next', 'puck'], ['next', 'rhea'], ['next', 'proteus']]) {
-    const before = h.calls.length;
-    await command(`console-${direction}`);
-    assert.equal(h.state.get('vega.console.machine'), machine);
-    assert(!h.calls.slice(before).some(c => c[0] === 'run'), 'no agent navigation or ineffective pane.focus');
-    assert(!h.calls.slice(before).some(c => c[0] === 'close'), 'same key replaces in place without an extra close');
-    assert.equal(h.calls.findLast(c => c[0] === 'open')[1].key, 'vega-console');
-    assert.equal(windows.size, 1);
-    assert.deepEqual(windows.get('vega-console').place, {x: 100, y: 120});
-    assert.equal(windows.get('vega-console').id, h.state.get('vega.console.overlay').id);
-  }
-  for (const value of [null, {pane: 'p1', terminal: 'proteus/t7'},
-    {pane: null, terminal: 'other/t7'}, {pane: null, terminal: null},
-    {pane: null, terminal: 't7'}, {pane: null, terminal: 'proteus/t7'}]) {
-    for (const [key, machine] of [['console-2', 'ganymede'], ['console-1', 'proteus'],
-      ['console-next', 'ganymede'], ['console-prev', 'proteus']]) {
-      focus = value;
-      const before = h.calls.length;
-      await command(key);
-      assert.equal(h.state.get('vega.console.machine'), machine);
-      assert(!h.calls.slice(before).some(c => c[0] === 'run'));
-    }
-  }
-  const state = h.state.get('vega.console.overlay');
-  h.state.set('vega.console.overlay', {...state, session: 'another-opener'});
-  await fallback();
-  h.state.set('vega.console.overlay', state);
-  await command('console');
-  h.api.focused = () => ({pane: null, terminal: state.terminal});
-  await fallback(); // Closed, even if focused() still reports its former terminal.
-  const keys = JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json', import.meta.url))).global;
-  assert.equal(keys['cmd-]'], 'vega.console-next');
-  assert.equal(keys['cmd-['], 'vega.console-prev');
-});
-
-for (const name of ['vega', 'vega-window-tabs']) test(`${name} popup console drops from the top and replaces itself on machine switch`, async () => {
-  const h = load(name);
-  let overlay = 0;
-  h.api.openOverlay = spec => { h.calls.push(['open', spec]); return `popup-${++overlay}`; };
-  // Real close runs the header copy's close(), which reports consoleClosed.
+function consoleRuntime(name, kind = 'popup', initial = []) {
+  const h = load(name, {consoleKind: kind}), hosts = new Map(); let seq = 0;
+  for (const tab of initial) hosts.set(tab.machine, [...(hosts.get(tab.machine) ?? []), tab]);
+  h.api.openOverlay = spec => { const id = `overlay-${++seq}`; h.calls.push(['open', spec, id]); return id; };
   h.api.closeOverlay = id => { h.calls.push(['close', id]); h.api.consoleClosed(id); };
-  h.api.exec = async (...args) => ({code: 0, stdout: args[0] === 'python3'
-    ? JSON.stringify({address: `${args[1].at(-1)}/t7`}) : '{}'});
-  h.mod.init({}, h.cx);
-  const command = async key => {
-    h.commands.shift()(key);
-    await new Promise(resolve => setImmediate(resolve));
-    await h.flush();
+  h.api.exec = async (bin, args, options) => {
+    if (bin !== 'python3') return {code:0,stdout:'{}'};
+    const [, , machine, action, requested] = args;
+    assert.equal(options.on, machine);
+    h.calls.push(['host', machine, action, requested]);
+    let rows = hosts.get(machine) ?? [], slot = requested;
+    if (action === 'add' || (action === 'ensure' && !rows.some(t => t.slot === slot))) {
+      const number = action === 'add' ? Math.max(0, ...rows.map(t => t.number)) + 1 : 1;
+      if (action === 'add') slot = `${machine}-shell${number > 1 ? `-${number}` : ''}`;
+      rows = [...rows, {machine,slot,number,address:`${machine}/t${rows.length + 7}`}];
+    }
+    if (action === 'close') rows = rows.filter(t => t.slot !== slot);
+    hosts.set(machine, rows);
+    return {code:0,stdout:JSON.stringify({tabs:rows,slot})};
   };
-  await command('console');
-  const spec = h.calls.findLast(c => c[0] === 'open')[1];
-  assert.equal(spec.kind, 'popup');
-  assert.equal(spec.at, 'top');
-  assert.equal(spec.offset, 0);
-  assert.equal(spec.frame, 'none');
-  assert.equal(spec.width, 0.8);
-  assert.equal(spec.height, 0.5);
-  assert.equal(spec.layout.children[1].content.terminal, 'proteus/t7');
-  assert(!h.calls.some(c => c[0] === 'close'));
-  await command('console-next');
-  assert.equal(h.state.get('vega.console.machine'), 'ganymede');
-  // Close the old popup before opening the new one: a later close hands the
-  // keyboard to the new popup's frame instead of its terminal (herdr-app).
-  const closeAt = h.calls.findIndex(c => c[0] === 'close' && c[1] === 'popup-1');
-  const openAt = h.calls.findLastIndex(c => c[0] === 'open');
-  assert(closeAt >= 0 && closeAt < openAt, 'old popup closes before the new one opens');
-  assert.equal(h.state.get('vega.console.overlay').id, 'popup-2');
-  await command('console');
-  assert.deepEqual(h.calls.at(-1), ['close', 'popup-2']);
-  assert.equal(h.state.get('vega.console.overlay'), null);
+  const header = () => {
+    const s = h.state.get('vega.console.overlay');
+    h.setProps({consoleMachine:s.machine,overlay:s.id}); return h.render();
+  };
+  const click = async id => { withId(header(), id).handlers.on_click({}, h.cx); await h.flush(); };
+  const add = async machine => {
+    await click('console-add'); const [,spec,id] = h.calls.findLast(c => c[0] === 'open');
+    h.setProps({...spec.props,overlay:id});
+    withId(h.render(), `console-add-${machine}`).handlers.on_click({},h.cx); await h.flush();
+  };
+  return Object.assign(h, {hosts,header,click,add,command:async command => {h.api.consoleCommand(command,name,h.cx);await h.flush();}});
+}
+const consoleTab = (machine, number = 1) => ({machine,number,slot:`${machine}-shell${number > 1 ? `-${number}` : ''}`,address:`${machine}/t${number}`});
+for (const name of ['vega','vega-window-tabs']) for (const kind of ['popup','window']) {
+  test(`${name} ${kind} console discovers, adds, cycles, selects and ends independent shells`, async () => {
+    const h = consoleRuntime(name,kind,[consoleTab('rhea'),consoleTab('proteus',2),consoleTab('proteus')]);
+    await h.api.toggleConsole(name);
+    let s = h.state.get('vega.console.overlay');
+    assert.deepEqual(Array.from(s.tabs,t=>t.slot),['proteus-shell','proteus-shell-2','rhea-shell']);
+    assert.equal(s.slot,'proteus-shell');
+    assert.deepEqual(h.calls.filter(c=>c[0]==='host').map(c=>c[1]),['proteus','ganymede','puck','rhea']);
+    assert(!h.calls.some(c=>c[2]==='ensure'));
+    await h.add('proteus');
+    assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-3');
+    await h.command('console-next');assert.equal(h.state.get('vega.console.overlay').slot,'rhea-shell');
+    await h.command('console-next');assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell');
+    await h.command('console-prev');assert.equal(h.state.get('vega.console.overlay').slot,'rhea-shell');
+    await h.command('console-2');assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-2');
+    await h.command('console-9');assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-2');
+    await h.click('console-end-proteus-shell');
+    assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-2');
+    await h.click('console-end-proteus-shell-2');
+    assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-3');
+    await h.click('console-end-rhea-shell');
+    const before = h.calls.filter(c=>c[0]==='host').length;
+    await h.click('console-end-proteus-shell-3');
+    assert.equal(h.calls.filter(c=>c[0]==='host').length,before,'last shell is protected');
+    const other = consoleRuntime(name,kind,Array.from(h.hosts.values()).flat());
+    await other.api.toggleConsole(name);
+    assert.equal(other.state.get('vega.console.overlay').slot,'proteus-shell-3','second Mac discovers labels');
+    await h.api.toggleConsole(name);await h.command('console-next');await h.command('console-prev');
+    assert.deepEqual(h.calls.filter(c=>c[0]==='run').map(c=>c[1]),['agent.next','agent.prev']);
+  });
+  test(`${name} ${kind} console resize persists and preserves replacement focus ordering`, async () => {
+    const h = consoleRuntime(name,kind,[consoleTab('proteus'),consoleTab('puck')]);
+    await h.api.toggleConsole(name);
+    assert.match(withId(h.header(),'console-grow').tooltipValue,/Large/);
+    await h.click('console-grow'); assert.equal(h.storage.get('console-size'),'Large');
+    assert.equal(h.calls.findLast(c=>c[0]==='open')[1].height,0.7);
+    await h.click('console-grow'); assert.equal(h.storage.get('console-size'),'Near full');
+    let count=h.calls.length;await h.click('console-grow');assert.equal(h.calls.length,count+1);
+    await h.command('console-next');assert.equal(h.calls.findLast(c=>c[0]==='open')[1].width,0.95);
+    for(let i=0;i<3;i++)await h.click('console-shrink');
+    assert.equal(h.storage.get('console-size'),'Compact');
+    count=h.calls.length;await h.click('console-shrink');assert.equal(h.calls.length,count+1);
+    const opens = h.calls.filter(c=>c[0]==='open');
+    for(let i=1;i<opens.length;i++) {
+      if(kind==='popup') assert.deepEqual(h.calls[h.calls.indexOf(opens[i])-1],['close',opens[i-1][2]]);
+      else assert.equal(h.calls.filter(c=>c[0]==='close').length,0);
+    }
+    for(const [,spec] of opens) {
+      assert.equal(spec.kind,kind);assert.equal(spec.key,'vega-console');
+      if(kind==='popup')assert.equal(spec.at,'top');else assert(!('at' in spec));
+    }
+    for(const node of elements(h.header()).filter(n=>n.handlers?.on_click)) assert(node.handlers.on_mouse_down);
+    const restart=consoleRuntime(name,kind,[consoleTab('proteus')]);restart.storage.set('console-size','Large');
+    await restart.api.toggleConsole(name);assert.equal(restart.calls.findLast(c=>c[0]==='open')[1].height,0.7);
+  });
+}
+test('console dropdown and ending shells close before replacement receives keyboard focus', async () => {
+  const h=consoleRuntime('vega-window-tabs');await h.api.toggleConsole('vega-window-tabs');
+  await h.add('rhea');
+  assert.deepEqual(h.calls.filter(c=>['open','close'].includes(c[0])).map(c=>[c[0],c[0]==='open'?c[2]:c[1]]),[
+    ['open','overlay-1'],['open','overlay-2'],['close','overlay-2'],['close','overlay-1'],['open','overlay-3']]);
+  await h.click('console-end-rhea-shell');
+  assert.deepEqual(h.calls.filter(c=>['open','close'].includes(c[0])).slice(-2).map(c=>c[0]),['close','open']);
+  await h.click('console-add');await h.api.toggleConsole('vega-window-tabs');
+  assert.equal(h.state.get('vega.console.overlay'),null);
+  assert.deepEqual(h.calls.filter(c=>c[0]==='close').slice(-2).map(c=>c[1]),['overlay-5','overlay-4'],'Cmd-K also dismisses the machine picker');
 });
-test('console cancellation, layout closure, and errors are retryable', async () => {
-  const h = load('vega-window-tabs', {consoleKind: 'window'});
-  let finish;
-  h.api.exec = () => new Promise(resolve => { finish = resolve; });
-  const pending = h.api.toggleConsole('vega-window-tabs');
+test('console cancellation, stale controls, failed discovery and retries', async () => {
+  const c=consoleRuntime('vega-window-tabs');let release;
+  const wait=new Promise(r=>{release=r;});c.api.exec=()=>wait;
+  const task=c.api.toggleConsole('vega-window-tabs');await c.api.toggleConsole('vega-window-tabs');
+  release({code:1,stderr:'offline'});await task;
+  assert.equal(c.state.get('vega.console.overlay'),null);assert(!c.calls.some(c=>c[0]==='open'));
+  const e=consoleRuntime('vega-window-tabs'),real=e.api.exec;e.api.exec=async()=>({code:1,stderr:'offline'});
+  await e.api.toggleConsole('vega-window-tabs');assert.equal(e.state.get('vega.console.overlay'),null);assert(e.calls.some(c=>c[0]==='toast'));
+  e.api.exec=real;await e.api.toggleConsole('vega-window-tabs');assert(e.state.get('vega.console.overlay'));
+  const old=e.header();await e.api.toggleConsole('vega-window-tabs');await e.api.toggleConsole('vega-window-tabs');
+  withId(old,'console-close').handlers.on_click({},e.cx);assert(e.state.get('vega.console.overlay'),'stale close cannot dismiss replacement');
+});
+test('console reports partial discovery and failed adds without losing existing shells', async () => {
+  const h=consoleRuntime('vega-window-tabs','popup',[consoleTab('proteus')]),real=h.api.exec;
+  h.api.exec=async (...args)=>args[1][2]==='puck' ? {code:1,stderr:'offline'} : real(...args);
   await h.api.toggleConsole('vega-window-tabs');
-  finish({code: 0, stdout: '{"address":"proteus/t7"}'});
-  await pending;
-  assert.equal(h.calls.length, 0, 'closing during connect must not reopen when it completes');
-  h.api.exec = async () => ({code: 1, stderr: 'offline'});
-  await h.api.toggleConsole('vega-window-tabs');
-  assert.equal(h.state.get('vega.console.overlay'), null);
-  assert.match(h.calls.at(-1)[1].body, /offline/);
-  h.api.exec = async () => ({code: 0, stdout: '{"address":"proteus/t7"}'});
-  h.api.openOverlay = spec => {
-    h.calls.push(['open', spec]); return 'fallback';
+  assert.equal(h.state.get('vega.console.overlay').tabs.length,1);
+  assert(h.calls.some(c=>c[0]==='toast'&&c[1].body.includes('puck')));
+  const old=h.state.get('vega.console.overlay').id;
+  await h.add('puck');assert.equal(h.state.get('vega.console.overlay').id,old);
+  h.api.exec=real;await h.add('puck');assert.equal(h.state.get('vega.console.overlay').tabs.length,2);
+  let release;const wait=new Promise(r=>{release=r;});h.api.exec=()=>wait;
+  const pending=h.add('proteus');await new Promise(r=>setImmediate(r));
+  const state=h.state.get('vega.console.overlay');assert(state.busy);
+  h.api.consoleCommand('console-next','vega-window-tabs',h.cx);assert.equal(h.state.get('vega.console.overlay').slot,state.slot);
+  await h.api.toggleConsole('vega-window-tabs');release({code:1,stderr:'offline'});await pending;
+  assert.equal(h.state.get('vega.console.overlay'),null,'closing during add never reopens console');
+});
+test('console keys cover nine tabs', () => {
+  const keys=JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json',import.meta.url))).global;
+  for(let i=1;i<=9;i++)assert.equal(keys[`cmd-alt-${i}`],`vega.console-${i}`);
+  assert.equal(keys['cmd-]'],'vega.console-next');assert.equal(keys['cmd-['],'vega.console-prev');
+});
+for (const name of ['vega', 'vega-window-tabs']) test(`${name} opener routes nine tab shortcuts, header copies never listen`, async () => {
+  const h=consoleRuntime(name,'popup',Array.from({length:9},(_,i)=>consoleTab('proteus',i+1)));
+  h.mod.init({},h.cx);
+  const command=async key=>{
+    h.commands.shift()(key);await new Promise(r=>setImmediate(r));await h.flush();
   };
-  await h.api.toggleConsole('vega-window-tabs');
-  const spec = h.calls.findLast(c => c[0] === 'open')[1];
-  assert.equal(spec.kind, 'window');
-  h.setProps({...spec.layout.children[0].content.props, overlay: 'fallback'});
-  h.mod.close(); // Layout change or terminal exit: no stale toggle id.
-  assert.equal(h.state.get('vega.console.overlay'), null);
-  await h.api.toggleConsole('vega-window-tabs');
-  assert.equal(h.calls.at(-1)[0], 'open');
-  const opens = h.calls.filter(c => c[0] === 'open').length;
-  h.api.exec = () => new Promise(resolve => { finish = resolve; });
-  h.render().items.find(x => x.idValue === 'console-ganymede').handlers.on_click({}, h.cx);
-  h.mod.close(); // Layout closure while another machine is connecting cancels that open too.
-  finish({code: 0, stdout: '{"address":"ganymede/t8"}'});
-  await h.flush();
-  assert.equal(h.state.get('vega.console.overlay'), null);
-  assert.equal(h.calls.filter(c => c[0] === 'open').length, opens);
+  await command('console-9');assert(!h.calls.some(c=>c[0]==='host'));
+  await command('console');
+  for(let i=1;i<=9;i++) {
+    await command(`console-${i}`);
+    assert.equal(h.state.get('vega.console.overlay').slot,consoleTab('proteus',i).slot);
+  }
+  h.header();const listeners=h.commands.length;h.newCopy().init({consoleMachine:"proteus"},h.cx);assert.equal(h.commands.length,listeners);
+  await command('console-prev');assert.equal(h.state.get('vega.console.overlay').slot,'proteus-shell-8');
+  await command('console');await command('console-9');assert.equal(h.state.get('vega.console.overlay'),null);
+  const keys=JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json',import.meta.url))).global;
+  for(let i=1;i<=9;i++)assert.equal(keys[`cmd-${i}`],`tab.select:${i}`);
+  assert.equal(keys['cmd-alt-['],'space.prev');assert.equal(keys['cmd-alt-]'],'space.next');
 });
 
-test('console shell helper reuses host-local labels, keeps new shells, and locks across clients', () => {
-  const h = load('vega-window-tabs');
-  const script = vm.runInContext('consoleShell', h.api);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vega-console-'));
+test('console host helper allocates slots, rediscovers labels, locks and kills the requested shell', () => {
+  const h=load('vega-window-tabs'),script=vm.runInContext('consoleShell',h.api);
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vega-console-'));
   try {
-    fs.writeFileSync(path.join(dir, 'hc'), `#!/usr/bin/env python3
+    fs.writeFileSync(path.join(dir,'hc'),`#!/usr/bin/env python3
 import json,pathlib,sys
 root=pathlib.Path(__file__).parent
 args=sys.argv[1:]
 with (root/'calls').open('a') as f: f.write(json.dumps(args)+'\\n')
-assert args.count('--label')==2
-assert 'vega.window=console' in args and 'vega.window.slot=proteus-shell' in args
-state=root/'terms'
-rows=json.loads(state.read_text()) if state.exists() else []
-if args[0]=='ls': print(json.dumps({'terminals':rows}))
+p=root/'terms'
+rows=json.loads(p.read_text()) if p.exists() else []
+if args[0]=='ls':
+ assert args==['ls','--json','--label','vega.window=console']
+ print(json.dumps({'terminals':rows}))
+elif args[0]=='run':
+ assert '--keep' in args and '--no-parent' in args and '--no-notify' in args
+ assert args[args.index('--cwd')+1]==str(pathlib.Path.home())
+ assert args[-1]=='--'
+ labels=dict(x.split('=',1) for i,x in enumerate(args) if i and args[i-1]=='--label')
+ row={'address':'t'+str(len(rows)+7),'state':'live','labels':labels}
+ rows.append(row);p.write_text(json.dumps(rows));print(json.dumps(row))
 else:
- assert args[0]=='run' and '--keep' in args and '--no-parent' in args and '--no-notify' in args
- assert args[args.index('--cwd')+1]==str(pathlib.Path.home()), 'new shells start in HOME'
- assert args[-1]=='--', 'no argv: let the machine choose its shell'
- row={'address':'t7','state':'live'}
- state.write_text(json.dumps([row])); print(json.dumps(row))
-`, {mode: 0o755});
-    const env = {...process.env, HOME: dir, PATH: `${dir}:${TEST_PATH}`};
-    const run = () => spawnSync('python3', ['-c', script, 'proteus'], {env, encoding: 'utf8'});
-    let result = run();
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).address, 'proteus/t7');
-    result = run();
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).address, 'proteus/t7');
-    let calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
-    assert.equal(calls.filter(c => c[0] === 'run').length, 1);
-    // Foreign inventory rows must never substitute another machine's shell.
-    fs.writeFileSync(path.join(dir, 'terms'), JSON.stringify([{address:'other/t9',state:'live'}]));
-    assert.equal(run().status, 0);
-    fs.writeFileSync(path.join(dir, 'terms'), JSON.stringify([{address:'t7',state:'live'},{address:'t8',state:'live'}]));
-    result = run();
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Multiple console shells/);
-    // A second client cannot get past the host lock to create another shell.
-    const locked = spawnSync('python3', ['-c', `import fcntl,pathlib,subprocess,sys
+ assert args[0]=='kill'
+ rows=[r for r in rows if r['address']!=args[1]];p.write_text(json.dumps(rows))
+`,{mode:0o755});
+    const env={...process.env,HOME:dir,PATH:`${dir}:${TEST_PATH}`};
+    const invoke=(action='ensure',slot='proteus-shell')=>spawnSync('python3',['-c',script,'proteus',action,slot],{env,encoding:'utf8'});
+    const run=(action,slot)=>{const r=invoke(action,slot);assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};
+    assert.equal(run().tabs[0].address,'proteus/t7');assert.equal(run().tabs.length,1);
+    assert.equal(run('add').slot,'proteus-shell-2');assert.equal(run('add').slot,'proteus-shell-3');
+    assert.equal(run('list').tabs.length,3);assert.equal(run('close','proteus-shell-2').tabs.length,2);
+    assert.equal(run('add').slot,'proteus-shell-4');
+    assert.equal(invoke('ensure','io-shell').status,1);
+    let rows=JSON.parse(fs.readFileSync(path.join(dir,'terms')));rows.push({...rows[0],address:'other/t99'});
+    fs.writeFileSync(path.join(dir,'terms'),JSON.stringify(rows));assert.equal(run('list').tabs.length,3);
+    rows.push({...rows[0],address:'t99'});fs.writeFileSync(path.join(dir,'terms'),JSON.stringify(rows));
+    assert.match(invoke('list').stderr,/Multiple console shells/);
+    const locked=spawnSync('python3',['-c',`import fcntl,pathlib,subprocess,sys
 p=pathlib.Path.home()/'.local/state/vega/console-shell.lock'
 with p.open('a') as f:
  fcntl.flock(f,fcntl.LOCK_EX)
- r=subprocess.run([sys.executable,'-c',sys.argv[1],'proteus'],capture_output=True,text=True)
- assert r.returncode==1 and 'opening on this machine' in r.stderr, r.stderr
-`, script], {env, encoding:'utf8'});
-    assert.equal(locked.status, 0, locked.stderr);
-  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+ r=subprocess.run([sys.executable,'-c',sys.argv[1],'proteus','add'],capture_output=True,text=True)
+ assert r.returncode==1 and 'opening on this machine' in r.stderr,r.stderr
+`,script],{env,encoding:'utf8'});assert.equal(locked.status,0,locked.stderr);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });

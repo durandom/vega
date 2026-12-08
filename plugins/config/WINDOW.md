@@ -16,34 +16,32 @@ changing argv/machine does not replace live slots. Partial launches are retryabl
 Grouped profiles use [[tab]], one/two [[tab.terminals]] (horizontal split),
 vega-window-tabs in mods, and profile:tabs in the layout. Flat [[terminals]] works too.
 
-Top bar: + adds a machine shell, double-click renames, drag reorders, × hides.
-Usual tab keys work. Config shows applied repo → effective diff and promote/reset.
+Profile tabs: + adds, double-click renames, drag reorders, × hides.
+Config shows repo → effective diff and promote/reset.
 Edits persist in `$XDG_CONFIG_HOME/vega/windows/<name>.toml`.
 `vega window show <name>` prints config, overlay and diff JSON.
 `vega window promote <name> --repo <checkout>` writes an uncommitted profile;
 review/commit, rebuild/install, apply, then reset local edits.
 `vega window toggle <name>` minimizes when active/visible, otherwise opens/raises.
-Requires vega-window-tabs; success acknowledges a queued request. Focus sampling
-may briefly use the previous state. See `vega window --help` for management commands.
+Requires vega-window-tabs; success acknowledges a queued request. See `vega window --help`.
 
-Cmd-K toggles a console over the current layout.
-Apply herdr-app.vega, herdr-app.vega-window-tabs, herdr-app.keys and herdr-app.profiles.
-Tabs: proteus/ganymede/puck/rhea; io awaits herdr-core #437. Requires Python 3 and hc.
-Host-side locking reuses one labelled hc keep shell across Macs, including old profile shells.
-Labels: vega.window=console and
-vega.window.slot=<machine>-shell. Only the selected machine is contacted.
-Cmd-Alt-1…4 selects machines while open; closed, it does nothing.
-Cmd-] / Cmd-[ cycles machines while the console is open; closed, it runs
-agent.next / agent.prev. Cmd-1…9 and space keys stay unchanged.
-New shells start in the selected machine's HOME; existing live shells keep their directory.
-Cmd-K, × or a click beside it closes it. Esc goes to the terminal. Keep survives
-client loss, not shell exit/reboot. Failed connects are retryable.
+Cmd-K toggles a top-centered console over the current layout. Apply herdr-app.vega,
+herdr-app.vega-window-tabs, herdr-app.keys and profiles.
+Requires Python 3 and hc on proteus/ganymede/puck/rhea; io awaits #437.
+On open, host inventories discover labelled console shells from any Mac, ordered by
+machine then slot number. Unavailable hosts are reported; reopen to retry.
+An empty inventory starts one shell. + offers machines; each choice adds an independent
+hc keep shell, including several per machine. Host locking serializes allocation.
+Labels: vega.window=console, vega.window.slot=<machine>-shell (first),
+<machine>-shell-<n> (later). Tab × ends that shell immediately; the last tab is protected.
+Cmd-Alt-1…9 selects tab N; Cmd-] / Cmd-[ cycles tabs while open.
+Closed, numbered keys do nothing and brackets run agent.next / agent.prev.
+New shells start in HOME. Keep survives client loss, not shell exit/reboot.
 
-The console is a popup at the top center, 80% width / half height, and takes the
-keyboard at once. It cannot be dragged. A draggable window variant stays in console.js
-(CONSOLE_KIND = "window"); it needs a click to type until herdr-app #781. No slide animation.
-The padded header uses opaque theme colors, active pills and shortcut hints; the overlay
-has a themed border, rounded corners and shadow. Terminal opacity inherits the CURRENT WINDOW settings.
-Overlay layout terminal_opacity cannot override it. Customize Cmd-K in keys.json.
-The separate console profile/Karabiner rule are removed. Close any old console window
-and manually disable its Karabiner rule; existing homes/local overrides are retained.
+Shrink/grow buttons step through Compact, Normal (80% width / half height), Large,
+and Near full; tooltips show the next size, ends are disabled, size persists locally.
+Cmd-K, header × or clicking beside closes the popup without ending shells; Esc goes
+to the terminal. Popup replacements retain keyboard focus. The popup cannot drag;
+CONSOLE_KIND = "window" retains draggable placement; click to type until #781.
+Theme colors; terminal opacity inherits the window. Customize Cmd-K in keys.json.
+Close old console profile windows and manually disable old Karabiner rules.

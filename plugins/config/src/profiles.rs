@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(keys["global"]["cmd-k"], "vega-window-tabs.console");
         assert_eq!(keys["global"]["cmd-]"], "vega-window-tabs.console-next");
         assert_eq!(keys["global"]["cmd-["], "vega-window-tabs.console-prev");
-        for i in 1..=4 {
+        for i in 1..=9 {
             assert_eq!(
                 keys["global"][format!("cmd-alt-{i}")],
                 format!("vega-window-tabs.console-{i}")
