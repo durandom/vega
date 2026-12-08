@@ -3588,14 +3588,19 @@ p=root/'terms'
 rows=json.loads(p.read_text()) if p.exists() else []
 if args[0]=='ls':
  assert args==['ls','--json','--label','vega.window=console']
- print(json.dumps({'terminals':rows}))
+ # Like real hc: filters by label, prints name but no labels.
+ print(json.dumps({'terminals':[{k:v for k,v in r.items() if k!='_labels'} for r in rows if r.get('_labels',{}).get('vega.window')=='console']}))
 elif args[0]=='run':
  assert '--keep' in args and '--no-parent' in args and '--no-notify' in args
  assert args[args.index('--cwd')+1]==str(pathlib.Path.home())
  assert args[-1]=='--'
  labels=dict(x.split('=',1) for i,x in enumerate(args) if i and args[i-1]=='--label')
- row={'address':'t'+str(len(rows)+7),'state':'live','labels':labels}
- rows.append(row);p.write_text(json.dumps(rows));print(json.dumps(row))
+ name=args[args.index('--name')+1]
+ assert labels.get('vega.window.slot')==name
+ if any(r.get('name')==name and '/' not in r['address'] for r in rows):
+  print(json.dumps({'error':{'kind':'name_taken'}}));sys.exit(1)
+ row={'address':'t'+str(len(rows)+7),'state':'live','name':name,'_labels':labels}
+ rows.append(row);p.write_text(json.dumps(rows));print(json.dumps({k:v for k,v in row.items() if k!='_labels'}))
 else:
  assert args[0]=='kill'
  rows=[r for r in rows if r['address']!=args[1]];p.write_text(json.dumps(rows))

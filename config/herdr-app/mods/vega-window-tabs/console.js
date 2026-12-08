@@ -37,7 +37,9 @@ with (lockdir/'console-shell.lock').open('a') as lock:
  rows=hc(['ls','--json','--label','vega.window=console'])['terminals']
  tabs=[]
  for t in rows:
-  s=t.get('labels',{}).get('vega.window.slot','')
+  # hc ls filters by label but does not print labels; the name equals the slot
+  # (set by run --name below) and is unique per host.
+  s=t.get('name','')
   a=t.get('address','')
   if t.get('state')=='live' and re.fullmatch(r't[0-9A-Za-z]+',a) and number(s):
    tabs.append({'machine':machine,'slot':s,'number':number(s),'address':machine+'/'+a})
