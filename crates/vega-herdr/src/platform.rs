@@ -542,15 +542,17 @@ mod tests {
     fn native_rpc_keeps_stdin_open_until_unicode_reply() {
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command",
-            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $line = [Console]::ReadLine(); [Console]::WriteLine($line); Start-Sleep 30"]);
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $line = [Console]::ReadLine(); [Console]::WriteLine($line); Start-Sleep 120"]);
         let input = "{\"request\":\"Grüße\"}\n".as_bytes().to_vec();
         let reply = crate::rpc_line_within(
             &mut cmd,
             input.clone(),
-            Some(std::time::Duration::from_secs(10)),
+            // Hosted Windows runners can take over 10s to cold-start PowerShell.
+            // This remains a deadline; the process tree is killed on timeout.
+            Some(std::time::Duration::from_secs(60)),
         )
         .unwrap()
-        .unwrap();
+        .expect("PowerShell did not return a Unicode RPC reply within 60 seconds");
         // Console.WriteLine uses CRLF; JSON accepts either line ending.
         assert_eq!(
             String::from_utf8(reply.line.unwrap()).unwrap().trim(),

@@ -264,6 +264,11 @@ mod native {
             h
         }
     }
+    // Two PowerShell cold starts plus the scheduler's bounded readiness wait.
+    // Keep an outer deadline so a stuck launcher still fails the test.
+    fn startup_timeout() -> Duration {
+        Duration::from_secs(if cfg!(windows) { 90 } else { 40 })
+    }
     fn output(mut c: Command, success: bool) -> String {
         let label = c
             .get_args()
@@ -278,7 +283,7 @@ mod native {
             .stderr(stderr.try_clone().unwrap())
             .spawn()
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(40);
+        let until = Instant::now() + startup_timeout();
         let mut timed_out = false;
         while child.try_wait().unwrap().is_none() {
             if Instant::now() >= until {
@@ -538,9 +543,10 @@ mod native {
             let _ = tx.send(None);
         });
         let mut started = String::new();
+        let deadline = Instant::now() + startup_timeout();
         while !started.contains("pid: ") {
             let line = rx
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("starter did not report readiness")
                 .expect("starter exited without a PID");
             started.push_str(&line);
@@ -586,13 +592,8 @@ mod native {
             }
             command.env("FAKE_STATE", &state).env("FAKE_SENDS", &sends);
             // The helper itself is reaped with its job; its stdout is the evidence.
-            let report = command.output().unwrap();
-            let text = String::from_utf8_lossy(&report.stdout);
-            assert!(
-                text.contains("relay: started"),
-                "{text}: {}",
-                String::from_utf8_lossy(&report.stderr)
-            );
+            let text = output(command, true);
+            assert!(text.contains("relay: started"), "{text}");
             std::thread::sleep(Duration::from_millis(500));
             let status: Value =
                 serde_json::from_str(&win.run(&["relay", "status", "--json"], "t4")).unwrap();

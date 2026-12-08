@@ -1,5 +1,6 @@
 # Demand-only, current-user interactive task. No password, elevation or logon trigger.
-param([string]$Exe, [string]$Ready, [string]$Launch, [string]$TaskName)
+param([string]$Exe, [string]$Ready, [string]$Launch, [string]$TaskName,
+    [int]$ReadyTimeoutSeconds = 60)
 $ErrorActionPreference = 'Stop'
 $service = New-Object -ComObject Schedule.Service
 $service.Connect()
@@ -20,15 +21,23 @@ try {
     $entry = $folder.RegisterTaskDefinition($TaskName, $task, 2, $null, $null, 3)
     $registered = $true
     $instance = $entry.Run($null)
-    $until = [DateTime]::UtcNow.AddSeconds(10)
+    # Run queues an asynchronous launch, including a second PowerShell cold start.
+    # The worker publishes Ready only after restoring its environment and taking its lock.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not (Test-Path -LiteralPath $Ready)) {
-        if ([DateTime]::UtcNow -ge $until) {
-            $instance.Stop()
-            throw 'Worker readiness timed out; inspect native-relay/worker.log.'
+        if ($clock.Elapsed.TotalSeconds -ge $ReadyTimeoutSeconds) {
+            # Stop can return SCHED_E_TASK_NOT_RUNNING if the action exited early.
+            # Cleanup must not replace the readiness failure with that secondary error.
+            $detail = 'state=' + $entry.State + ', last result=' + $entry.LastTaskResult
+            try { $instance.Stop() } catch { $detail += '; stop: ' + $_.Exception.Message }
+            throw "Worker readiness timed out after ${ReadyTimeoutSeconds}s ($detail); inspect native-relay/worker.log."
         }
         Start-Sleep -Milliseconds 50
     }
 } finally {
     # Deleting a definition leaves the running instance alive. No future trigger remains.
-    if ($registered) { $folder.DeleteTask($TaskName, 0) }
+    if ($registered) {
+        try { $folder.DeleteTask($TaskName, 0) }
+        catch { Write-Warning ('Task cleanup failed: ' + $_.Exception.Message) }
+    }
 }

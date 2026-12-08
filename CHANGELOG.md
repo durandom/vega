@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 325 · 2026-12-08
+
+- feature: Windows relay startup allows up to 60 seconds for Task Scheduler and
+  PowerShell cold starts. Failed readiness reports scheduler state and the last
+  task result; cleanup errors no longer hide the startup failure.
+
 ## 324 · 2026-12-08
 
 - feature: `vega post pause 30m` holds pane mail pointers for up to 2h;

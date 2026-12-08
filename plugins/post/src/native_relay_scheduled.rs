@@ -86,3 +86,32 @@ pub(super) fn restore(path: &std::path::Path) -> Result<(), Failure> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn task_cleanup_preserves_readiness_failure() {
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/windows/relay-task.test.ps1"
+            ));
+        let output = vega_herdr::output_within(&mut command, std::time::Duration::from_secs(90))
+            .unwrap()
+            .expect("PowerShell launcher regression test timed out");
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
