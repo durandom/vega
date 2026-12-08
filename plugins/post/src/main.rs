@@ -6,3 +6,5 @@ include!("windows.rs");
 
 mod mail_body;
 mod mail_publish;
+
+mod pause;

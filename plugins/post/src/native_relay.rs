@@ -286,7 +286,10 @@ async fn session(
     let mut next_beat = tokio::time::Instant::now();
     loop {
         // Failed inventory is not empty: retain state and let the heartbeat age.
-        let agents = match hc.call("terminal.list", json!({})).and_then(|value| terminals::hc_agents(&value)) {
+        let agents = match hc
+            .call("terminal.list", json!({}))
+            .and_then(|value| terminals::hc_agents(&value))
+        {
             Ok(agents) => agents,
             Err(error) => {
                 // A failed scan may report health but cannot renew agent entries.
@@ -313,19 +316,21 @@ async fn session(
             true,
         );
         let mut pending_projects = BTreeSet::new();
-        let entries = vega_registry::agent_entries_with_project(&host, &agents, &[], |pane, cwd| {
-            if cwd.as_os_str().is_empty() {
-                return Ok(None);
-            }
-            match projects.lookup(cwd).as_deref() {
-                Some(Ok(project)) => Ok(project.clone()),
-                Some(Err(error)) => Err(Failure::new(&error.code, &error.message, &error.hint)),
-                None => {
-                    pending_projects.insert(vega_registry::agent_key(&host, pane));
-                    Ok(None)
+        let mut entries =
+            vega_registry::agent_entries_with_project(&host, &agents, &[], |pane, cwd| {
+                if cwd.as_os_str().is_empty() {
+                    return Ok(None);
                 }
-            }
-        });
+                match projects.lookup(cwd).as_deref() {
+                    Some(Ok(project)) => Ok(project.clone()),
+                    Some(Err(error)) => Err(Failure::new(&error.code, &error.message, &error.hint)),
+                    None => {
+                        pending_projects.insert(vega_registry::agent_key(&host, pane));
+                        Ok(None)
+                    }
+                }
+            });
+        crate::pause::annotate(&mut entries);
         for a in &agents {
             let pane = a["pane_id"].as_str().expect("normalized hc pane");
             let (count, floor) = crate::outage::bounded(
@@ -340,6 +345,17 @@ async fn session(
             // Polling is the arrival/reconnect event source. Touching a pointed
             // pane rechecks its ack floor without typing a second pointer.
             d.rescanned(pane);
+            if crate::pause::until(pane).is_some() {
+                let (sequence, sender) = crate::outage::bounded(
+                    "pause arrivals",
+                    crate::paused_arrivals(&stream, &host, pane, d.pause_scanned(pane)),
+                )
+                .await?;
+                d.scanned_pause(pane, sequence);
+                if let Some(sender) = sender {
+                    d.breakthrough(pane, sender);
+                }
+            }
             if !matches!(
                 a["agent_status"].as_str(),
                 Some("idle" | "done" | "working")

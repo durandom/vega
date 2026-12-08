@@ -68,6 +68,14 @@ pub struct Delivery {
     status: HashMap<String, String>,
     pending: HashSet<String>,
     urgent: HashSet<String>,
+    /// A parent arrival may break a user pause without becoming urgent.
+    parents: HashSet<String>,
+    /// New ordinary mail held by a pause needs a summary even if an older
+    /// pointer is still unread when the deadline ends.
+    paused_mail: HashSet<String>,
+    /// Archive sequence inspected for paused breakthrough recovery. Reconnects
+    /// must not recover the same urgent arrival twice.
+    pause_scanned: HashMap<String, u64>,
     /// Live arrivals awaiting their first broker-visible count (Unix ms).
     unconfirmed: HashMap<String, u64>,
     wait_logged: HashSet<String>,
@@ -200,6 +208,9 @@ impl Delivery {
     /// pane with arrivals keeps them: an extra sender-less arrival would
     /// trim the real sender off a later bounce (`decide` keeps the newest).
     pub fn rescanned(&mut self, pane: &str) {
+        if crate::pause::until(pane).is_some() {
+            self.paused_mail.insert(pane.into());
+        }
         if self.arrivals.contains_key(pane) {
             self.pending.insert(pane.to_string());
             self.touch(pane);
@@ -223,10 +234,39 @@ impl Delivery {
             .or_default()
             .push(origin);
         self.pending.insert(pane.to_string());
+        if from == Sender::Parent {
+            self.parents.insert(pane.to_string());
+        }
+        if from == Sender::Other && crate::pause::until(pane).is_some() {
+            self.paused_mail.insert(pane.to_string());
+        }
         match from {
             Sender::Urgent => self.urgent.insert(pane.to_string()),
             Sender::Parent | Sender::Other => self.queued.insert(pane.to_string()),
         };
+        self.touch(pane);
+    }
+
+    pub fn pause_scanned(&self, pane: &str) -> u64 {
+        self.pause_scanned.get(pane).copied().unwrap_or(0)
+    }
+
+    pub fn scanned_pause(&mut self, pane: &str, sequence: u64) {
+        self.pause_scanned.insert(pane.into(), sequence);
+    }
+
+    /// Recover a breakthrough without inventing another arrival or bounce origin.
+    pub fn breakthrough(&mut self, pane: &str, sender: Sender) {
+        match sender {
+            Sender::Urgent => {
+                self.urgent.insert(pane.into());
+            }
+            Sender::Parent => {
+                self.parents.insert(pane.into());
+            }
+            Sender::Other => return,
+        }
+        self.pending.insert(pane.into());
         self.touch(pane);
     }
 
@@ -322,6 +362,9 @@ impl Delivery {
         self.status.remove(pane);
         self.unknown_since.remove(pane);
         self.urgent.remove(pane);
+        self.parents.remove(pane);
+        self.paused_mail.remove(pane);
+        self.pause_scanned.remove(pane);
         self.queued.remove(pane);
         self.typed_at.remove(pane);
         self.held.remove(pane);
@@ -402,6 +445,9 @@ impl Delivery {
         if self.is_urgent(pane) {
             return None;
         }
+        if crate::pause::until(pane).is_some() && !self.parents.contains(pane) {
+            return Some("paused by pane owner or agent");
+        }
         if self.held.get(pane).is_some_and(|t| now_ms() < *t) {
             return Some("provider abort holds delivery");
         }
@@ -428,7 +474,11 @@ impl Delivery {
                 let status = self.status_of(p);
                 if !self.pending.contains(*p) {
                     let held = self.held.get(*p).is_some_and(|t| now < *t);
-                    return !ignore_status && is_free(status) && !held && self.stale(p, now);
+                    return !ignore_status
+                        && is_free(status)
+                        && !held
+                        && crate::pause::until(p).is_none()
+                        && self.stale(p, now);
                 }
                 self.pending_hold(p, ignore_status, instant).is_none()
                     && self
@@ -458,6 +508,8 @@ impl Delivery {
             self.wait_logged.remove(pane);
             self.pending.remove(pane);
             self.urgent.remove(pane);
+            self.parents.remove(pane);
+            self.paused_mail.remove(pane);
             self.queued.remove(pane);
             self.pointed.remove(pane);
             self.arrivals.remove(pane);
@@ -476,6 +528,17 @@ impl Delivery {
             o.drain(..read);
         }
         if self.urgent.contains(pane) {
+            return Decision::Type;
+        }
+        let paused = crate::pause::until(pane).is_some();
+        if paused {
+            if self.parents.contains(pane) {
+                return Decision::Type;
+            }
+            self.paused_mail.insert(pane.into());
+            return Decision::Wait("paused by pane owner or agent");
+        }
+        if self.paused_mail.contains(pane) {
             return Decision::Type;
         }
         let stale = is_free(self.status_of(pane)) && self.stale(pane, now_ms());
@@ -504,6 +567,8 @@ impl Delivery {
         if typed {
             self.pending.remove(pane);
             self.urgent.remove(pane);
+            self.parents.remove(pane);
+            self.paused_mail.remove(pane);
             self.queued.remove(pane);
             self.held.remove(pane);
             self.typed_at.insert(pane.to_string(), now_ms());
@@ -588,6 +653,9 @@ impl Delivery {
             "unconfirmed": self.unconfirmed,
             "wait_logged": sorted(&self.wait_logged),
             "urgent": sorted(&self.urgent),
+            "parents": sorted(&self.parents),
+            "paused_mail": sorted(&self.paused_mail),
+            "pause_scanned": self.pause_scanned,
             "queued": sorted(&self.queued),
             "pointed": pointed,
             "arrivals": self.arrivals,
@@ -625,6 +693,9 @@ impl Delivery {
         self.wait_logged.extend(set("wait_logged"));
         self.pending.extend(set("pending"));
         self.urgent.extend(set("urgent"));
+        self.parents.extend(set("parents"));
+        self.paused_mail.extend(set("paused_mail"));
+        self.pause_scanned.extend(times("pause_scanned"));
         self.queued.extend(set("queued"));
         self.typed_at.extend(times("typed_at"));
         self.held.extend(times("held"));

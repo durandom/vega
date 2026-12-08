@@ -12,3 +12,7 @@ Examples:
   vega post send --now w3V:p2 "stop: wrong branch"   # urgent: pointer at once
   vega post send --host ganymede w3V:p2 "ping"
   vega post send w3V:p1 --re <thread>/<hop>@<published-ms> "pong"   # reply command from `vega post inbox`
+
+Paused recipients still receive stored mail. The result shows `paused until <time>`;
+one pointer covers the queue when the deadline ends or the recipient resumes.
+Urgent `--now` or standalone `stop` and recorded parent mail break through.

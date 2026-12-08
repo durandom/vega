@@ -115,6 +115,21 @@ struct Cli {
 enum Cmd {
     /// Broker, caller and unread count
     Status,
+    /// Hold mail pointers for this pane (maximum 2h); mail is still stored
+    #[command(after_help = include_str!("../help/pause.md"))]
+    Pause {
+        duration: String,
+        /// Local pane ID; default: calling pane (owner may target another pane)
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Lift this pane's pause; pending mail uses one summary pointer
+    #[command(after_help = "Examples:\n  vega post resume\n  vega post resume --pane t7")]
+    Resume {
+        /// Local pane ID; default: calling pane
+        #[arg(long)]
+        pane: Option<String>,
+    },
     /// Preview, audit and roll back the identity flag-day cutover; rekey after a remote change
     #[command(after_help = include_str!("../help/identity.md"))]
     Identity {
@@ -418,6 +433,8 @@ fn main() -> ExitCode {
     }
     let result = match cli.cmd {
         None | Some(Cmd::Status) => home(),
+        Some(Cmd::Pause { duration, pane }) => pause::run(Some(&duration), pane.as_deref()),
+        Some(Cmd::Resume { pane }) => pause::run(None, pane.as_deref()),
         Some(Cmd::Identity { action }) => identity::run(action),
         Some(Cmd::Send {
             args,
@@ -2142,6 +2159,15 @@ async fn serve(
                         for (subject, _) in subjects {
                             if let Some((pane, _)) = parse_subject(&subject) {
                                 d.rescanned(pane);
+                                if pause::until(pane).is_some() {
+                                    match outage::bounded("pause rescan", paused_arrivals(&stream, &host, pane, d.pause_scanned(pane))).await {
+                                        Ok((sequence, sender)) => {
+                                            d.scanned_pause(pane, sequence);
+                                            if let Some(sender) = sender { d.breakthrough(pane, sender); }
+                                        },
+                                        Err(f) => { rescan = true; log(&format!("pause rescan failed: {}", f.message)); }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2384,7 +2410,7 @@ async fn serve(
                         .and_then(|v| v.parse::<u128>().ok())
                         .map(|t| now_ms().saturating_sub(t).to_string())
                         .unwrap_or_else(|| "?".into());
-                    let now = hv(h::NOW).is_some();
+                    let now = pause::urgent(hv(h::NOW).is_some(), &String::from_utf8_lossy(&msg.payload));
                     log(&format!(
                         "seen: {} -> {pane}{}, agent {}, broker latency {latency} ms",
                         hv(h::FROM_PANE).unwrap_or_else(|| "?".into()),
@@ -2408,6 +2434,9 @@ async fn serve(
                     if let Some(from) = control_from {
                         let done = hv(h::DONE).and_then(|v| Outcome::parse(&v));
                         if supervise_mail(&pane, &from, &from_host, done, &hv(h::SENT_MS).unwrap_or_default(), &String::from_utf8_lossy(&msg.payload)) && !now {
+                            sender = Sender::Parent;
+                        }
+                        if sender != Sender::Urgent && pause_parent(&pane, &from_host, &from) {
                             sender = Sender::Parent;
                         }
                         if let Some(t) = hv(h::THREAD) {
@@ -4876,6 +4905,7 @@ impl Registry {
         let read_elapsed = read_started.elapsed();
         let agents = inventory.checked(host, &view)?;
         let mut desired = vega_registry::local_entries(host, &agents, &inventory.workspaces);
+        pause::annotate(&mut desired);
         // vega theme's applied mode (theme.rs): headless hosts follow it.
         if let Some((k, v)) = theme::registry_entry(host) {
             desired.insert(k, v);

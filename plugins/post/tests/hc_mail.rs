@@ -1015,3 +1015,189 @@ fn qualified_send_checks_hc_when_registry_has_not_seen_new_terminal() {
     );
     assert!(!receiver.post(&["inbox"], "t2").contains("must remain gone"));
 }
+
+#[test]
+fn pause_holds_mail_across_restart_and_resume_coalesces_each_backend() {
+    let mut f = Fixture::new();
+    f.start();
+    for recipient in ["t2", "w1:p2"] {
+        let paused = f.post(&["pause", "30m", "--pane", recipient], "t1");
+        assert!(paused.contains("paused until"), "{paused}");
+        assert!(f
+            .post(&["status"], recipient)
+            .contains("pause: paused until"));
+        let sent = f.post(&["send", recipient, "held-first"], "t1");
+        assert!(sent.contains("paused until"), "{sent}");
+        wait(f.home.path(), "held mail observed", || {
+            f.log().contains(&format!("-> {recipient}"))
+        });
+        assert!(f.prompts(recipient).is_empty());
+    }
+    // Kill only our fixture's relay. The new process loads the persisted deadlines.
+    drop(f.relay.take());
+    f.start();
+    for recipient in ["t2", "w1:p2"] {
+        f.post(&["send", recipient, "held-second"], "t1");
+        wait(f.home.path(), "new relay holds mail", || {
+            f.log().contains(&format!("-> {recipient}"))
+        });
+        assert!(f.prompts(recipient).is_empty());
+        let resumed = f.post(&["resume", "--pane", recipient], "t1");
+        assert!(resumed.contains("resumed"));
+        wait(f.home.path(), "one resumed summary", || {
+            f.prompts(recipient).len() == 1
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.prompts(recipient).len(), 1);
+        let inbox = f.post(&["inbox"], recipient);
+        assert!(
+            inbox.contains("held-first") && inbox.contains("held-second"),
+            "{inbox}"
+        );
+        f.post(&["resume"], recipient); // repeated resume is a successful no-op
+    }
+}
+
+#[test]
+fn pause_expires_and_urgent_and_parent_mail_break_through_without_cancelling_it() {
+    let mut f = Fixture::new();
+    // Establish a remote parent too: this must agree with inbox's from_parent mark.
+    let parents = f.home.path().join("state/vega/parents");
+    fs::create_dir_all(&parents).unwrap();
+    write(
+        &parents.join("local_hc-7432"),
+        &json!({"name":"t2","parent":"t1","host":"testhost"}),
+    );
+    f.start();
+    f.post(&["pause", "30m"], "t2");
+    for (sender, args) in [
+        ("w1:p1", vec!["send", "--now", "t2", "urgent-pause"]),
+        ("w1:p1", vec!["send", "t2", "stop"]),
+        ("t1", vec!["send", "t2", "parent-pause"]),
+    ] {
+        let before = f.prompts("t2").len();
+        f.post(&args, sender);
+        wait(f.home.path(), "breakthrough", || {
+            f.prompts("t2").len() == before + 1
+        });
+        assert!(f.post(&["status"], "t2").contains("pause: paused until"));
+        let inbox = f.post(&["inbox"], "t2");
+        assert!(inbox.contains(args.last().unwrap()), "{inbox}");
+    }
+    // An ordinary peer remains held after all the breakthroughs.
+    f.post(&["send", "t2", "after-breakthrough"], "w1:p1");
+    wait(f.home.path(), "held peer", || {
+        f.log().contains("paused by pane owner or agent")
+    });
+    assert_eq!(f.prompts("t2").len(), 3);
+    f.post(&["pause", "2s"], "t2");
+    wait(f.home.path(), "automatic expiry", || {
+        f.prompts("t2").len() == 4
+    });
+    assert!(f.post(&["status"], "t2").contains("pointers enabled"));
+    assert!(f.post(&["inbox"], "t2").contains("after-breakthrough"));
+}
+
+#[test]
+fn paused_remote_sender_visibility_limits_and_unread_pointer_summary() {
+    let mut f = Fixture::new();
+    f.start();
+    f.post(&["send", "t2", "older-unread"], "t1");
+    wait(f.home.path(), "old pointer", || f.prompts("t2").len() == 1);
+    f.post(&["pause", "30m"], "t2");
+    let sent = f
+        .command(
+            &["send", "--host", "testhost", "t2", "remote-held"],
+            Some("t1"),
+        )
+        .env("VEGA_POST_HOST", "remotehost")
+        .output()
+        .unwrap();
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stdout)
+    );
+    assert!(String::from_utf8_lossy(&sent.stdout).contains("paused until"));
+    wait(f.home.path(), "remote paused arrival", || {
+        f.log().contains("paused by pane owner or agent")
+    });
+    for invalid in ["3h", "0m", "18446744073709551615h"] {
+        let out = f.command(&["pause", invalid], Some("t2")).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("2h"));
+    }
+    f.post(&["resume"], "t2");
+    wait(f.home.path(), "summary despite unread old pointer", || {
+        f.prompts("t2").len() == 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.prompts("t2").len(), 2);
+    let inbox = f.post(&["inbox"], "t2");
+    assert!(inbox.contains("older-unread") && inbox.contains("remote-held"));
+}
+
+#[test]
+fn paused_restart_recovers_stored_parent_and_urgent_mail() {
+    let mut f = Fixture::new();
+    f.start();
+    f.post(&["pause", "30m"], "t2");
+    drop(f.relay.take());
+    f.post(&["send", "--now", "t2", "urgent-while-down"], "w1:p1");
+    f.start();
+    wait(f.home.path(), "stored urgent breaks pause", || {
+        f.prompts("t2").len() == 1
+    });
+    assert!(f.post(&["inbox"], "t2").contains("urgent-while-down"));
+    drop(f.relay.take());
+    let parents = f.home.path().join("state/vega/parents");
+    fs::create_dir_all(&parents).unwrap();
+    write(
+        &parents.join("local_hc-7432"),
+        &json!({"name":"t2","parent":"t1","host":"remotehost"}),
+    );
+    let sent = f
+        .command(
+            &["send", "--host", "testhost", "t2", "parent-while-down"],
+            Some("t1"),
+        )
+        .env("VEGA_POST_HOST", "remotehost")
+        .output()
+        .unwrap();
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stdout)
+    );
+    f.start();
+    wait(f.home.path(), "stored parent breaks pause", || {
+        f.prompts("t2").len() == 2
+    });
+    let inbox = f.post(&["inbox"], "t2");
+    assert!(
+        inbox.contains("parent-while-down") && inbox.contains("from_parent: yes"),
+        "{inbox}"
+    );
+}
+
+#[test]
+fn inbox_only_hosts_refuse_pause_without_saving_a_deadline() {
+    let f = Fixture::new();
+    for args in [
+        vec!["pause", "30m", "--pane", "t2"],
+        vec!["resume", "--pane", "t2"],
+    ] {
+        let output = f
+            .command(&args, None)
+            .env("VEGA_POST_INBOX_ONLY", "testhost")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("unsupported_role") && text.contains("broker-backed"),
+            "{text}"
+        );
+    }
+    assert!(!f.home.path().join("state/vega/post-pauses").exists());
+}

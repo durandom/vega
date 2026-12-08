@@ -44,6 +44,21 @@ struct Cli {
 enum Cmd {
     /// Broker, host, verified caller and unread count
     Status,
+    /// Hold mail pointers for this pane (maximum 2h); mail is still stored
+    #[command(after_help = include_str!("../help/pause.md"))]
+    Pause {
+        duration: String,
+        /// Local pane ID; default: calling pane (owner may target another pane)
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Lift this pane's pause; pending mail uses one summary pointer
+    #[command(after_help = "Examples:\n  vega post resume\n  vega post resume --pane t7")]
+    Resume {
+        /// Local pane ID; default: calling pane
+        #[arg(long)]
+        pane: Option<String>,
+    },
     /// Inspect the local hc core session without starting it or needing a broker
     #[cfg(windows)]
     Doctor,
@@ -145,6 +160,8 @@ fn main() -> ExitCode {
     }
     let result = match cli.command {
         None | Some(Cmd::Status) => home(),
+        Some(Cmd::Pause { duration, pane }) => pause::run(Some(&duration), pane.as_deref()),
+        Some(Cmd::Resume { pane }) => pause::run(None, pane.as_deref()),
         #[cfg(windows)]
         Some(Cmd::Doctor) => core_doctor::doctor(),
         Some(Cmd::Relay { action }) => native_relay::run(action),

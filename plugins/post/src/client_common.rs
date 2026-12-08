@@ -100,6 +100,11 @@ fn home() -> Result<(), Failure> {
     println!("host: {host}");
     let me = me()?;
     println!("me: {} ({}, {})", me.pane, me.agent, cell(&me.cwd));
+    if let Some(until) = pause::until(&me.pane) {
+        println!("pause: paused until {}", pause::label(until));
+    } else {
+        println!("pause: active (pointers enabled)");
+    }
     let unread = runtime()?.block_on(async {
         let client = connect("home", None).await?;
         let stream = inbox_stream(&vega_registry::broker_context(client), &host).await?;
@@ -612,6 +617,7 @@ fn send(
     kind: Option<vega_uber_msg::Kind>,
     from_tool: Option<&str>,
 ) -> Result<(), Failure> {
+    let now = pause::urgent(now, text);
     let (thread, hop) = next_hop(re, now_ms())?;
     let cwd = || {
         env::current_dir()
@@ -690,6 +696,12 @@ fn send(
     self_send(&to_host, target)?;
     let subject = inbox_subject(&to_host, target, &my_host);
     let headers = send_headers(&me, &thread, hop, now, done, kind);
+    let pause_until = if to_host == my_host {
+        pause::until(target)
+    } else {
+        rt.block_on(vega_registry::get_one(&client, &vega_registry::agent_key(&to_host, target)))
+            .ok().flatten().as_ref().and_then(pause::active_until)
+    };
     let ack = rt.block_on(async {
         let js = vega_registry::broker_context(client);
         // No stream lookup: the target host's stream captures the subject. If
@@ -714,6 +726,9 @@ fn send(
         }
     }
     let warn = || {
+        if let Some(until) = pause_until {
+            println!("pause: paused until {} (urgent and parent mail break through)", pause::label(until));
+        }
         if let Some(w) = &warning {
             println!("warning: {w}");
         }
@@ -734,6 +749,8 @@ fn send(
         "pointer: {}",
         if now {
             "at once (--now)"
+        } else if pause_until.is_some() {
+            "held while paused; parent mail breaks through"
         } else {
             "also while the target works, once its input box is clear"
         }
@@ -1409,3 +1426,48 @@ const LOG_IDLE_WAIT: Duration = vega_registry::BROKER_WAIT;
 
 /// Two reconcile periods: a host's entries may trail a new record this much.
 const REGISTRY_LAG: Duration = Duration::from_secs(40);
+
+/// The same lineage that `inbox` labels from_parent, including a remote parent.
+fn pause_parent(to: &str, from_host: &str, from: &str) -> bool {
+    st::children().iter().any(|c| {
+        c.machine.is_none()
+            && terminals::bare(&c.pane) == terminals::bare(to)
+            && terminals::bare(&c.parent.pane) == terminals::bare(from)
+            && subject_token(&c.parent.host) == subject_token(from_host)
+    })
+}
+
+/// Recover breakthrough headers from stored mail after a restart/reconnect.
+/// Raw reads never deliver or acknowledge inbox messages. `after` lets the
+/// polling native worker inspect each stored arrival once, including reconnects.
+async fn paused_arrivals(
+    stream: &stream::Stream,
+    host: &str,
+    pane: &str,
+    after: u64,
+) -> Result<(u64, Option<delivery::Sender>), Failure> {
+    let (unread, floor) = unread_and_floor(stream, host, pane).await?;
+    if unread == 0 { return Ok((after.max(floor), None)); }
+    let mut sequence = after.max(floor);
+    let mut sender = None;
+    loop {
+        let msg = match stream.raw_message_builder().sequence(sequence.saturating_add(1))
+            .next_by_subject(pane_filter(host, pane)).send().await {
+            Ok(m) => m,
+            Err(e) if e.kind() == stream::RawMessageErrorKind::NoMessageFound => break,
+            Err(e) => return Err(broker_err(e)),
+        };
+        sequence = msg.sequence;
+        let hv = |key| msg.headers.get(key).map(|v| v.as_str());
+        if pause::urgent(hv(h::NOW).is_some(), &String::from_utf8_lossy(&msg.payload)) {
+            sender = Some(delivery::Sender::Urgent);
+        } else if sender != Some(delivery::Sender::Urgent) {
+            let from_host = parse_subject(&msg.subject).map(|(_, f)| f).unwrap_or("");
+            let granted = from_host == host && hv("Vega-Inbox-Only-Host").is_some();
+            if !granted && hv(h::FROM_PANE).is_some_and(|from| pause_parent(pane, from_host, from)) {
+                sender = Some(delivery::Sender::Parent);
+            }
+        }
+    }
+    Ok((sequence, sender))
+}

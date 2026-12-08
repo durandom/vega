@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 324 · 2026-12-08
+
+- feature: `vega post pause 30m` holds pane mail pointers for up to 2h;
+  `vega post resume` releases one summary pointer for queued unread mail.
+  The deadline survives vegad restarts and expires automatically. Urgent
+  (`--now` or standalone `stop`) and parent mail break through. Status and
+  send results show the pause; owners can target a local pane with `--pane`.
+
 ## 323 · 2026-12-07
 
 - feature: VPN start restores a dead supervisor and SOCKS tunnel while keeping a
