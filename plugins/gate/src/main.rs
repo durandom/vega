@@ -45,6 +45,11 @@ fn main() -> ExitCode {
         ["log"] => log(None),
         ["log", "--since", d] => log(Some(d)),
         ["gc"] => gc(),
+        // Private subprocess entry point used after verdict cleanup removes its state.
+        ["_close-terminal", pane] => {
+            start::close_terminal(pane, true);
+            Ok(())
+        }
         _ => Err(Failure::new(
             "usage",
             format!("unknown arguments: {}", args.join(" ")),
