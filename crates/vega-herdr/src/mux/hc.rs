@@ -282,7 +282,8 @@ impl Mux for Hc {
         }
         let v = call("terminal.send", p)?;
         Ok(Sent {
-            started: v["started"].as_bool().unwrap_or(false),
+            started: v["started"].as_bool(),
+            status: v["status"].as_str().map(|_| status(&v["status"])),
             turn: v["turn"]
                 .as_u64()
                 .ok_or_else(|| bad("send returned no turn"))?,

@@ -78,7 +78,8 @@ fn contract() {
         assert_eq!(
             mux.send(&id, "literal\n--text", guard).unwrap(),
             Sent {
-                started: true,
+                started: Some(true),
+                status: None,
                 turn: 5
             }
         );
