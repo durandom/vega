@@ -85,7 +85,9 @@ pub fn token(s: &str) -> String {
 /// Terminal-address token; host/project tokens retain their legacy spelling.
 /// Anything else (a stale row's old pane id) keeps the plain token.
 pub fn pane_token(pane: &str) -> String {
-    vega_herdr::pane::hc_storage_token(pane).unwrap_or_else(|| token(pane))
+    vega_herdr::mux::TerminalId::parse(pane)
+        .map(|id| id.storage_token())
+        .unwrap_or_else(|| token(pane))
 }
 
 pub fn beat_key(host: &str) -> String {
@@ -346,7 +348,7 @@ pub fn local_entries(
     let mut out = agent_entries(host, agents, workspaces);
     for c in state::children() {
         // A record with an old pane id is stale: its link is not published.
-        if vega_herdr::pane::hc_storage_token(&c.pane).is_none() {
+        if vega_herdr::mux::TerminalId::parse(&c.pane).is_none() {
             continue;
         }
         let m = c.machine.as_deref();
