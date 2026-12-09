@@ -18,15 +18,14 @@ fn fail(code: &str, message: &str) -> Failure {
 fn host() -> String {
     vega_herdr::hosts::key(&state::post_host())
 }
-fn agent(pane: &str) -> Option<Value> {
-    if !vega_herdr::pane::is_hc_id(pane) {
-        return None;
-    }
-    vega_herdr::Terminal::Hc(pane.into()).agent().ok()
-}
 fn local_endpoint(pane: &str) -> Result<Endpoint, Failure> {
-    let a = agent(pane).ok_or_else(|| fail("wait_identity", "local agent identity is unknown"))?;
-    if a["pane_id"].as_str() != Some(pane) {
+    if !vega_herdr::pane::is_hc_id(pane) {
+        return Err(fail("wait_identity", "local agent identity is unknown"));
+    }
+    let t = vega_herdr::mux::current()
+        .and_then(|mux| mux.resolve(pane, None))
+        .map_err(|_| fail("wait_identity", "local agent identity is unknown"))?;
+    if t.id.address() != pane {
         return Err(fail(
             "wait_identity",
             "local agent identity does not match this pane",
@@ -35,19 +34,26 @@ fn local_endpoint(pane: &str) -> Result<Endpoint, Failure> {
     Ok(Endpoint {
         host: host(),
         pane: pane.into(),
-        name: vega_herdr::agent_name(&a).into(),
+        name: if t.name.is_empty() {
+            "-".into()
+        } else {
+            t.name
+        },
     })
 }
 pub fn caller() -> Result<Actor, Failure> {
-    let terminal = vega_herdr::own_terminal()
-        .map_err(|_| fail("wait_identity", "a verified agent terminal is required"))?;
-    let pane = terminal.pane();
+    let terminal = vega_herdr::mux::current()
+        .and_then(|mux| mux.own())
+        .ok()
+        .flatten()
+        .ok_or_else(|| fail("wait_identity", "a verified agent terminal is required"))?;
+    let pane = terminal.address();
     let session = ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID"]
         .into_iter()
         .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()))
         .ok_or_else(|| fail("wait_identity", "harness session identity is unavailable"))?;
     Ok(Actor {
-        endpoint: local_endpoint(pane)?,
+        endpoint: local_endpoint(&pane)?,
         session,
     })
 }
