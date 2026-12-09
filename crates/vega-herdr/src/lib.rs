@@ -117,6 +117,11 @@ impl Failure {
     pub fn is_bad_output(&self) -> bool {
         matches!(self.code.as_str(), "hc_bad_output" | "app_bad_output")
     }
+    /// Removal was refused because the terminal still runs.
+    pub fn is_live(&self) -> bool {
+        self.code == "hc_live"
+    }
+
     pub fn is_not_found(&self) -> bool {
         self.code == "pane_not_found"
     }
