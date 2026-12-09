@@ -147,24 +147,27 @@ impl Here {
 }
 
 fn here() -> Result<Here, Failure> {
-    use vega_herdr::hc::{own_terminal, terminal_list};
-    let me = own_terminal()?;
+    use vega_herdr::mux::{self, State};
+    let mux = mux::current()?;
+    let me = mux.own()?.ok_or_else(|| {
+        Failure::new(
+            "not_in_terminal",
+            "no terminal hosts this process",
+            "run this from a terminal with its context and process ancestry intact",
+        )
+    })?;
     let file = uber_state::file()
         .ok_or_else(|| Failure::new("no_home", "no state dir", "set HOME or XDG_STATE_HOME"))?;
     let host = st::post_host();
-    let panes = terminal_list()?["terminals"]
-        .as_array()
+    let panes = mux
+        .list()?
         .into_iter()
-        .flatten()
-        .filter(|t| t["state"] == "live")
-        .filter_map(|t| t["address"].as_str())
-        // Fleet addresses must never make a local claim look live.
-        .filter(|p| vega_herdr::pane::is_hc_id(p))
-        .map(String::from)
+        .filter(|t| t.state == State::Live && t.id.machine.is_none())
+        .map(|t| t.id.id)
         .collect();
     Ok(Here {
         host,
-        pane: me.pane().into(),
+        pane: me.address(),
         panes,
         file,
     })

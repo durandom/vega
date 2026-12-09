@@ -167,7 +167,7 @@ fn post(r: &Received, body: &str) -> Result<(), Failure> {
 
 /// This terminal's harness session log: the harness's record of what the
 /// Slayer typed and picked, which the model cannot write (§4).
-fn session_log(terminal: &vega_herdr::Terminal) -> Result<String, Failure> {
+fn session_log(terminal: &vega_herdr::mux::TerminalId) -> Result<String, Failure> {
     let unknown = |why: String| {
         Failure::new(
             "no_session_log",
@@ -187,9 +187,9 @@ fn session_log(terminal: &vega_herdr::Terminal) -> Result<String, Failure> {
             .map(|s| (kind, s))
     })
     .ok_or_else(|| unknown("harness session identity is unavailable".into()))?;
-    let a = terminal.agent()?;
+    let a = vega_herdr::mux::current()?.get(terminal)?;
     let session = Some(session);
-    let cwd = a["cwd"].as_str().unwrap_or("").to_string();
+    let cwd = a.cwd;
     let home = std::env::var_os("HOME").ok_or_else(|| unknown("no HOME".into()))?;
     let path = vega_transcript::locate(kind, session.as_deref(), &cwd, Path::new(&home))
         .map_err(|e| unknown(format!("session log not found: {e:?}")))?;
@@ -199,15 +199,21 @@ fn session_log(terminal: &vega_herdr::Terminal) -> Result<String, Failure> {
 /// `vega uber answer <id|#tag> --capture <n>`: only the live claim's pane.
 pub fn answer(key: &str, n: Option<usize>) -> Result<(), Failure> {
     let dir = uber_dir()?;
-    let me = vega_herdr::own_terminal()?;
+    let me = vega_herdr::mux::current()?.own()?.ok_or_else(|| {
+        Failure::new(
+            "not_in_terminal",
+            "no terminal hosts this process",
+            "run this from a terminal with its context and process ancestry intact",
+        )
+    })?;
     let host = st::post_host();
     let claim = uber_state::file()
         .and_then(|f| uber_state::local(&f, &host))
-        .filter(|c| c["pane"] == me.pane());
+        .filter(|c| c["pane"] == me.address());
     let Some(epoch) = claim.and_then(|c| c["epoch"].as_u64()) else {
         return Err(Failure::new(
             "not_uber",
-            format!("{} on {host} holds no Uber claim", me.pane()),
+            format!("{} on {host} holds no Uber claim", me.address()),
             "only the Uber-UAC answers: vega uber claim",
         ));
     };
