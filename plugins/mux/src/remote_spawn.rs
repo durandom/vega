@@ -11,29 +11,17 @@ pub fn save(host: &str, record: &SpawnRecord, undelivered: Option<&str>) -> Resu
         "inspect the existing terminal before retrying spawn; check the host connection, matching vega versions and target state directory",
     )
     };
-    let address = vega_herdr::pane::parse(&record.pane)
+    let address = vega_herdr::mux::TerminalId::parse(&record.pane)
         .filter(|p| {
             (p.machine.as_deref().is_none() || p.machine.as_deref() == Some(host))
-                && record.backend == "hc"
+                && record.backend == p.backend.to_string()
         })
         .ok_or_else(|| fail("spawn returned an address for a different host".into()))?;
     let mut local = record.clone();
-    local.pane = address.pane;
+    local.pane = address.id;
     let request = serde_json::json!({"schema":1,"record":local,"undelivered":undelivered});
     let payload = base64::engine::general_purpose::STANDARD.encode(request.to_string());
-    let reply = remote_mode::execute(
-        host,
-        &[
-            "exec",
-            "--timeout",
-            "15",
-            "--",
-            "vega-mux",
-            "record-spawn",
-            &payload,
-        ],
-        &fail,
-    )?;
+    let reply = remote_mode::execute(host, &["vega-mux", "record-spawn", &payload], &fail)?;
     if reply != request {
         return Err(fail(
             "incompatible or unconfirmed spawn-record reply".into(),

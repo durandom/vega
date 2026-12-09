@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use vega_herdr::mux::{self, Machine, State, TerminalId};
 use vega_herdr::pane;
 use vega_herdr::waiting::{self, Candidate};
 use vega_herdr::{agent_name, Failure};
@@ -32,16 +33,12 @@ fn registry_waiting(
 
 pub fn run(statuses: &[String]) -> Result<(), Failure> {
     let mut agents: Vec<Value> = Vec::new();
-    if let Ok(list) = vega_herdr::hc::terminal_list() {
+    let mux = mux::current()?;
+    if let Ok(list) = mux.list() {
         agents.extend(
-            list["terminals"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|t| {
-                    t["state"] == "live" && t["address"].as_str().is_some_and(pane::is_hc_id)
-                })
-                .map(crate::backend::normalize),
+            list.iter()
+                .filter(|t| t.state == State::Live && t.id.machine.is_none())
+                .map(crate::backend::agent_view),
         );
     }
     let (registry, warning) =
@@ -66,7 +63,7 @@ pub fn run(statuses: &[String]) -> Result<(), Failure> {
     let target = if c.host == here {
         c.pane.clone()
     } else {
-        let machines = vega_herdr::hc::machines()?;
+        let machines = mux.machines()?;
         let m = machine_for(&c.host, &machines).ok_or_else(|| {
             Failure::new(
                 "unknown_machine",
@@ -76,7 +73,8 @@ pub fn run(statuses: &[String]) -> Result<(), Failure> {
         })?;
         format!("{m}/{}", c.pane)
     };
-    crate::hc_spawn::app(&["do", "agent.focus", "--terminal", &target])?;
+    let id = TerminalId::parse(&target).expect("validated waiting terminal");
+    vega_herdr::ui::detect(id.machine.as_deref()).focus(&id)?;
     println!(
         "focused {} ({label}) on {}: {} for {age}",
         c.pane, c.host, c.status
@@ -120,22 +118,19 @@ fn local_candidates(host: &str, ledger: &waiting::Ledger, agents: &[Value]) -> V
 
 /// The saved machine label of registry host `host`: a label or ssh target
 /// (without `user@` and `:port`) whose token is the host's.
-fn machine_for(host: &str, machines: &Value) -> Option<String> {
+fn machine_for(host: &str, machines: &[Machine]) -> Option<String> {
     let same = |s: &str| vega_registry::token(&s.to_lowercase()) == host;
-    let list = machines.as_array()?;
-    let label = |m: &Value| m["label"].as_str().map(String::from);
-    list.iter()
-        .find(|m| m["label"].as_str().is_some_and(same))
+    machines
+        .iter()
+        .find(|m| same(&m.name))
         .or_else(|| {
-            list.iter().find(|m| {
-                m["target"].as_str().is_some_and(|t| {
-                    let t = t.trim_start_matches("ssh://");
-                    let t = t.rsplit('@').next().unwrap_or(t);
-                    same(t.split(':').next().unwrap_or(t))
-                })
+            machines.iter().find(|m| {
+                let t = m.target.trim_start_matches("ssh://");
+                let t = t.rsplit('@').next().unwrap_or(t);
+                same(t.split(':').next().unwrap_or(t))
             })
         })
-        .and_then(label)
+        .map(|m| m.name.clone())
 }
 
 fn now_ms() -> i64 {
@@ -160,17 +155,26 @@ mod tests {
 
     #[test]
     fn machines_match_by_label_then_ssh_target() {
-        let m = json!([
-            {"label": "ganymede", "target": "ganymede"},
-            {"label": "io", "target": "io-wsl"},
-            {"label": "Build box", "target": "ssh://me@titan:2222"},
-        ]);
+        let m: Vec<Machine> = [
+            ("ganymede", "ganymede"),
+            ("io", "io-wsl"),
+            ("Build box", "ssh://me@titan:2222"),
+        ]
+        .into_iter()
+        .map(|(name, target)| Machine {
+            name: name.into(),
+            target: target.into(),
+            host: String::new(),
+            via: false,
+            state: String::new(),
+        })
+        .collect();
         assert_eq!(machine_for("ganymede", &m).as_deref(), Some("ganymede"));
         assert_eq!(machine_for("io", &m).as_deref(), Some("io"));
         assert_eq!(machine_for("io-wsl", &m).as_deref(), Some("io"));
         assert_eq!(machine_for("titan", &m).as_deref(), Some("Build box"));
         assert_eq!(machine_for("deimos", &m), None);
-        assert_eq!(machine_for("io", &Value::Null), None);
+        assert_eq!(machine_for("io", &[]), None);
     }
 
     #[test]

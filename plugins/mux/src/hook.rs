@@ -20,8 +20,8 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
+use vega_herdr::machine;
 use vega_herdr::state::{mode_of, redirects_questions, Mode, Parent};
-use vega_herdr::{agent_name, machine, own_terminal};
 
 /// The dialog tools the hook intercepts, also the hook's matcher.
 const CLAUDE_TOOL: &str = "AskUserQuestion";
@@ -44,19 +44,29 @@ pub fn ask_parent() {
     if !matches!(tool, CLAUDE_TOOL | CODEX_TOOL | CODEX_ASYNC_TOOL) {
         return;
     }
-    let Ok(me) = own_terminal() else { return };
-    let Ok(a) = me.agent() else {
+    let Ok(mux) = vega_herdr::mux::current() else {
         return;
     };
-    let name = agent_name(&a);
-    let parent = me.parent(&a);
-    let mode = mode_of(machine(), me.pane(), name);
+    let Ok(Some(me)) = mux.own() else { return };
+    let Ok(t) = mux.get(&me) else { return };
+    let pane = me.address();
+    let name = if t.name.is_empty() { "-" } else { &t.name };
+    let parent = vega_herdr::state::parent_of(&pane, name).or_else(|| {
+        t.parent.as_ref().map(|p| Parent {
+            pane: p.id.clone(),
+            host: p
+                .machine
+                .clone()
+                .unwrap_or_else(vega_herdr::state::post_host),
+        })
+    });
+    let mode = mode_of(machine(), &pane, name);
     match route(
         tool,
         parent.as_ref(),
         mode,
         &vega_herdr::state::post_host(),
-        me.pane(),
+        &pane,
         &v["tool_input"],
     ) {
         Route::Allow => {}
@@ -83,22 +93,25 @@ pub fn ask_parent() {
 /// Shadow telemetry: all failures are silent and leave Claude running.
 pub fn state() {
     let mut input = String::new();
-    if std::io::stdin().take(1024 * 1024 + 1).read_to_string(&mut input).is_err()
+    if std::io::stdin()
+        .take(1024 * 1024 + 1)
+        .read_to_string(&mut input)
+        .is_err()
         || input.len() > 1024 * 1024
     {
         return;
     }
     let _ = capture_state(input.as_bytes(), || {
-        let me = own_terminal().ok()?;
-        let vega_herdr::Terminal::Hc(id) = &me;
+        let mux = vega_herdr::mux::current().ok()?;
+        let me = mux.own().ok()??;
         if let Some(record) =
             vega_herdr::pane_state::from_input(&input, 0).filter(|r| r.event != "SessionEnd")
         {
-            if let Ok(t) = vega_herdr::hc::hc_local(&["get", id]) {
-                let _ = vega_herdr::resume::record_verified(&t, Some(record.session_id));
+            if let Ok(t) = mux.get(&me) {
+                let _ = vega_herdr::resume::record_terminal(&t, Some(record.session_id));
             }
         }
-        vega_herdr::pane_state::path(me.pane())
+        vega_herdr::pane_state::path(&me.address())
     });
 }
 

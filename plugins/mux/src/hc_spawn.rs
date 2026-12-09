@@ -1,7 +1,8 @@
-//! hc owns terminal creation and input; vega retains launch policy and lineage.
+//! Mux owns terminal creation and input; vega retains launch policy and lineage.
 use super::*;
-use vega_herdr::hc::{hc_local, own_terminal, Terminal};
+use vega_herdr::mux::{self, Exec, ExecOutput, Spawn, State};
 use vega_herdr::state::SpawnRecord;
+use vega_herdr::ui;
 
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
@@ -18,6 +19,7 @@ pub fn spawn(
     policy: Option<&tier::Policy>,
     old: Option<&SpawnRecord>,
 ) -> Result<String, Failure> {
+    let mux = mux::current()?;
     if !valid_agent_name(name) {
         return Err(Failure::new(
             "invalid_agent_name",
@@ -42,13 +44,8 @@ pub fn spawn(
     if let Some(m) = machine() {
         vega_herdr::hc::check_direction(m)?;
         vega_herdr::paused::check(m)?;
-        let list = vega_herdr::hc::machines()?;
-        if !list
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|v| v["label"] == m)
-        {
+        let list = mux.machines()?;
+        if !list.iter().any(|saved| saved.name == m) {
             return Err(Failure::new(
                 "unknown_machine",
                 "no saved machine matches --machine",
@@ -57,7 +54,7 @@ pub fn spawn(
         }
     }
     match backend::info(name) {
-        Ok(v) if v["state"] == "live" => {
+        Ok(v) if v.state == State::Live => {
             return Err(Failure::new(
                 "name_taken",
                 format!("{name} is already running"),
@@ -68,7 +65,7 @@ pub fn spawn(
         Err(f) if f.code == "pane_not_found" => (),
         Err(f) => return Err(f),
     }
-    let own = own_terminal().ok();
+    let own = mux.own().ok().flatten();
     let mut cwd =
         cwd.unwrap_or_else(|| env::current_dir().unwrap_or_default().display().to_string());
     if machine().is_none() {
@@ -78,14 +75,6 @@ pub fn spawn(
     if let Some(policy) = policy {
         policy.record(&selection, Some(&cwd))?;
     }
-    // Space IDs belong to the local app; they do not identify remote spaces.
-    let mut space = if let Some(Terminal::Hc(p)) = own.as_ref().filter(|_| machine().is_none()) {
-        hc_local(&["get", p])?["labels"]["herdr.space"]
-            .as_str()
-            .map(String::from)
-    } else {
-        None
-    };
     let remote_prepared = if let Some(target) = machine() {
         let prepared = prepare_remote(target, kind, &cwd, &place)?;
         if matches!(place, Place::Worktree { .. }) {
@@ -105,68 +94,27 @@ pub fn spawn(
     } else {
         None
     };
-    let mut placeholder = None;
-    let mut remote_placement = None;
-    let mut tab_fallback = false;
-    if let Place::Worktree { branch, base } = place {
-        let (path, how) = if let Some(prepared) = &remote_prepared {
-            (
-                cwd.clone(),
-                prepared["how"]
-                    .as_str()
-                    .unwrap_or("prepared remotely")
-                    .into(),
-            )
-        } else {
-            worktree::hc_worktree(&cwd, &branch, base.as_deref())?
-        };
-        cwd = path;
-        println!("worktree: {} ({how})", cell(&branch));
-        // Remote IDs cannot be used in the local app. Headless local hosts use
-        // exactly the ordinary tab path, retaining the caller's space label.
-        let shown = if machine().is_some() {
-            Err(Failure::new("app_unavailable", "remote spawn", "use a tab"))
-        } else {
-            local_shown_space()
-        };
-        match shown {
-            Err(f) if f.code == "app_unavailable" => {
-                tab_fallback = true;
-            }
-            shown => {
-                if let Err(f) = &shown {
-                    eprintln!("warning: cannot read the shown herdr-app space ({}); the new space may take the screen", f.message);
-                }
-                let v = app(&["do", "space.new", "--name", &branch, "--folder", &cwd])?;
-                placeholder = v["terminal"].as_str().map(String::from);
-                space = v["space"].as_str().or(v["id"].as_str()).map(String::from);
-                if space.is_none() {
-                    return Err(Failure::new(
-                        "app_bad_output",
-                        "new space has no id",
-                        "inspect herdr-app ls before retrying",
-                    ));
-                }
-                if let Some(prev) = shown.ok().flatten().filter(|p| Some(p) != space.as_ref()) {
-                    // The space exists either way; a failed reselect only leaves it shown.
-                    if let Err(f) = app(&["do", "space.select", "--id", &prev]) {
-                        eprintln!(
-                            "warning: cannot show space {prev} again ({}); the new space is shown",
-                            f.message
-                        );
-                    }
-                }
+    let placement = match &place {
+        Place::Worktree { branch, base } => {
+            let (path, how) = if let Some(prepared) = &remote_prepared {
+                (
+                    cwd.clone(),
+                    prepared["how"]
+                        .as_str()
+                        .unwrap_or("prepared remotely")
+                        .to_string(),
+                )
+            } else {
+                worktree::hc_worktree(&cwd, branch, base.as_deref())?
+            };
+            cwd = path;
+            println!("worktree: {} ({how})", cell(branch));
+            ui::Place::NewSpace {
+                name: branch.clone(),
             }
         }
-    }
-
-    // Headed or headless, a remote child gets a tab on the target so it stays visible.
-    if let Some(target) = machine() {
-        match remote_space::prepare(target, &cwd, name) {
-            Ok(placement) => remote_placement = Some(placement),
-            Err(f) => println!("placement: child remains unplaced ({}); open herdr-app on a saved hc host connected to {target} and retry placement there", cell(&f.message)),
-        }
-    }
+        _ => ui::Place::Tab,
+    };
 
     if machine().is_none() && !no_parent {
         vega_herdr::project::resolve_optional(Path::new(&cwd), &vega_herdr::state::post_host())?;
@@ -217,13 +165,6 @@ pub fn spawn(
         .or_else(|| old.and_then(|r| r.bead.as_deref()))
     {
         labels["vega.bead"] = bead.into();
-    }
-    if let Some(s) = space {
-        labels["herdr.space"] = s.into();
-    }
-    if let Some(placement) = &remote_placement {
-        labels["herdr.space"] = placement.space.clone().into();
-        labels["herdr.tab"] = placement.tab.clone().into();
     }
     let mut launch_env = serde_json::Map::new();
     for k in ["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"] {
@@ -280,57 +221,37 @@ pub fn spawn(
         ),
         None => args,
     };
-    let v = vega_herdr::hc::rpc(
-        "terminal.run",
-        serde_json::json!({
-            "argv":args, "env":launch_env, "labels":labels, "cwd":cwd,
-            "name":name, "on":machine(), "outlive_parent":true, "die_with_parent":false,
-            "no_parent":no_parent || own.is_none(),
-            "caller":own.as_ref().map(|Terminal::Hc(p)| p),
-            "wait":false, "keep":remote_placement.is_some(),
-        }),
-        std::time::Duration::from_secs(30),
-    )?;
+    let mut spec = Spawn {
+        argv: args,
+        env: launch_env
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect(),
+        meta: serde_json::from_value(labels).expect("string metadata"),
+        cwd: Some(cwd.clone()),
+        name: Some(name.into()),
+        machine: machine().map(String::from),
+        parent: own.clone().filter(|_| !no_parent),
+        outlive_parent: true,
+        ..Default::default()
+    };
+    let ui = ui::detect(machine());
+    let placed = ui.place(&mut spec, &placement, mux)?;
+    let v = mux.spawn(&spec)?;
     // Keep the harness as argv[0]. A nice/env wrapper hides its identity.
     // With the toolbox launcher `pid` is the `toolbox` client on the host, not the agent (that
     // runs in the container), so renicing it would not slow the agent: skip it.
     if renice_pid(machine().is_some(), launcher.is_some()) {
-        if let Some(pid) = v["pid"].as_u64().filter(|p| *p > 1) {
+        if let Some(pid) = v.pid.filter(|p| *p > 1) {
             let _ = Command::new("renice")
                 .args([AGENT_NICE, "-p", &pid.to_string()])
                 .output();
         }
     }
-    let pane = v["address"]
-        .as_str()
-        .filter(|p| vega_herdr::pane::parse(p).is_some())
-        .ok_or_else(|| {
-            Failure::new(
-                "hc_bad_output",
-                "spawn returned no terminal address",
-                "inspect `vega mux --all` before retrying",
-            )
-        })?
-        .to_string();
-    if let Some(placement) = &remote_placement {
-        placement.cleanup(&pane);
-    }
-    // The agent is now in the space, so the shell that space.new made is
-    // surplus: remove it so the agent is the space's only terminal. Removing
-    // it earlier would close the space. Failure leaves a harmless extra shell.
-    if let Some(p) = &placeholder {
-        for verb in ["kill", "rm"] {
-            if let Err(f) = hc_local(&[verb, p]) {
-                eprintln!(
-                    "warning: cannot {verb} the space's placeholder shell {p} ({})",
-                    f.message
-                );
-                break;
-            }
-        }
-    }
+    let pane = v.id.address();
+    ui.placed(&v, &placed)?;
     let mut record = old.cloned().unwrap_or_else(|| SpawnRecord {
-        backend: "hc".into(),
+        backend: mux.backend().to_string(),
         pane: pane.clone(),
         name: name.into(),
         kind: kind.into(),
@@ -339,7 +260,7 @@ pub fn spawn(
             .as_ref()
             .filter(|_| !no_parent)
             .map(|o| vega_herdr::state::Parent {
-                pane: o.pane().into(),
+                pane: o.address(),
                 host: vega_herdr::state::post_host(),
             }),
         mode: mode.as_str().into(),
@@ -370,14 +291,14 @@ pub fn spawn(
         lanes::record_if_uac(
             Path::new(&cwd),
             &env::current_dir().unwrap_or_default(),
-            parent.pane(),
+            &parent.address(),
         )?;
     }
     vega_herdr::history::emit(
         "spawn",
         serde_json::json!({"pane":pane,"backend":"hc","kind":kind,"parent":record.parent,"tier":record.tier,"model":record.model,"cwd":cwd,"brief":prompt,"started":true}),
     );
-    let undelivered = prompt.filter(|_| v["first_message"]["sent"] == false);
+    let undelivered = prompt.filter(|_| v.first_message_sent == Some(false));
     if let Some(text) = undelivered {
         keep_brief(
             &pane,
@@ -395,9 +316,6 @@ pub fn spawn(
     }
     if undelivered.is_some() {
         return Err(Failure::new("brief_not_delivered", format!("terminal {pane} started, but hc did not deliver its first message"), &format!("inspect `vega mux show {pane}`; after resolving startup, use `vega mux spawn --resume {pane}`")));
-    }
-    if tab_fallback && machine().is_none() {
-        println!("placement: no local herdr-app; started as a tab in the caller's space");
     }
     println!(
         "spawned: {name} ({kind})\npane: {pane}\nbackend: hc\ncwd: {}",
@@ -430,36 +348,29 @@ pub fn spawn(
 
 /// Prepare on the target: filesystem paths and worktrunk hooks belong there.
 fn prepare_remote(target: &str, kind: &str, cwd: &str, place: &Place) -> Result<Value, Failure> {
-    let mut args = vec![
-        "exec",
-        "--timeout",
-        "120",
-        "--",
-        "vega-mux",
-        "prepare",
-        "--kind",
-        kind,
-        "--cwd",
-        cwd,
-    ];
+    let mut args = vec!["vega-mux", "prepare", "--kind", kind, "--cwd", cwd];
     if let Place::Worktree { branch, base } = place {
         args.extend(["--worktree", branch]);
         if let Some(base) = base {
             args.extend(["--base", base]);
         }
     }
-    let wrapped = vega_herdr::hc::hc_on(
-        Some(target),
-        &args,
-        Some(std::time::Duration::from_secs(125)),
-    )
-    .map_err(|f| {
-        Failure::new(
-            "remote_prepare_failed",
-            format!("cannot prepare {target}: {}", f.message),
-            "deploy matching vega binaries to the target and check its cwd and hc connection",
+    let wrapped = mux::current()?
+        .exec(
+            Some(target),
+            &Exec {
+                argv: args.into_iter().map(String::from).collect(),
+                timeout: std::time::Duration::from_secs(120),
+                ..Default::default()
+            },
         )
-    })?;
+        .map_err(|f| {
+            Failure::new(
+                "remote_prepare_failed",
+                format!("cannot prepare {target}: {}", f.message),
+                "deploy matching vega binaries to the target and check its cwd and hc connection",
+            )
+        })?;
     let prepared = exec_output(target, &wrapped)?;
     if prepared["schema"] != 1
         || !prepared
@@ -508,27 +419,6 @@ fn windows_absolute(path: &str) -> bool {
         })
 }
 
-/// Check the configured socket before invoking a CLI that emits plain-text
-/// transport errors. HERDR_APP_HOME follows the app CLI's home override.
-fn local_shown_space() -> Result<Option<String>, Failure> {
-    let home = env::var_os("HERDR_APP_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            env::var_os("XDG_CONFIG_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| Path::new(&env::var("HOME").unwrap_or_default()).join(".config"))
-                .join("herdr-app")
-        });
-    if !home.join("herdr-app.sock").exists() {
-        return Err(Failure::new(
-            "app_unavailable",
-            "no local app socket",
-            "open herdr-app",
-        ));
-    }
-    shown_space()
-}
-
 /// The launcher forwards the spawn env as `env K=V` argv words, so `--env` values show in `ps`
 /// and `/proc/<pid>/cmdline`. One warning naming the keys (never the values) when that applies.
 fn visible_env_warning(user: &[String], wrapped: bool) -> Option<String> {
@@ -550,8 +440,7 @@ fn renice_pid(remote: bool, wrapped: bool) -> bool {
 }
 
 /// `machine.exec` wraps the program's output: base64 `stdout`, its exit `code`.
-fn exec_output(target: &str, wrapped: &Value) -> Result<Value, Failure> {
-    use base64::Engine;
+fn exec_output(target: &str, wrapped: &ExecOutput) -> Result<Value, Failure> {
     let fail = |m: String| {
         Failure::new(
             "remote_prepare_failed",
@@ -559,102 +448,27 @@ fn exec_output(target: &str, wrapped: &Value) -> Result<Value, Failure> {
             "deploy the matching vega version to the target before spawning",
         )
     };
-    let stdout = wrapped["stdout"]
-        .as_str()
-        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-        .ok_or_else(|| fail(format!("{target}: machine.exec returned no stdout")))?;
-    if wrapped["code"] != 0 {
-        let stderr = wrapped["stderr"]
-            .as_str()
-            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-            .unwrap_or_default();
+    let stdout = &wrapped.stdout;
+    if wrapped.code != Some(0) {
         return Err(fail(format!(
             "{target}: vega-mux prepare exited {}: {}",
-            wrapped["code"],
-            serde_json::from_slice::<Value>(&stdout)
+            wrapped
+                .code
+                .map_or_else(|| "null".into(), |c| c.to_string()),
+            serde_json::from_slice::<Value>(stdout)
                 .ok()
                 .and_then(|v| v["error"]["message"].as_str().map(String::from))
-                .unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_string())
+                .unwrap_or_else(|| String::from_utf8_lossy(&wrapped.stderr).trim().to_string())
         )));
     }
-    serde_json::from_slice(&stdout)
+    serde_json::from_slice(stdout)
         .map_err(|e| fail(format!("{target}: prepare output is not JSON: {e}")))
 }
 
-/// The space herdr-app shows now; `None` when none is shown.
-fn shown_space() -> Result<Option<String>, Failure> {
-    let v = app(&["ls"])?;
-    let spaces = v["spaces"].as_array().ok_or_else(|| {
-        Failure::new(
-            "app_bad_output",
-            "herdr-app ls has no spaces list",
-            "inspect herdr-app status",
-        )
-    })?;
-    Ok(spaces
-        .iter()
-        .find(|s| s["active"] == true)
-        .and_then(|s| s["id"].as_str())
-        .map(String::from))
-}
-
-pub fn app(args: &[&str]) -> Result<Value, Failure> {
-    let out = Command::new("herdr-app").args(args).output().map_err(|e| {
-        Failure::new(
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "app_unavailable"
-            } else {
-                "app_failed"
-            },
-            e.to_string(),
-            "open herdr-app",
-        )
-    })?;
-    // Older app CLIs have no structured transport error. Restrict the legacy
-    // compatibility check to the explicit no-window diagnostic on failed calls.
-    if !out.status.success()
-        && [&out.stdout, &out.stderr].iter().any(|s| {
-            String::from_utf8_lossy(s)
-                .trim()
-                .starts_with("no Herdr window at ")
-        })
-    {
-        return Err(Failure::new(
-            "app_unavailable",
-            "no local app window",
-            "open herdr-app",
-        ));
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
-        Failure::new(
-            "app_bad_output",
-            "herdr-app returned non-JSON output",
-            "inspect herdr-app status",
-        )
-    })?;
-    if matches!(
-        v["error"]["code"].as_str(),
-        Some("no_window" | "app_unavailable")
-    ) {
-        return Err(Failure::new(
-            "app_unavailable",
-            "no local app window",
-            "open herdr-app",
-        ));
-    }
-    if !out.status.success() || v.get("error").is_some() {
-        return Err(Failure::new(
-            "app_failed",
-            "herdr-app command failed",
-            "inspect herdr-app status",
-        ));
-    }
-    Ok(v)
-}
 pub fn reopen(r: &SpawnRecord, extra: &[String]) -> Result<(), Failure> {
     for target in [&r.name, &r.pane] {
         match backend::info(target) {
-            Ok(v) if v["state"] == "live" => {
+            Ok(v) if v.state == State::Live => {
                 return Err(Failure::new(
                     "agent_running",
                     "original terminal or name is still live",
