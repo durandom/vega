@@ -1,0 +1,478 @@
+//! hc adapter. Raw hc values are converted here, never by Mux consumers.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+
+mod events;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hc;
+
+fn bad(message: impl Into<String>) -> Failure {
+    Failure::new("hc_bad_output", message, "check hc --version")
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(String::from))
+        .collect()
+}
+fn pid(v: &Value) -> Option<u32> {
+    v.as_u64().and_then(|p| u32::try_from(p).ok())
+}
+fn status(v: &Value) -> Status {
+    match v.as_str() {
+        Some("idle") => Status::Idle,
+        Some("working") => Status::Working,
+        Some("done") => Status::Done,
+        Some("blocked") => Status::Blocked,
+        Some("error") => Status::Error,
+        _ => Status::Unknown,
+    }
+}
+
+/// The one conversion of hc's full RPC Terminal (list, get, run, and events).
+/// Preserve all labels, including UI keys; policy remains above the adapter.
+pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
+    let id = v["address"]
+        .as_str()
+        .and_then(TerminalId::parse)
+        .ok_or_else(|| bad("terminal has no valid address"))?;
+    let state = match v["state"].as_str() {
+        Some("live") => State::Live,
+        Some("finished") => State::Finished {
+            exit_code: v["exit_code"].as_i64().and_then(|n| i32::try_from(n).ok()),
+        },
+        _ => return Err(bad("terminal has no valid state")),
+    };
+    let meta: BTreeMap<String, String> = v["labels"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.into())))
+        .collect();
+    let kind = v["status"]["app"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            meta.get("vega.harness")
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            meta.get("vega.kind")
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        });
+    let agent = kind
+        .or_else(|| v["status"].is_object().then_some(""))
+        .map(|kind| Agent {
+            kind: if kind == "claude-code" {
+                "claude"
+            } else {
+                kind
+            }
+            .into(),
+            status: status(&v["status"]["state"]),
+            turn: v["turn"].as_u64().unwrap_or(0),
+        });
+    let root = pid(&v["pid"]);
+    let foreground = v["foreground"].as_object().map(|_| Program {
+        name: v["foreground"]["name"].as_str().unwrap_or("").into(),
+        pid: pid(&v["foreground"]["pid"]),
+        argv: strings(&v["foreground"]["argv"]),
+    });
+    let pids = [root, foreground.as_ref().and_then(|p| p.pid)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let parent = v["parent"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|p| {
+            let mut parent =
+                TerminalId::parse(p).ok_or_else(|| bad("terminal has no valid parent address"))?;
+            if parent.machine.is_none() {
+                parent.machine = id.machine.clone();
+            }
+            Ok(parent)
+        })
+        .transpose()?;
+    let launch_cwd = v["cwd"].as_str().unwrap_or("").to_string();
+    Ok(Terminal {
+        id,
+        name: v["name"].as_str().unwrap_or("").into(),
+        state,
+        agent,
+        argv: strings(&v["argv"]),
+        cwd: v["foreground"]["cwd"]
+            .as_str()
+            .unwrap_or(&launch_cwd)
+            .into(),
+        launch_cwd,
+        pids,
+        parent,
+        meta,
+        title: v["title"].as_str().unwrap_or("").into(),
+        pid: root,
+        foreground,
+        first_message_sent: v["first_message"]["sent"].as_bool(),
+    })
+}
+
+fn caller(p: &mut Value) {
+    if let Ok(id) = std::env::var("HC_TERMINAL_ID") {
+        if !id.is_empty() {
+            p["caller"] = id.into();
+        }
+    }
+}
+
+fn call(method: &str, mut p: Value) -> Result<Value, Failure> {
+    if matches!(
+        method,
+        "terminal.get"
+            | "terminal.run"
+            | "terminal.send"
+            | "terminal.keys"
+            | "terminal.read"
+            | "terminal.kill"
+            | "terminal.rm"
+    ) {
+        caller(&mut p);
+    }
+    crate::hc::rpc_with_timeout(
+        method,
+        p,
+        crate::BOUNDED
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .then_some(if method == "terminal.send" {
+                Duration::from_secs(15)
+            } else {
+                crate::DAEMON_CALL_TIMEOUT
+            }),
+    )
+}
+
+impl Mux for Hc {
+    fn backend(&self) -> Backend {
+        Backend::Hc
+    }
+    fn caps(&self) -> Caps {
+        Caps {
+            native_meta: true,
+            native_parent: true,
+            child_bound_to_parent: true,
+            status: StatusCapability::Native,
+            atomic_idle_send: true,
+            merged_inventory: true,
+        }
+    }
+    fn own(&self) -> Result<Option<TerminalId>, Failure> {
+        if std::env::var("VEGA_MUX").is_ok_and(|v| v != "hc") {
+            return Ok(None);
+        }
+        match crate::hc::own_terminal() {
+            Ok(t) => Ok(TerminalId::parse(t.pane())),
+            Err(f) if f.code == "not_in_terminal" => Ok(None),
+            Err(f) => Err(f),
+        }
+    }
+    fn machines(&self) -> Result<Vec<Machine>, Failure> {
+        let v = call("machine.list", json!({}))?;
+        v["machines"]
+            .as_array()
+            .ok_or_else(|| bad("machine list has no machines array"))?
+            .iter()
+            .map(|m| {
+                Ok(Machine {
+                    name: m["name"]
+                        .as_str()
+                        .ok_or_else(|| bad("machine has no name"))?
+                        .into(),
+                    target: m["target"].as_str().unwrap_or("").into(),
+                    host: m["host"].as_str().unwrap_or("").into(),
+                    via: m["via"].as_bool().unwrap_or(false),
+                    state: m["state"].as_str().unwrap_or("").into(),
+                })
+            })
+            .collect()
+    }
+    fn list(&self) -> Result<Vec<Terminal>, Failure> {
+        let v = crate::hc::terminal_list()?;
+        v["terminals"]
+            .as_array()
+            .ok_or_else(|| bad("terminal.list has no terminals array"))?
+            .iter()
+            .map(terminal)
+            .collect()
+    }
+    fn get(&self, id: &TerminalId) -> Result<Terminal, Failure> {
+        terminal(&call("terminal.get", json!({"terminal":id.address()}))?)
+    }
+    fn resolve(&self, target: &str, machine: Option<&str>) -> Result<Terminal, Failure> {
+        let target = if let Some(mut id) = TerminalId::parse(target) {
+            if id
+                .machine
+                .as_deref()
+                .zip(machine)
+                .is_some_and(|(a, b)| a != b)
+            {
+                return Err(Failure::new(
+                    "usage",
+                    "target and --machine name different machines",
+                    "use one machine for the target",
+                ));
+            }
+            id.machine = id.machine.or_else(|| machine.map(String::from));
+            id.address()
+        } else {
+            if target.contains([':', '/']) {
+                return Err(Failure::new(
+                    "usage",
+                    "invalid terminal address",
+                    "use hc:<machine>/t7 or <name> --machine <machine>",
+                ));
+            }
+            match machine {
+                Some(m) => format!("{m}/{target}"),
+                None => target.into(),
+            }
+        };
+        terminal(&call("terminal.get", json!({"terminal":target}))?)
+    }
+    fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure> {
+        let mut p = json!({"argv":spec.argv,"env":spec.env,"cwd":spec.cwd,"name":spec.name,
+            "on":spec.machine,"labels":spec.meta,"no_parent":spec.parent.is_none(),
+            "parent":spec.parent.as_ref().map(TerminalId::address),
+            "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
+        caller(&mut p);
+        terminal(&crate::hc::rpc("terminal.run", p, Duration::from_secs(30))?)
+    }
+    fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {
+        let mut p = json!({"terminal":id.address(),"text":text});
+        match guard {
+            Guard::IfIdle => p["if"] = "idle".into(),
+            Guard::Force => p["force"] = true.into(),
+            Guard::None => (),
+        }
+        let v = call("terminal.send", p)?;
+        Ok(Sent {
+            started: v["started"].as_bool().unwrap_or(false),
+            turn: v["turn"]
+                .as_u64()
+                .ok_or_else(|| bad("send returned no turn"))?,
+        })
+    }
+    fn keys(&self, id: &TerminalId, keys: &[&str]) -> Result<(), Failure> {
+        call(
+            "terminal.keys",
+            json!({"terminal":id.address(),"keys":keys}),
+        )
+        .map(|_| ())
+    }
+    fn read(&self, id: &TerminalId, lines: Lines) -> Result<String, Failure> {
+        let lines = match lines {
+            Lines::Visible => 0,
+            Lines::Last(n) => n,
+        };
+        let v = call(
+            "terminal.read",
+            json!({"terminal":id.address(),"lines":lines}),
+        )?;
+        v["text"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| bad("terminal read has no text"))
+    }
+    fn wait(&self, id: &TerminalId, until: Until, timeout: Duration) -> Result<Terminal, Failure> {
+        let deadline = std::time::Instant::now() + timeout;
+        // Subscribe first so a transition between reading and waiting cannot be lost.
+        let mut events = self.events()?;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let Some(event) = events.next(remaining)? else {
+                return Err(crate::hc::timeout_error());
+            };
+            let found = match event {
+                Event::Snapshot(ts) => ts.into_iter().find(|t| t.id == *id),
+                Event::Created(t) | Event::Changed(t) | Event::Finished(t) if t.id == *id => {
+                    Some(t)
+                }
+                Event::Removed(t) if t == *id => {
+                    return Err(Failure::new(
+                        "pane_not_found",
+                        "terminal was removed",
+                        "inspect vega mux --all",
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(t) = found {
+                if match until {
+                    Until::Exit => matches!(t.state, State::Finished { .. }),
+                    Until::Status(s) => t.agent.as_ref().is_some_and(|a| a.status == s),
+                } {
+                    return Ok(t);
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(crate::hc::timeout_error());
+            }
+        }
+    }
+    fn kill(&self, id: &TerminalId) -> Result<(), Failure> {
+        call("terminal.kill", json!({"terminal":id.address()})).map(|_| ())
+    }
+    fn remove(&self, id: &TerminalId) -> Result<(), Failure> {
+        call("terminal.rm", json!({"terminal":id.address()})).map(|_| ())
+    }
+    fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure> {
+        let labels: BTreeMap<_, _> = changes.iter().map(|(k, v)| (*k, v.unwrap_or(""))).collect();
+        call(
+            "terminal.label",
+            json!({"terminal":id.address(),"labels":labels}),
+        )
+        .map(|_| ())
+    }
+    fn events(&self) -> Result<Box<dyn Events>, Failure> {
+        Ok(Box::new(events::Stream::start()?))
+    }
+    fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure> {
+        let v = crate::hc::rpc(
+            "machine.exec",
+            json!({"on":machine,"argv":cmd.argv,
+            "input":cmd.stdin.as_ref().map(|s| STANDARD.encode(s)),"timeout":cmd.timeout.as_secs_f64()}),
+            cmd.timeout.saturating_add(Duration::from_secs(1)),
+        )?;
+        let bytes = |key| {
+            v[key]
+                .as_str()
+                .and_then(|s| STANDARD.decode(s).ok())
+                .ok_or_else(|| bad(format!("machine.exec returned no valid {key}")))
+        };
+        Ok(ExecOutput {
+            code: v["code"].as_i64().and_then(|n| i32::try_from(n).ok()),
+            signal: v["signal"].as_i64().and_then(|n| i32::try_from(n).ok()),
+            stdout: bytes("stdout")?,
+            stderr: bytes("stderr")?,
+            elapsed: Duration::from_millis(v["ms"].as_u64().unwrap_or(0)),
+            truncated: v["truncated"].as_bool().unwrap_or(false),
+            timed_out: v["timed_out"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_terminal_conversion_covers_all_three_inventory_readers() {
+        let t = terminal(&json!({"address":"io/t34", "name":"coach", "parent":"t2",
+            "state":"live", "cwd":"/home/user", "argv":["/bin/zsh","-l"],
+            "pid":123, "turn":4, "foreground":{"argv":["claude"],
+                "cwd":"/projects/rally-coach", "name":"claude", "pid":456},
+            "status":{"app":"claude-code","state":"working"}, "title":"Review",
+            "first_message":{"sent":false},
+            "labels":{"herdr.space":"sp1","herdr.tab":"tb2","vega.project":"vega",
+                "vega.harness":"codex","vega.mode":"headless","vega.model":"opus",
+                "vega.tier":"flagship","vega.effort":"high","vega.tier-why":"review",
+                "vega.bead":"vega-105f.3","vega.parent":"t9"}}))
+        .unwrap();
+        assert_eq!(t.id.to_string(), "hc:io/t34");
+        assert_eq!(t.parent.unwrap().to_string(), "hc:io/t2");
+        assert_eq!(
+            t.agent,
+            Some(Agent {
+                kind: "claude".into(),
+                status: Status::Working,
+                turn: 4
+            })
+        );
+        assert_eq!(t.cwd, "/projects/rally-coach");
+        assert_eq!(t.launch_cwd, "/home/user");
+        assert_eq!(t.argv, ["/bin/zsh", "-l"]);
+        assert_eq!(t.pids, [123, 456]);
+        assert_eq!(t.meta["vega.parent"], "t9");
+        assert_eq!(t.meta["herdr.tab"], "tb2");
+        assert_eq!(t.meta["vega.bead"], "vega-105f.3");
+        assert_eq!(t.foreground.unwrap().name, "claude");
+        assert_eq!(t.first_message_sent, Some(false));
+        assert_eq!(t.title, "Review");
+    }
+
+    #[test]
+    fn recovery_shell_harness_fallback_and_finished_exit_are_preserved() {
+        let mut raw = json!({"address":"t7","state":"live","cwd":"/launch","pid":42,
+            "foreground":{"pid":42,"name":"zsh","argv":["-zsh"]},
+            "status":{"app":"","state":"future-status"},
+            "labels":{"vega.harness":"codex","vega.parent":"t8"}});
+        let t = terminal(&raw).unwrap();
+        assert!(t.launch_shell());
+        assert_eq!(t.cwd, "/launch");
+        assert_eq!(t.name, "");
+        assert_eq!(t.agent.unwrap().status, Status::Unknown);
+        assert_eq!(t.parent, None); // vega parent is policy, not a native link.
+        assert_eq!(t.first_message_sent, None);
+        raw["state"] = "finished".into();
+        raw["exit_code"] = 17.into();
+        raw["foreground"] = Value::Null;
+        raw["status"] = Value::Null;
+        let t = terminal(&raw).unwrap();
+        assert_eq!(
+            t.state,
+            State::Finished {
+                exit_code: Some(17)
+            }
+        );
+        assert!(!t.launch_shell());
+        assert_eq!(t.agent.unwrap().kind, "codex");
+        raw["exit_code"] = Value::Null;
+        raw["labels"] = json!({});
+        let t = terminal(&raw).unwrap();
+        assert_eq!(t.state, State::Finished { exit_code: None });
+        assert_eq!(t.agent, None);
+        raw["labels"] = json!({"vega.kind":"pi"});
+        assert_eq!(terminal(&raw).unwrap().agent.unwrap().kind, "pi");
+        raw["labels"] = json!({});
+        raw["state"] = "live".into();
+        raw["status"] = json!({"state":"blocked"});
+        assert_eq!(
+            terminal(&raw).unwrap().agent.unwrap().status,
+            Status::Blocked
+        );
+        raw["address"] = "io/w1:p2".into();
+        assert!(terminal(&raw).is_err());
+    }
+
+    #[test]
+    fn addresses_and_failure_predicates_keep_existing_storage_and_errors() {
+        for address in ["t7", "hc:t7", "io/t1b", "hc:io/t1b"] {
+            let id = TerminalId::parse(address).unwrap();
+            assert_eq!(
+                id.storage_token(),
+                crate::pane::hc_storage_token(address).unwrap()
+            );
+        }
+        for code in [
+            "hc_not_found",
+            "hc_unavailable",
+            "hc_timeout",
+            "app_unavailable",
+        ] {
+            assert!(Failure::new(code, "", "").is_unavailable());
+        }
+        for code in [
+            "pane_not_found",
+            "unknown_machine",
+            "agent_blocked",
+            "hc_bad_output",
+            "usage",
+        ] {
+            assert!(!Failure::new(code, "", "").is_unavailable());
+        }
+    }
+}

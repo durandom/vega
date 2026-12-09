@@ -1,0 +1,270 @@
+//! The fake hc binary remains the wire contract; no test contacts a live core.
+#![cfg(unix)]
+use serde_json::{json, Value};
+use std::{env, fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use vega_herdr::mux::{self, *};
+
+fn contract() {
+    if let Ok(case) = env::var("VEGA_OWN_CASE") {
+        let own = mux::hc::Hc.own().unwrap();
+        if matches!(case.as_str(), "verified" | "foreground") {
+            assert_eq!(own.unwrap(), TerminalId::parse("t7").unwrap());
+        } else {
+            assert!(own.is_none());
+        }
+        if case == "restricted" {
+            assert_eq!(mux::current().err().unwrap().code, "usage");
+        }
+        return;
+    }
+    let mux: &dyn Mux = mux::current().unwrap();
+    assert_eq!(mux.backend(), Backend::Hc);
+    assert!(mux.caps().atomic_idle_send);
+    assert_eq!(mux.caps().status, StatusCapability::Native);
+    assert!(mux.own().unwrap().is_none());
+    let machines = mux.machines().unwrap();
+    assert_eq!(machines[0].name, "io");
+    let ts = mux.list().unwrap();
+    assert_eq!(ts.len(), 2);
+    assert_eq!(ts[1].id.machine.as_deref(), Some("io"));
+    let id = TerminalId::parse("hc:io/t7").unwrap();
+    assert_eq!(mux.get(&id).unwrap().id, id);
+    assert_eq!(mux.resolve("worker", Some("io")).unwrap().id, id);
+    assert!(mux.resolve("hc:other/t7", Some("io")).is_err());
+    assert!(mux.resolve("rex:abc", None).is_err());
+    let t = mux
+        .spawn(&Spawn {
+            argv: vec!["codex".into(), "literal $text; no shell".into()],
+            env: [("SPECIAL".into(), "a b".into())].into(),
+            cwd: Some("/repo".into()),
+            name: Some("worker".into()),
+            machine: Some("io".into()),
+            meta: [("vega.role".into(), "sentinel".into())].into(),
+            parent: TerminalId::parse("t2"),
+            outlive_parent: true,
+            keep: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(t.id, id);
+    assert_eq!(t.first_message_sent, Some(false));
+    for guard in [Guard::None, Guard::IfIdle, Guard::Force] {
+        assert_eq!(
+            mux.send(&id, "literal\n--text", guard).unwrap(),
+            Sent {
+                started: true,
+                turn: 5
+            }
+        );
+    }
+    mux.keys(&id, &["enter", "ctrl+c"]).unwrap();
+    assert_eq!(mux.read(&id, Lines::Visible).unwrap(), "screen\n");
+    assert_eq!(mux.read(&id, Lines::Last(25)).unwrap(), "screen\n");
+    mux.set_meta(
+        &id,
+        &[("vega.group", Some("review")), ("vega.waiting", None)],
+    )
+    .unwrap();
+    mux.kill(&id).unwrap();
+    mux.remove(&id).unwrap();
+    let out = mux
+        .exec(
+            Some("io"),
+            &Exec {
+                argv: vec!["cat".into()],
+                stdin: Some(vec![0, 255, 10]),
+                timeout: Duration::from_secs(2),
+            },
+        )
+        .unwrap();
+    assert_eq!(out.stdout, [0, 255, 10]);
+    assert_eq!(out.stderr, b"warning\n");
+    assert_eq!(out.code, Some(7));
+    assert!(out.truncated);
+    assert!(!out.timed_out);
+    let mut stream = mux.events().unwrap();
+    let next = |s: &mut Box<dyn Events>| s.next(Duration::from_secs(2)).unwrap().unwrap();
+    assert!(matches!(next(&mut stream), Event::Snapshot(ts) if ts.len() == 2));
+    assert!(
+        matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().status == Status::Working)
+    );
+    assert!(matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().turn == 6));
+    assert!(matches!(next(&mut stream), Event::Changed(t) if t.title == "new title"));
+    assert!(matches!(next(&mut stream), Event::Changed(t) if t.meta["vega.group"] == "updated"));
+    assert!(
+        matches!(next(&mut stream), Event::Finished(t) if t.state == State::Finished {exit_code:Some(3)})
+    );
+    assert!(matches!(next(&mut stream), Event::Removed(t) if t == id));
+    assert!(matches!(next(&mut stream), Event::Missed));
+    assert!(matches!(next(&mut stream), Event::Snapshot(ts) if ts.len() == 1));
+    assert!(matches!(next(&mut stream), Event::Created(t) if t.id.id == "t8"));
+    assert!(matches!(next(&mut stream), Event::Heartbeat));
+    assert!(stream.next(Duration::from_millis(30)).unwrap().is_none());
+    drop(stream);
+    assert_eq!(
+        mux.wait(&id, Until::Status(Status::Working), Duration::from_secs(2))
+            .unwrap()
+            .agent
+            .unwrap()
+            .status,
+        Status::Working
+    );
+    assert_eq!(
+        mux.wait(&id, Until::Exit, Duration::from_secs(2))
+            .unwrap()
+            .state,
+        State::Finished { exit_code: Some(3) }
+    );
+    assert!(mux
+        .wait(&id, Until::Status(Status::Error), Duration::from_secs(2))
+        .unwrap_err()
+        .is_not_found());
+    assert!(mux
+        .wait(
+            &TerminalId::parse("t99").unwrap(),
+            Until::Exit,
+            Duration::from_millis(100)
+        )
+        .unwrap_err()
+        .is_timeout());
+}
+
+#[test]
+fn mux_trait_uses_the_hc_rpc_contract() {
+    if env::var_os("VEGA_MUX_CONTRACT").is_some() {
+        contract();
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let fake = d.path().join("hc");
+    fs::write(&fake, r#"#!/usr/bin/python3
+import json,sys,os,time,base64
+assert sys.argv[1:]==['connect']
+r=json.loads(sys.stdin.readline()); m=r['method'];p=r['params']
+with open(os.environ['VEGA_MUX_LOG'],'a') as f:f.write(json.dumps(r)+'\n')
+t={'address':'io/t7','name':'worker','labels':{'vega.harness':'codex'},'state':'live','argv':['codex'],'cwd':'/repo','created_ms':0,'screen':'exact','cols':80,'rows':24,'status':{'app':'codex','state':'idle'},'turn':5}
+def reply(v):print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+def event(n,k,data={},terminal='io/t7'):print(json.dumps({'method':'event','params':{'seq':n,'terminal':terminal,'type':k,'data':data}}),flush=True)
+if m=='events.subscribe':
+ reply({'seq':10,'terminals':[dict(t,address='t1'),t]})
+ event(10,'status',{'status':{'app':'codex','state':'blocked'}})
+ event(11,'status',{'status':{'app':'codex','state':'working'}})
+ event(12,'turn',{'turn':6})
+ event(13,'title',{'title':'new title'})
+ event(14,'labels',{'labels':{'vega.group':'updated'}})
+ event(15,'finished',{'exit_code':3})
+ event(16,'removed')
+ print(json.dumps({'method':'missed','params':{}}),flush=True)
+ print(json.dumps({'seq':20,'terminals':[t]}),flush=True)
+ event(19,'status',{'status':{'app':'codex','state':'blocked'}})
+ event(21,'created',dict(t,address='t8'),terminal='t8')
+ print(json.dumps({'method':'heartbeat','params':{}}),flush=True)
+ time.sleep(10);sys.exit()
+elif m=='machine.list': reply({'machines':[{'name':'io','target':'user@io','host':'io','via':False,'state':'connected','id':'core1','version':'0.1.19'}]})
+elif m=='terminal.list':reply({'hidden_finished':0,'machines':[],'terminals':[dict(t,address='t1'),t]})
+elif m=='terminal.run':
+ assert p['argv']==['codex','literal $text; no shell'] and p['env']=={'SPECIAL':'a b'}
+ assert p['on']=='io' and p['cwd']=='/repo' and p['labels']=={'vega.role':'sentinel'}
+ assert p['parent']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep'] and not p['wait']
+ reply(dict(t,first_message={'sent':False}))
+elif m=='terminal.get':
+ c=os.environ.get('VEGA_OWN_CASE')
+ if c:
+  assert p['terminal']=='t7' and p['caller']=='t7'
+  t.update(address='t7',pid=int(os.environ['VEGA_OWN_PID']))
+  if c=='foreground':t.update(pid=0,foreground={'pid':int(os.environ['VEGA_OWN_PID']),'name':'codex','argv':['codex'],'cwd':'/repo'})
+  elif c=='stale':t['pid']=4294967295
+  elif c=='wrong_address':t['address']='t8'
+  elif c=='finished':t['state']='finished'
+ else:assert p['terminal'] in ('io/t7','io/worker')
+ reply(t)
+elif m=='terminal.send':
+ assert p['text']=='literal\n--text' and p['terminal']=='io/t7';reply({'started':True,'turn':5})
+elif m=='terminal.keys':
+ assert p['keys']==['enter','ctrl+c'];reply({'turn':5})
+elif m=='terminal.read':
+ assert p['lines'] in [0,25];reply({'text':'screen\n','complete':True,'how':'screen'})
+elif m=='terminal.label':
+ assert p['labels']=={'vega.group':'review','vega.waiting':''};reply(t)
+elif m=='terminal.kill':reply(dict(t,state='finished'))
+elif m=='terminal.rm':reply({'removed':'io/t7'})
+elif m=='machine.exec':
+ assert p['on']=='io' and p['argv']==['cat'] and p['input']=='AP8K' and p['timeout']==2
+ reply({'code':7,'signal':None,'stdout':'AP8K','stderr':base64.b64encode(b'warning\n').decode(),'ms':8,'truncated':True,'timed_out':False})
+else:raise Exception(m)
+"#).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = d.path().join("requests");
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mux_trait_uses_the_hc_rpc_contract",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", d.path())
+        .env("XDG_CONFIG_HOME", d.path().join("config"))
+        .env("XDG_STATE_HOME", d.path().join("state"))
+        .env("VEGA_MUX", "hc")
+        .env("VEGA_MUX_CONTRACT", "1")
+        .env("VEGA_MUX_LOG", &log)
+        .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for case in [
+        "verified",
+        "foreground",
+        "stale",
+        "wrong_address",
+        "finished",
+        "restricted",
+    ] {
+        let out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mux_trait_uses_the_hc_rpc_contract",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("XDG_CONFIG_HOME", d.path().join("config"))
+            .env("XDG_STATE_HOME", d.path().join("state"))
+            .env("VEGA_MUX_CONTRACT", "1")
+            .env("VEGA_MUX_LOG", &log)
+            .env("VEGA_OWN_CASE", case)
+            .env("VEGA_OWN_PID", std::process::id().to_string())
+            .env("HC_TERMINAL_ID", "t7")
+            .env("VEGA_MUX", if case == "restricted" { "rex" } else { "hc" })
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{case}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let requests: Vec<Value> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let sent: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "terminal.send")
+        .collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[0]["params"],
+        json!({"terminal":"io/t7","text":"literal\n--text"})
+    );
+    assert_eq!(sent[1]["params"]["if"], "idle");
+    assert_eq!(sent[2]["params"]["force"], true);
+}

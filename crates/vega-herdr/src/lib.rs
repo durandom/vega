@@ -20,6 +20,7 @@ pub use hc::{hc, hc_local, hc_on, own_terminal, Terminal};
 pub mod lanes;
 pub mod mail;
 pub mod mail_grants;
+pub mod mux;
 pub mod notes;
 pub mod otlp;
 pub mod pane;
@@ -95,6 +96,25 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// A transport cannot currently be reached, including a missing binary or deadline.
+    pub fn is_unavailable(&self) -> bool {
+        self.is_timeout()
+            || matches!(
+                self.code.as_str(),
+                "hc_unavailable" | "hc_not_found" | "app_unavailable"
+            )
+    }
+
+    pub fn is_timeout(&self) -> bool {
+        self.code == "hc_timeout"
+    }
+    pub fn is_bad_output(&self) -> bool {
+        matches!(self.code.as_str(), "hc_bad_output" | "app_bad_output")
+    }
+    pub fn is_not_found(&self) -> bool {
+        self.code == "pane_not_found"
+    }
+
     pub fn new(code: &str, message: impl Into<String>, hint: &str) -> Self {
         Self {
             code: code.into(),

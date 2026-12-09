@@ -1,0 +1,273 @@
+//! Backend-independent terminal operations. See `docs/design/mux-decoupling.md`.
+
+use crate::Failure;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt, time::Duration};
+
+pub mod hc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    Hc,
+}
+
+impl fmt::Display for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hc => "hc",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TerminalId {
+    pub backend: Backend,
+    pub machine: Option<String>,
+    pub id: String,
+}
+
+impl TerminalId {
+    /// Strict address parsing; names are looked up with `Mux::resolve`.
+    pub fn parse(address: &str) -> Option<Self> {
+        if !crate::pane::is_address(address) {
+            return None;
+        }
+        let address = crate::pane::parse(address)?;
+        Some(Self {
+            backend: Backend::Hc,
+            machine: address.machine,
+            id: address.pane,
+        })
+    }
+
+    /// Address within this backend, including its machine when remote.
+    pub fn address(&self) -> String {
+        match &self.machine {
+            Some(m) => format!("{m}/{}", self.id),
+            None => self.id.clone(),
+        }
+    }
+
+    /// Stable, single-component storage key; existing hc keys remain valid.
+    pub fn storage_token(&self) -> String {
+        format!(
+            "{}-{}",
+            self.backend,
+            crate::project::encode_component(&self.address())
+        )
+    }
+}
+
+impl fmt::Display for TerminalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.backend, self.address())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Live,
+    Finished { exit_code: Option<i32> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Unknown,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Error => "error",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub kind: String,
+    pub status: Status,
+    pub turn: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    pub name: String,
+    pub pid: Option<u32>,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub id: TerminalId,
+    pub name: String,
+    pub state: State,
+    pub agent: Option<Agent>,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub launch_cwd: String,
+    pub pids: Vec<u32>,
+    pub parent: Option<TerminalId>,
+    pub meta: BTreeMap<String, String>,
+    pub title: String,
+    pub pid: Option<u32>,
+    pub foreground: Option<Program>,
+    pub first_message_sent: Option<bool>,
+}
+
+impl Terminal {
+    pub fn launch_shell(&self) -> bool {
+        self.pid.is_some() && self.pid == self.foreground.as_ref().and_then(|p| p.pid)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Machine {
+    pub name: String,
+    pub target: String,
+    pub host: String,
+    pub via: bool,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spawn {
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: Option<String>,
+    pub name: Option<String>,
+    pub machine: Option<String>,
+    pub meta: BTreeMap<String, String>,
+    /// None means no native parent; callers choose their verified parent explicitly.
+    pub parent: Option<TerminalId>,
+    pub outlive_parent: bool,
+    pub wait: bool,
+    pub keep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    None,
+    IfIdle,
+    Force,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    pub started: bool,
+    pub turn: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lines {
+    Visible,
+    Last(u32),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    Exit,
+    Status(Status),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exec {
+    pub argv: Vec<String>,
+    pub stdin: Option<Vec<u8>>,
+    pub timeout: Duration,
+}
+
+impl Default for Exec {
+    fn default() -> Self {
+        Self {
+            argv: vec![],
+            stdin: None,
+            timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub elapsed: Duration,
+    pub truncated: bool,
+    pub timed_out: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusCapability {
+    Native,
+    Reported,
+    Unavailable,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub native_meta: bool,
+    pub native_parent: bool,
+    pub child_bound_to_parent: bool,
+    pub status: StatusCapability,
+    pub atomic_idle_send: bool,
+    pub merged_inventory: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Snapshot(Vec<Terminal>),
+    Created(Terminal),
+    Changed(Terminal),
+    Finished(Terminal),
+    Removed(TerminalId),
+    Missed,
+    Heartbeat,
+}
+
+pub trait Events {
+    /// Block for at most timeout. None means no event before the deadline.
+    /// A closed or invalid stream is a Failure; drop closes the subscription.
+    fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Failure>;
+}
+
+pub trait Mux {
+    fn backend(&self) -> Backend;
+    fn caps(&self) -> Caps;
+    fn own(&self) -> Result<Option<TerminalId>, Failure>;
+    fn machines(&self) -> Result<Vec<Machine>, Failure>;
+    fn list(&self) -> Result<Vec<Terminal>, Failure>;
+    fn get(&self, id: &TerminalId) -> Result<Terminal, Failure>;
+    fn resolve(&self, name_or_id: &str, machine: Option<&str>) -> Result<Terminal, Failure>;
+    fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure>;
+    fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure>;
+    fn keys(&self, id: &TerminalId, keys: &[&str]) -> Result<(), Failure>;
+    fn read(&self, id: &TerminalId, lines: Lines) -> Result<String, Failure>;
+    fn wait(&self, id: &TerminalId, until: Until, timeout: Duration) -> Result<Terminal, Failure>;
+    fn kill(&self, id: &TerminalId) -> Result<(), Failure>;
+    fn remove(&self, id: &TerminalId) -> Result<(), Failure>;
+    fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure>;
+    fn events(&self) -> Result<Box<dyn Events>, Failure>;
+    fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure>;
+}
+
+/// The configured backend. hc is the only implementation in this phase.
+pub fn current() -> Result<&'static dyn Mux, Failure> {
+    match std::env::var("VEGA_MUX").ok().as_deref() {
+        None | Some("hc") => Ok(&hc::Hc),
+        Some(other) => Err(Failure::new(
+            "usage",
+            format!("unsupported multiplexer {other}"),
+            "set VEGA_MUX=hc",
+        )),
+    }
+}

@@ -276,7 +276,7 @@ pub fn rpc(method: &str, params: Value, timeout: Duration) -> Result<Value, Fail
     rpc_with_timeout(method, params, Some(timeout))
 }
 
-fn rpc_with_timeout(
+pub(crate) fn rpc_with_timeout(
     method: &str,
     params: Value,
     timeout: Option<Duration>,
@@ -292,7 +292,7 @@ fn rpc_with_timeout(
     decode(method, output)
 }
 
-fn request(method: &str, params: Value) -> Vec<u8> {
+pub(crate) fn request(method: &str, params: Value) -> Vec<u8> {
     let mut input = serde_json::to_vec(&serde_json::json!({
         "jsonrpc":"2.0", "id":1, "method":method, "params":params
     }))
@@ -301,7 +301,7 @@ fn request(method: &str, params: Value) -> Vec<u8> {
     input
 }
 
-fn transport_error(e: std::io::Error) -> Failure {
+pub(crate) fn transport_error(e: std::io::Error) -> Failure {
     Failure::new(
         if e.kind() == std::io::ErrorKind::NotFound {
             "hc_not_found"
@@ -313,7 +313,7 @@ fn transport_error(e: std::io::Error) -> Failure {
     )
 }
 
-fn timeout_error() -> Failure {
+pub(crate) fn timeout_error() -> Failure {
     Failure::new(
         "hc_timeout",
         "hc did not answer before the deadline",
@@ -321,7 +321,7 @@ fn timeout_error() -> Failure {
     )
 }
 
-fn decode(method: &str, output: crate::RpcLine) -> Result<Value, Failure> {
+pub(crate) fn decode(method: &str, output: crate::RpcLine) -> Result<Value, Failure> {
     let diagnostic = || connect_diagnostic(&output.stderr);
     let line = output
         .line

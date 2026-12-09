@@ -1,0 +1,215 @@
+//! A bounded subscription over hc connect. Drop tears down only this client.
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
+    time::Instant,
+};
+
+pub(super) struct Stream {
+    child: Option<Child>,
+    _tree: crate::platform::ProcessTree,
+    _stdin: ChildStdin,
+    lines: mpsc::Receiver<std::io::Result<String>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    seq: u64,
+    synced: bool,
+    terminals: BTreeMap<String, Value>,
+}
+
+impl Stream {
+    pub(super) fn start() -> Result<Self, Failure> {
+        let mut cmd = Command::new("hc");
+        crate::platform::isolate(&mut cmd);
+        let mut child = cmd
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(crate::hc::transport_error)?;
+        let tree = match crate::platform::ProcessTree::attach(&mut child) {
+            Ok(tree) => tree,
+            Err(e) => {
+                crate::kill_and_reap(child);
+                return Err(crate::hc::transport_error(e));
+            }
+        };
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, lines) = mpsc::sync_channel(256);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let failed = line.is_err();
+                if tx.send(line).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&tail);
+        std::thread::spawn(move || crate::drain_rpc_stderr(stderr, &captured));
+        // Bound writing as well as reading, even if a broken client never reads stdin.
+        let (written, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdin = stdin;
+            let result = stdin.write_all(&crate::hc::request("events.subscribe", json!({})));
+            let _ = written.send(result.map(|()| stdin));
+        });
+        let stdin = match result.recv_timeout(crate::DAEMON_CALL_TIMEOUT) {
+            Ok(Ok(stdin)) => stdin,
+            result => {
+                crate::kill_and_reap(child);
+                return Err(match result {
+                    Ok(Err(e)) => crate::hc::transport_error(e),
+                    _ => crate::hc::timeout_error(),
+                });
+            }
+        };
+        Ok(Self {
+            child: Some(child),
+            _tree: tree,
+            _stdin: stdin,
+            lines,
+            stderr: tail,
+            seq: 0,
+            synced: false,
+            terminals: BTreeMap::new(),
+        })
+    }
+
+    fn snapshot(&mut self, v: &Value) -> Result<Event, Failure> {
+        crate::hc::validate_result("events.subscribe", v)?;
+        let mut terminals = BTreeMap::new();
+        let mut rows = vec![];
+        for raw in v["terminals"]
+            .as_array()
+            .ok_or_else(|| bad("event snapshot has no terminals"))?
+        {
+            let t = terminal(raw)?;
+            terminals.insert(t.id.address(), raw.clone());
+            rows.push(t);
+        }
+        self.seq = v["seq"].as_u64().unwrap_or(0);
+        self.terminals = terminals;
+        self.synced = true;
+        Ok(Event::Snapshot(rows))
+    }
+
+    fn parse(&mut self, v: Value) -> Result<Option<Event>, Failure> {
+        if !self.synced {
+            let result = crate::hc::decode(
+                "events.subscribe",
+                crate::RpcLine {
+                    line: Ok(v.to_string().into_bytes()),
+                    stderr: self.stderr.lock().expect("stderr tail lock").clone(),
+                },
+            )?;
+            return self.snapshot(&result).map(Some);
+        }
+        // hc sends a raw fresh snapshot after missed, without an RPC envelope.
+        if v.get("terminals").is_some() {
+            return self.snapshot(&v).map(Some);
+        }
+        match v["method"].as_str() {
+            Some("heartbeat") => return Ok(Some(Event::Heartbeat)),
+            Some("missed") => {
+                self.terminals.clear();
+                return Ok(Some(Event::Missed));
+            }
+            Some("snapshot") => return self.snapshot(&v["params"]).map(Some),
+            Some("event") => (),
+            _ => return Err(bad("unknown hc stream envelope")),
+        }
+        let e = &v["params"];
+        let seq = e["seq"]
+            .as_u64()
+            .ok_or_else(|| bad("event without sequence"))?;
+        if seq <= self.seq {
+            return Ok(None);
+        }
+        self.seq = seq;
+        let Some(address) = e["terminal"].as_str() else {
+            return Ok(None);
+        };
+        let id =
+            TerminalId::parse(address).ok_or_else(|| bad("event has invalid terminal address"))?;
+        let kind = e["type"]
+            .as_str()
+            .ok_or_else(|| bad("event without type"))?;
+        if matches!(kind, "removed" | "lost") {
+            self.terminals.remove(address);
+            return Ok(Some(Event::Removed(id)));
+        }
+        if matches!(kind, "created" | "restarted") {
+            let t = terminal(&e["data"])?;
+            self.terminals.insert(address.into(), e["data"].clone());
+            return Ok(Some(Event::Created(t)));
+        }
+        if !matches!(
+            kind,
+            "finished" | "status" | "turn" | "title" | "labels" | "keep" | "size"
+        ) {
+            return Ok(None);
+        }
+        let Some(raw) = self.terminals.get_mut(address) else {
+            // No partial terminal escapes after a missed snapshot.
+            return Ok(None);
+        };
+        let data = e["data"]
+            .as_object()
+            .ok_or_else(|| bad("terminal event has no data"))?;
+        for (k, v) in data {
+            raw[k] = v.clone();
+        }
+        if kind == "finished" {
+            raw["state"] = "finished".into();
+            raw["status"] = Value::Null;
+        }
+        let t = terminal(raw)?;
+        Ok(Some(if kind == "finished" {
+            Event::Finished(t)
+        } else {
+            Event::Changed(t)
+        }))
+    }
+}
+
+impl Events for Stream {
+    fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Failure> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let line = match self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) => line.map_err(crate::hc::transport_error)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Failure::new(
+                        "hc_unavailable",
+                        "hc event stream closed",
+                        "reconnect and take a fresh snapshot",
+                    ))
+                }
+            };
+            let v = serde_json::from_str(&line).map_err(|_| bad("invalid hc event JSON"))?;
+            if let Some(event) = self.parse(v)? {
+                return Ok(Some(event));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            crate::kill_and_reap(child);
+        }
+    }
+}

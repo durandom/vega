@@ -83,6 +83,15 @@ pub trait Mux {
 }
 ```
 
+The typed contract also retains the details existing callers need: `Terminal.title`, optional launch
+`pid`, optional `foreground: Program { name, pid, argv }`, `launch_shell()` (launch and foreground PID
+identity), and `first_message_sent: Option<bool>` (unknown when a backend cannot report delivery).
+`Spawn.keep` requests recovery to a shell when the program is lost. `Events::next(timeout)` blocks for
+at most that duration and returns `Result<Option<Event>, Failure>`; `None` means the deadline elapsed,
+while stream closure is a failure. `Created`, `Changed`, and `Finished` carry complete typed terminals;
+`Removed` carries its ID. A spawn's absent `parent` means no native parent; the caller explicitly passes
+its ancestry-verified parent when wanted.
+
 Where a terminal is shown and how the human is pointed at it is not the multiplexer's business: see
 [The UI seam](#the-ui-seam).
 
