@@ -211,6 +211,8 @@ impl Mux for Hc {
             .as_array()
             .ok_or_else(|| bad("terminal.list has no terminals array"))?
             .iter()
+            // Retired or unknown backend rows are stale, not a broken inventory.
+            .filter(|t| t["address"].as_str().and_then(TerminalId::parse).is_some())
             .map(terminal)
             .collect()
     }
@@ -227,6 +229,13 @@ impl Mux for Hc {
         )?)
     }
     fn resolve(&self, target: &str, machine: Option<&str>) -> Result<Terminal, Failure> {
+        if crate::pane::is_legacy_pane_id(target.strip_prefix("herdr:").unwrap_or(target)) {
+            return Err(Failure::new(
+                "pane_not_found",
+                "terminal not found",
+                "run `vega mux --all` to list terminals",
+            ));
+        }
         let target = if let Some(mut id) = TerminalId::parse(target) {
             if id
                 .machine
@@ -396,6 +405,13 @@ impl Mux for Hc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_terminal_ids_are_absent_before_transport() {
+        for target in ["w1:p2", "herdr:w1:p2"] {
+            assert_eq!(Hc.resolve(target, None).unwrap_err().code, "pane_not_found");
+        }
+    }
 
     #[test]
     fn full_terminal_conversion_covers_all_three_inventory_readers() {
