@@ -167,8 +167,10 @@ pub enum Guard {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
-    pub started: bool,
+    /// None means the backend did not report whether submission started a turn.
+    pub started: Option<bool>,
     pub turn: u64,
+    pub status: Option<Status>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lines {
