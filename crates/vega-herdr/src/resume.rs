@@ -580,6 +580,28 @@ fn offer(panes: &[String]) {
     let _ = store.add(note, crate::notes::now_ms());
 }
 
+/// Capture a verified caller's session from the typed mux contract. The legacy
+/// capture policy stays centralized here while callers migrate independently.
+pub fn record_terminal(t: &crate::mux::Terminal, session: Option<String>) -> Option<SpawnRecord> {
+    let state = match t.state {
+        crate::mux::State::Live => "live",
+        crate::mux::State::Finished { .. } => "finished",
+    };
+    record_verified(
+        &serde_json::json!({
+            "address": t.id.address(), "name": t.name, "state": state, "keep": t.keep,
+            "cwd": t.launch_cwd,
+            "status": t.agent.as_ref().map(|a| serde_json::json!({
+                "app": a.kind, "state": a.status.as_str()
+            })),
+            "foreground": t.foreground.as_ref().map(|p| serde_json::json!({
+                "argv": p.argv, "name": p.name, "pid": p.pid, "cwd": t.cwd
+            }))
+        }),
+        session,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
