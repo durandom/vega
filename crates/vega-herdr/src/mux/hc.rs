@@ -3,7 +3,11 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+mod core_status;
 mod events;
+#[cfg(windows)]
+pub use core_status::core_status;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hc;
@@ -119,6 +123,7 @@ pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
         pid: root,
         foreground,
         first_message_sent: v["first_message"]["sent"].as_bool(),
+        keep: v["keep"].as_bool().unwrap_or(false),
     })
 }
 
@@ -213,6 +218,15 @@ impl Mux for Hc {
     }
     fn get(&self, id: &TerminalId) -> Result<Terminal, Failure> {
         terminal(&call("terminal.get", json!({"terminal":id.address()}))?)
+    }
+    fn get_within(&self, id: &TerminalId, timeout: Duration) -> Result<Terminal, Failure> {
+        let mut params = json!({"terminal":id.address()});
+        caller(&mut params);
+        terminal(&crate::hc::rpc_with_timeout(
+            "terminal.get",
+            params,
+            Some(timeout),
+        )?)
     }
     fn resolve(&self, target: &str, machine: Option<&str>) -> Result<Terminal, Failure> {
         if crate::pane::is_legacy_pane_id(target.strip_prefix("herdr:").unwrap_or(target)) {

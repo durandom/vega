@@ -29,6 +29,30 @@ fn contract() {
     assert_eq!(ts[1].id.machine.as_deref(), Some("io"));
     let id = TerminalId::parse("hc:io/t7").unwrap();
     assert_eq!(mux.get(&id).unwrap().id, id);
+    assert_eq!(mux.get_within(&id, Duration::from_secs(2)).unwrap().id, id);
+    let started = std::time::Instant::now();
+    assert!(mux
+        .get_within(
+            &TerminalId::parse("t98").unwrap(),
+            Duration::from_millis(100)
+        )
+        .unwrap_err()
+        .is_timeout());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let mut kept = ts[0].clone();
+    kept.keep = true;
+    kept.foreground = Some(Program {
+        name: "codex".into(),
+        pid: Some(123),
+        argv: vec!["codex".into(), "resume".into(), "explicit-session".into()],
+    });
+    vega_herdr::resume::record_terminals(&[kept.clone(), ts[1].clone()]);
+    let record =
+        vega_herdr::state::spawn_of_on(None, &kept.id.address(), &kept.name, "codex").unwrap();
+    assert_eq!(record.session.as_deref(), Some("explicit-session"));
+    assert!(
+        vega_herdr::state::spawn_of_on(None, &ts[1].id.address(), &ts[1].name, "codex").is_none()
+    );
     assert_eq!(mux.resolve("worker", Some("io")).unwrap().id, id);
     assert!(mux.resolve("hc:other/t7", Some("io")).is_err());
     assert!(mux.resolve("rex:abc", None).is_err());
@@ -189,6 +213,7 @@ elif m=='terminal.run':
  else:assert 'timeout' not in p
  reply(dict(t,first_message={'sent':False}))
 elif m=='terminal.get':
+ if p['terminal']=='t98':time.sleep(5);sys.exit()
  if p['terminal']=='t99':
   print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'message':'no terminal t99','data':{'kind':'not_found'}}}));sys.exit()
  c=os.environ.get('VEGA_OWN_CASE')

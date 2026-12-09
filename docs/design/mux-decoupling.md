@@ -264,3 +264,5 @@ visible UI risk and gets its own bead after vega-105f.3.
    `$XDG_STATE_HOME/vega/mux-meta/`, not the NATS registry. Not built in vega-105f.3.
 3. Transport error codes stay `hc_*`; callers test them through `Failure::is_unavailable()` and friends.
 4. Moving the mods onto the vega data contract is its own bead after vega-105f.3.
+
+Phase B adds `Terminal.keep` (default false) and `resume::record_terminals` for explicit-session scans, `Failure::is_missing_backend()`, a default `Mux::get_within(id, timeout)` with an hc RPC deadline, and the Windows existing-only `mux::hc::core_status()` diagnostic.

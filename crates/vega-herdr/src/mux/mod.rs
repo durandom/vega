@@ -125,6 +125,8 @@ pub struct Terminal {
     pub pid: Option<u32>,
     pub foreground: Option<Program>,
     pub first_message_sent: Option<bool>,
+    #[serde(default)]
+    pub keep: bool,
 }
 
 impl Terminal {
@@ -247,6 +249,10 @@ pub trait Mux {
     fn machines(&self) -> Result<Vec<Machine>, Failure>;
     fn list(&self) -> Result<Vec<Terminal>, Failure>;
     fn get(&self, id: &TerminalId) -> Result<Terminal, Failure>;
+    /// A bounded liveness read; adapters with transport deadlines override this.
+    fn get_within(&self, id: &TerminalId, _timeout: Duration) -> Result<Terminal, Failure> {
+        self.get(id)
+    }
     fn resolve(&self, name_or_id: &str, machine: Option<&str>) -> Result<Terminal, Failure>;
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure>;
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure>;
