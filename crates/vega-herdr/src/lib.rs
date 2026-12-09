@@ -31,7 +31,6 @@ pub mod resets;
 pub mod resume;
 pub mod routes;
 pub mod service_config;
-#[cfg(unix)]
 pub mod state;
 pub mod theme;
 pub mod vegad_env;
