@@ -434,6 +434,26 @@ pub fn record_scan(list: &Value) {
     }
 }
 
+/// Record explicit sessions from a typed local inventory, preserving scan policy.
+pub fn record_terminals(terminals: &[crate::mux::Terminal]) {
+    for t in terminals {
+        if t.id.machine.is_some() || t.state != crate::mux::State::Live {
+            continue;
+        }
+        // Reuse the established capture policy within this crate. Consumers never
+        // need the hc wire shape to record an explicit foreground resume argv.
+        let value = serde_json::json!({
+            "address": t.id.address(), "name": t.name, "state": "live", "keep": t.keep,
+            "cwd": t.launch_cwd,
+            "status": t.agent.as_ref().map(|a| serde_json::json!({"app": a.kind})),
+            "foreground": t.foreground.as_ref().map(|p| serde_json::json!({
+                "argv":p.argv, "name":p.name, "pid":p.pid, "cwd":t.cwd
+            }))
+        });
+        record_scan(&serde_json::json!({"terminals":[value]}));
+    }
+}
+
 /// `vega uac claim` shares automatic recording with every verified caller.
 pub fn record_own(pane: &str) -> Option<String> {
     let crate::Terminal::Hc(id) = crate::own_terminal().ok()?;

@@ -106,6 +106,11 @@ impl Failure {
             )
     }
 
+    /// The configured backend executable is missing (rather than temporarily offline).
+    pub fn is_missing_backend(&self) -> bool {
+        self.code == "hc_not_found"
+    }
+
     pub fn is_timeout(&self) -> bool {
         self.code == "hc_timeout"
     }
