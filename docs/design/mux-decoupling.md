@@ -1,0 +1,206 @@
+# Decoupling vega from the terminal multiplexer
+
+Status: draft for vega-105f.2, 2026-12-09. Not approved yet. Follows [hc-migration](hc-migration.md).
+
+## Goal
+
+vega runs on hc + herdr-app today. It should run on another multiplexer (first candidate: Rex 1.0.1) later,
+and on both at once while hosts move. A second multiplexer must be one new implementation of one interface,
+not a second branch at every call site.
+
+State after vega-105f.1: one backend (hc), but no interface. Callers pass hc verbs (`hc_local(&["get", ..])`,
+`hc::rpc("terminal.run", ..)`) and read hc JSON (`labels`, `address`, `status.state`, `turn`,
+`foreground.cwd`). Three plugins each carry their own `normalize()` of an hc terminal.
+
+Out of scope: a Rex backend, new features, renaming the `vega-herdr` crate.
+
+## Terms
+
+| vega term | hc | Rex |
+|---|---|---|
+| terminal | terminal (`t7`) | block (`block:<uuid>`) |
+| machine | machine (`hc machine ls`) | host (`hosts.list`, `rex -S <host>`) |
+| backend | the implementation: `hc` | `rex` |
+| agent | a terminal whose program reports a status | the same |
+| metadata | labels (`k=v`) | none: vega-side store |
+| placement | herdr-app space / tab (labels `herdr.space`, `herdr.tab`) | session / window / split / detached |
+
+## The interface
+
+One trait in `crates/vega-herdr/src/mux/` (`mod.rs` types and trait, `hc.rs` implementation). All types are
+vega's own; no backend JSON crosses it.
+
+```rust
+pub struct TerminalId { pub backend: Backend, pub machine: Option<String>, pub id: String }
+
+pub struct Terminal {
+    pub id: TerminalId,
+    pub name: String,                 // "" if unnamed
+    pub state: State,                 // Live | Finished { exit_code: Option<i32> }
+    pub agent: Option<Agent>,         // None: a plain program
+    pub argv: Vec<String>,
+    pub cwd: String,                  // current (foreground) folder, else launch folder
+    pub launch_cwd: String,
+    pub pids: Vec<u32>,               // root and foreground pid: identity proof
+    pub parent: Option<TerminalId>,   // native link if the backend has one
+    pub meta: BTreeMap<String, String>,   // vega.* keys and backend placement keys
+    pub placement: Option<Placement>,
+}
+pub struct Agent { pub kind: String, pub status: Status, pub turn: u64 }  // kind: claude | codex | pi | ...
+pub enum Status { Idle, Working, Done, Blocked, Error, Unknown }
+
+pub trait Mux {
+    fn backend(&self) -> Backend;
+    fn caps(&self) -> Caps;
+
+    fn own(&self) -> Result<Option<TerminalId>, Failure>;        // ancestry-verified, see World detection
+    fn machines(&self) -> Result<Vec<Machine>, Failure>;
+    fn list(&self) -> Result<Vec<Terminal>, Failure>;            // every reachable machine
+    fn get(&self, id: &TerminalId) -> Result<Terminal, Failure>;
+    fn resolve(&self, name_or_id: &str, machine: Option<&str>) -> Result<Terminal, Failure>;
+
+    fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure>;  // argv, env, cwd, name, machine, meta,
+                                                                 // parent, outlive_parent, placement, wait
+    fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure>;  // paste + Enter
+    fn keys(&self, id: &TerminalId, keys: &[&str]) -> Result<(), Failure>;
+    fn read(&self, id: &TerminalId, lines: Lines) -> Result<String, Failure>;            // Visible | Last(n)
+    fn wait(&self, id: &TerminalId, until: Until, timeout: Duration) -> Result<Terminal, Failure>;
+    fn kill(&self, id: &TerminalId) -> Result<(), Failure>;      // end the program
+    fn remove(&self, id: &TerminalId) -> Result<(), Failure>;    // forget a finished terminal
+    fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure>;
+
+    fn events(&self) -> Result<Box<dyn Events>, Failure>;        // blocking stream, see Events
+    fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure>;  // argv, stdin, timeout
+    fn focus(&self, id: &TerminalId) -> Result<(), Failure>;     // bring it in front of the human
+}
+```
+
+`Guard` is `None | IfIdle | Force`; `Sent` is `{ started: bool, turn: u64 }`. `Until` is `Exit | Status(..)`.
+`Events` yields `Snapshot(Vec<Terminal>)`, `Created`, `Changed` (status, turn, title, meta), `Finished`,
+`Removed`, `Missed` (the consumer must take the next snapshot) and a heartbeat.
+
+Above the trait, not in it (vega policy, the same for every backend): paused machines
+(`paused::check`), the corp-to-private direction check, draft hold, mail pointers, dialog classification,
+supervision, the registry, spawn and parent records, tiers, footers.
+
+### Capabilities
+
+A backend fills a gap itself where it can (metadata store, fan-out over hosts). `Caps` names only what
+cannot be emulated, so callers ask for a capability, never for a backend name:
+
+| capability | hc | Rex 1.0.1 | effect when missing |
+|---|---|---|---|
+| `native_meta` | yes (labels) | no | backend uses the vega-side store |
+| `native_parent` | yes | no | parent comes from vega's records only |
+| `child_bound_to_parent` | yes (default; vega passes `outlive_parent`) | no | children always outlive; nothing to do |
+| `status` | native | `Reported` (OSC 7501, only if the program emits it) | agents show `Unknown`; delivery falls back to screen checks |
+| `atomic_idle_send` | yes (`send --if idle`) | no | check-then-send race; vega's draft hold still applies |
+| `merged_inventory` | yes (one core lists every machine) | no (one server per host) | backend asks each host |
+| `ui_mods` | herdr-app JS mods | no (Lua `init.lua`: key bindings and palette prompts) | no inbox, sidebar, console |
+
+### Operation map
+
+| operation | hc (RPC over `hc connect`) | Rex 1.0.1 (`rex api`) |
+|---|---|---|
+| `own` | `HC_TERMINAL_ID` + `terminal.get` pids | `REX_BLOCK` + `com.superlogical.terminal.process` pids |
+| `machines` | `machine.list` | `hosts.list` |
+| `list` | `terminal.list` (all machines) | per host: `session.list` + `session.list_blocks` |
+| `get` / `resolve` | `terminal.get` (id or unique live name) | `session.describe_block`; names via `target.resolve` (labels are not unique: several matches are an error) |
+| `spawn` | `terminal.run` (`argv`, `env`, `cwd`, `name`, `labels`, `on`, `no_parent`, `outlive_parent`, `wait`) | `session.new_window` / `new_split` / `new_block` with `shell=none`, env, cwd, label, `idempotency_key`; `rex -S host` for a machine |
+| `send` | `terminal.send` (`if`, paste, Enter, reports `started`) | `com.superlogical.terminal.write` + `block.event` Enter; guard from `program_status` / `input_mode` |
+| `keys` | `terminal.keys` | `block.event` / `client.key` |
+| `read` | `terminal.read` (`lines`) | `com.superlogical.terminal.format` (text) |
+| `wait` | events (`finished`, `status`) | `rex wait`; events `terminal.child_exited`, `program_status_changed` |
+| `kill` / `remove` | `terminal.kill` / `terminal.rm` | `block.close` / nothing (a closed block is gone) |
+| `set_meta` | `terminal.label` | vega-side store |
+| `events` | `events.subscribe` (snapshot, created, finished, removed, status, turn, title, labels, `missed`, heartbeat) | `rex events --json --all` per host (`block_created`, `block_closed`, `program_status_changed`, `title_changed`, ...) |
+| `exec` | `machine.exec` | `rex -S host run --wait` + capture, or ssh |
+| `focus` | `herdr-app do agent.focus --terminal` | `session.focus_block` |
+| placement | labels `herdr.space` / `herdr.tab`; `herdr-app do space.new` | session / window / split / detached block |
+
+Unknown for Rex, each needs a spike before a backend is written: whether Claude Code and Codex emit OSC 7501;
+resume (`OSC 7577`: Claude yes through Rex's hook, Codex not yet); Rex under WSL.
+
+## Metadata without k/v labels
+
+vega's labels are data, not decoration: `vega.role`, `vega.project`, `vega.mode`, `vega.tier`, `vega.model`,
+`vega.bead`, `vega.parent`, `vega.worktree-placeholder`, `vega.review` and more. Rex has one non-unique label
+string per block.
+
+- The interface exposes `Terminal.meta` and `set_meta`. Callers never know where it lives.
+- hc: labels, as today. herdr-app mods keep reading them (see below).
+- A backend without labels uses a vega-side store on the machine that runs the terminal:
+  `$XDG_STATE_HOME/vega/mux-meta/<backend>-<encoded id>.json`, holding the map plus the terminal's start time
+  as a guard against id reuse. The backend writes it at `spawn` (remote: through `exec`) and deletes it on
+  `Removed`. Reading another machine's metadata goes through `exec` in the backend's `list`.
+- The backend's one label string carries the vega name, so a human reading the multiplexer's own UI still
+  sees it.
+- Filtering by metadata is done by vega after `list`, for every backend.
+
+## Addresses
+
+Grammar: `[<backend>:][<machine>/]<id>`.
+
+| form | meaning |
+|---|---|
+| `t7`, `io/t7` | hc, by id shape (`t` + digit + alphanumerics) |
+| `hc:t7`, `hc:io/t7` | hc, explicit |
+| `rex:<short id>`, `rex:io/<short id>` | Rex; the prefix is required, its ids have no reserved shape |
+| a name | resolved through the caller's backend, then the others; several hits are an error |
+
+Stored records (state files, registry rows, spawn records, gate state) keep the canonical form with the backend,
+as they do today (`backend` field, storage token `hc-<encoded>`). The token becomes `<backend>-<encoded>`;
+`hc-` tokens stay valid. Rows of an unknown backend (the retired `herdr`) are stale.
+
+## World detection
+
+Which terminal hosts this process? Environment alone is not proof:
+
+- Trap: a multiplexer server inherits the environment of whatever started it. A Rex server autostarted from an hc
+  terminal hands `HC_TERMINAL_ID` to every Rex terminal; the reverse holds for an hc core started in a Rex block.
+- Rule: each backend whose variable is set (`HC_TERMINAL_ID`, `REX_BLOCK`) is asked for that terminal's pids;
+  the claim counts only if this process descends from one of them (today's hc check, generalized).
+- If two backends verify (a server really running inside the other's terminal), the nearer ancestor wins.
+- No verified claim: not in a terminal.
+- `VEGA_MUX=<backend>` restricts detection to one backend (tests, emergencies).
+- Daemons (vegad) strip every backend's variables, as they strip `HC_*` today.
+
+Which backend does an operation use? By address prefix or shape; for a new terminal the caller's own backend,
+else the configured default (`VEGA_MUX`, then the only installed one). Inventory is the union over enabled
+backends, so both can run during a move.
+
+## herdr-app stays herdr-app
+
+The vega mods (`config/herdr-app/mods/**`: inbox, sidebar, console, window tabs) are UI for one multiplexer.
+They read hc labels directly and are not behind the interface. `vega config` units for herdr-app, layouts and
+`layout.switch` stay hc-specific too. With another backend these surfaces do not exist; mail, mux, uac, gate
+and the registry work without them. vegad's `native_sidebar` (labels written for the mod, `doc.get herdr-app`)
+moves into the hc backend as a backend-specific service, started only when that backend is enabled.
+
+## Errors
+
+`Failure` codes that callers match on stay as they are: `pane_not_found`, `unknown_machine`, `agent_blocked`,
+`usage`, `not_in_terminal`. Transport codes stay backend-prefixed (`hc_not_found`, `hc_unavailable`,
+`hc_timeout`, `hc_bad_output`); callers test them through `Failure::is_unavailable()` and friends instead of
+comparing strings.
+
+## Migration (vega-105f.3)
+
+No behaviour change; the fake `hc` in the tests stays the contract.
+
+1. Types, trait and the hc implementation over today's `hc.rs` (`hc_on`, `rpc` become private to the crate).
+   One `Terminal` replaces the three `normalize()` copies.
+2. Callers, one plugin per commit: mux, post/vegad, uac, gate, then deploy, config fleet, browser, notify,
+   review, orchestration, uber, theme-sync.
+3. Done when no plugin calls `hc_local` / `hc_on` / `hc::rpc` or reads raw hc JSON, and `mise run check` exits 0.
+
+herdr-app CLI calls that are UI (`space.new`, `space.select`, `agent.focus`) move behind `spawn` placement and
+`focus`; `layout.switch` and the config units stay in `plugins/config`.
+
+## Open questions for the Slayer
+
+1. Crate name: keep `vega-herdr` in vega-105f.3 and rename in a later chore (recommended), or rename now?
+2. Metadata store for label-less backends: local file per machine as above (recommended), or the NATS registry?
+   Nothing is built for it in vega-105f.3 either way.
+3. Transport error codes: keep `hc_*` (recommended, no behaviour change), or rename to `mux_*` now?
+4. Placement: a small `Placement` enum in the interface (recommended), or keep spaces/tabs entirely hc-specific?
