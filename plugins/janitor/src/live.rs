@@ -1,4 +1,4 @@
-//! Facts read at view time, never cached: which herdr pane works in a
+//! Facts read at view time, never cached: which pane works in a
 //! checkout, and which tool installs come from one.
 
 use std::env;
@@ -7,22 +7,10 @@ use std::path::PathBuf;
 
 use crate::scan::Entry;
 
-/// (cwd, pane id) of every local herdr pane; empty without herdr.
+/// (cwd, pane id) of every local pane. The removed herdr TUI was the only
+/// source; there is no hc inventory here yet, so no checkout shows a pane.
 pub fn panes() -> Vec<(String, String)> {
-    let Ok(v) = vega_herdr::herdr_local(&["pane", "list"]) else {
-        return Vec::new();
-    };
-    v["result"]["panes"]
-        .as_array()
-        .map(|ps| {
-            ps.iter()
-                .filter_map(|p| {
-                    let cwd = p["foreground_cwd"].as_str().or(p["cwd"].as_str())?;
-                    Some((cwd.to_string(), p["pane_id"].as_str()?.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    Vec::new()
 }
 
 /// (install source path, label like `uv castra` or `cargo vega`).

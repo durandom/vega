@@ -4,24 +4,51 @@ use std::process::Command;
 
 use crate::{delivery::Delivery, Drafts};
 
+/// Installs the fixture core as `<home>/bin/hc` with these live terminals
+/// (id, status) and returns the directory for PATH. Run the test process with
+/// `HOME=<home>` and `FAKE_PID` set; sends land in `<home>/prompts`.
+pub(crate) fn fake_hc(home: &std::path::Path, terminals: &[(&str, &str)]) -> std::path::PathBuf {
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    let hc = bin.join("hc");
+    std::fs::write(
+        &hc,
+        format!(
+            "#!{}\n{}",
+            py.trim(),
+            include_str!("../tests/fixtures/hc-mail.py")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let terminals: Vec<_> = terminals
+        .iter()
+        .map(|(id, state)| {
+            serde_json::json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,
+                "address":id,"state":"live","name":id,"cwd":home,"turn":0,
+                "status":{"app":"claude-code","state":state}})
+        })
+        .collect();
+    std::fs::write(
+        home.join("hc.json"),
+        serde_json::json!({"terminals":terminals}).to_string(),
+    )
+    .unwrap();
+    bin
+}
+
 #[test]
 fn inbox_only_broker_tool_mail_is_local_and_holds_busy_panes_and_drafts() {
     const FIXTURE: &str = "VEGA_TOOL_MAIL_FIXTURE";
     if std::env::var_os(FIXTURE).is_none() {
         let dir = tempfile::tempdir().unwrap();
-        let herdr = dir.path().join("herdr");
-        std::fs::write(
-            &herdr,
-            r#"#!/bin/sh
-case "$1 $2" in
-  'pane read') printf '────────\n❯ \n────────\n' ;;
-  'agent prompt') printf '%s\n' "$3 $4" >> "$VEGA_TOOL_MAIL_FIXTURE/prompts"; echo '{}' ;;
-  *) exit 1 ;;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // hc reports t3 free already; the relay's own picture still says working.
+        let bin = fake_hc(dir.path(), &[("t1", "idle"), ("t2", "done"), ("t3", "done")]);
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -29,10 +56,12 @@ esac
                 "--nocapture",
             ])
             .env(FIXTURE, dir.path())
+            .env("HOME", dir.path())
+            .env("FAKE_PID", "1")
             .env("XDG_STATE_HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path())
             .env("VEGA_POST_INBOX_ONLY", "deimos,puck")
-            .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap()))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
             .env_remove("VEGA_MACHINE")
             .output()
             .unwrap();
@@ -56,9 +85,9 @@ esac
             let client = async_nats::connect(url).await.unwrap();
             let js = async_nats::jetstream::new(client);
             let mut d = Delivery::default();
-            d.status("w1:p1", "idle");
-            d.status("w1:p2", "done");
-            d.status("w1:p3", "working");
+            d.status("t1", "idle");
+            d.status("t2", "done");
+            d.status("t3", "working");
             d.status("invalid", "idle");
             let prompt_file =
                 std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("prompts");
@@ -68,7 +97,7 @@ esac
                 let now = std::time::Instant::now();
                 drafts
                     .seen
-                    .insert("w1:p2".into(), ("draft".into(), now, now));
+                    .insert("t2".into(), ("draft".into(), now, now));
                 let mut mail: Vec<_> = [
                     crate::hygiene::AGENT,
                     crate::ci::AGENT,
@@ -77,9 +106,9 @@ esac
                     vega_uber_msg::brief::DIGEST_AGENT,
                 ]
                 .into_iter()
-                .map(|agent| (agent.to_string(), "w1:p1".into(), "first\nsecond".into()))
+                .map(|agent| (agent.to_string(), "t1".into(), "first\nsecond".into()))
                 .collect();
-                mail.extend(["w1:p2", "w1:p3", "invalid"].map(|pane| {
+                mail.extend(["t2", "t3", "invalid"].map(|pane| {
                     (
                         crate::ci::AGENT.to_string(),
                         pane.to_string(),
@@ -90,13 +119,15 @@ esac
                 let left = crate::deliver_tool_mail(&js, host, mail, &d, &mut drafts).await;
                 assert_eq!(
                     left.iter().map(|(_, p, _)| p.as_str()).collect::<Vec<_>>(),
-                    ["w1:p2", "w1:p3"]
+                    ["t2", "t3"]
                 );
                 let typed = std::fs::read_to_string(&prompt_file).unwrap();
                 assert_eq!(typed.lines().count(), 5);
-                assert!(typed
-                    .lines()
-                    .all(|l| l.starts_with("w1:p1 [") && l.ends_with("first | second")));
+                assert!(typed.lines().all(|l| {
+                    let sent: serde_json::Value = serde_json::from_str(l).unwrap();
+                    let text = sent["text"].as_str().unwrap();
+                    sent["pane"] == "t1" && text.starts_with('[') && text.ends_with("first | second")
+                }));
                 assert_eq!(
                     stream.info().await.unwrap().state.messages,
                     0,
@@ -105,7 +136,7 @@ esac
 
                 // A later pass releases the held mail through the same local route.
                 drafts.seen.clear();
-                d.status("w1:p3", "done");
+                d.status("t3", "done");
                 let left = crate::deliver_tool_mail(&js, host, left, &d, &mut drafts).await;
                 assert!(left.is_empty());
                 assert_eq!(
@@ -116,7 +147,7 @@ esac
                     7
                 );
                 assert_eq!(stream.info().await.unwrap().state.messages, 0);
-                d.status("w1:p3", "working");
+                d.status("t3", "working");
             }
             // Normal hosts retain broker mail even while the target is busy.
             let mut stream = js
@@ -129,7 +160,7 @@ esac
                 "proteus",
                 vec![(
                     crate::ci::AGENT.into(),
-                    "w1:p3".into(),
+                    "t3".into(),
                     "broker mail".into(),
                 )],
                 &d,

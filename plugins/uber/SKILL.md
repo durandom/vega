@@ -14,8 +14,8 @@ vega uber audit [--last 10]        # one line per event: received, answered, sen
 vega uber brief [--show]           # ask the UACs; --show renders
 ```
 
-- hc and herdr share the host claim. Unavailable claimed backends fail closed;
-  concurrent writes return `claim_busy` (retry).
+- One claim per host. An unavailable hc inventory fails closed; concurrent writes return `claim_busy`
+  (retry).
 - A live claim elsewhere refuses with `uber_exists`; a gone one is taken over (`took_over:`). Racing claims:
   newest wins; the loser releases (`uber_conflict`).
 - Engaged for 2 h after the Slayer's last input, until their herdr input elsewhere; idle, asks stay

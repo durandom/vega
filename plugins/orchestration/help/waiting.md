@@ -11,7 +11,7 @@ For a remote coordinator not recorded locally, specify --coordinator explicitly.
 
 Owners: Slayer, pane@host, or ci:<existing-watch-target>@<head>. CI references
 must match this caller's existing watch receipt; no watch is created.
-The caller requires its current herdr pane and harness session identity.
+The caller requires its current hc terminal and harness session identity.
 
 Wait state belongs to the coordinator host, under local state. Remote updates
 use the authenticated post command channel; the coordinator checks the sender's

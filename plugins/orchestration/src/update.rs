@@ -19,12 +19,10 @@ fn host() -> String {
     vega_herdr::hosts::key(&state::post_host())
 }
 fn agent(pane: &str) -> Option<Value> {
-    if vega_herdr::pane::is_hc_id(pane) {
-        return vega_herdr::Terminal::Hc(pane.into()).agent().ok();
+    if !vega_herdr::pane::is_hc_id(pane) {
+        return None;
     }
-    vega_herdr::herdr_on(None, &["agent", "get", pane], Duration::from_secs(2))
-        .ok()
-        .and_then(|v| v["result"].get("agent").cloned())
+    vega_herdr::Terminal::Hc(pane.into()).agent().ok()
 }
 fn local_endpoint(pane: &str) -> Result<Endpoint, Failure> {
     let a = agent(pane).ok_or_else(|| fail("wait_identity", "local agent identity is unknown"))?;
@@ -168,13 +166,8 @@ pub fn apply(from: &str, req: &Request) -> Result<Receipt, Failure> {
             ));
         }
         proof.coordinator_known = known(coordinator, registry.as_ref());
-        let machines = if from != here {
-            vega_herdr::herdr_on(None, &["machine", "list", "--json"], Duration::from_secs(1))
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        proof.child_of_coordinator = child_of(&req.actor, coordinator, &machines);
+        // No machine map: a remote child counts only when its machine label is its registry host.
+        proof.child_of_coordinator = child_of(&req.actor, coordinator, &Value::Null);
         if !proof.coordinator_known
             || (req.actor.endpoint != *coordinator && !proof.child_of_coordinator)
         {

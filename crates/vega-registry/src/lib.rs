@@ -1,6 +1,6 @@
 //! The cross-machine registry (vegad M4, docs/design/vegad.md, vega-lhc.12).
 //!
-//! Each host's local state is the truth for its own panes: herdr knows its
+//! Each host's local state is the truth for its own panes: hc knows its
 //! agents, `~/.local/state/vega` holds lineage (parents, done, silent,
 //! replied) and UAC registrations. vegad on every host reconciles that into
 //! the NATS KV bucket VEGA_REGISTRY on titan, under keys that start with the
@@ -11,7 +11,7 @@
 //! Keys (KV allows `[A-Za-z0-9_=/.-]`):
 //! - `<host>.beat` = {"schema": 2, "at": unix, human_at?}: the host's vegad ran a reconcile; entries
 //!   of a host without a fresh beat are not trusted (absence proves nothing). `human_at`:
-//!   the host's last herdr pane focus (`uber_engaged`).
+//!   the host's last human input (`uber_engaged`).
 //! - `<host>.identity.v2` = fresh native enrollment (schema, host, public_key,
 //!   projects with v2 IDs and owner-local locations); CLI-managed, not a live beat.
 //! - `<host>.agent.<pane>` = {pane, name, kind, status, cwd, repo_key,
@@ -83,9 +83,9 @@ pub fn token(s: &str) -> String {
 }
 
 /// Terminal-address token; host/project tokens retain their legacy spelling.
+/// Anything else (a stale row's old pane id) keeps the plain token.
 pub fn pane_token(pane: &str) -> String {
-    vega_herdr::pane::hc_storage_token(pane)
-        .unwrap_or_else(|| token(pane.strip_prefix("herdr:").unwrap_or(pane)))
+    vega_herdr::pane::hc_storage_token(pane).unwrap_or_else(|| token(pane))
 }
 
 pub fn beat_key(host: &str) -> String {
@@ -271,12 +271,12 @@ pub fn agent_entries_with_project(
             .unwrap_or("");
         let mut entry = json!({
             "pane": pane,
-            "backend": a["backend"].as_str().unwrap_or("herdr"),
-            "address": a["address"].as_str().map(String::from).unwrap_or_else(|| format!("herdr:{pane}")),
+            "backend": "hc",
+            "address": a["address"].as_str().map(String::from).unwrap_or_else(|| format!("hc:{pane}")),
             "name": vega_herdr::agent_name(a),
             "kind": a["agent"].as_str().unwrap_or(""),
             "status": a["agent_status"].as_str().unwrap_or("unknown"),
-            // herdr counts finished turns; a reader that polls every 15 s
+            // hc counts finished turns; a reader that polls every 15 s
             // still sees a short turn by this number rising.
             "turns": a["completion_seq"].as_u64().unwrap_or(0),
             "cwd": vega_herdr::collapse_home(a["cwd"].as_str().unwrap_or("")),
@@ -345,6 +345,10 @@ pub fn local_entries(
 ) -> BTreeMap<String, Value> {
     let mut out = agent_entries(host, agents, workspaces);
     for c in state::children() {
+        // A record with an old pane id is stale: its link is not published.
+        if vega_herdr::pane::hc_storage_token(&c.pane).is_none() {
+            continue;
+        }
         let m = c.machine.as_deref();
         let child_host = m.map_or_else(|| host.to_string(), str::to_lowercase);
         let done = state::done_of(m, &c.pane);
@@ -355,7 +359,7 @@ pub fn local_entries(
                 "parent_host": c.parent.host,
                 "child_host": child_host,
                 "pane": c.pane,
-                "backend": if vega_herdr::pane::hc_storage_token(&c.pane).is_some() { "hc" } else { "herdr" },
+                "backend": "hc",
                 "name": c.name,
                 "done": done.as_ref().map(|d| d.outcome.as_str()),
                 "summary": done.map(|d| d.summary),

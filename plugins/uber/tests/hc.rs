@@ -134,107 +134,13 @@ fn hc_status_claim_and_release_use_schema_checked_local_inventory() {
         assert!(run(&c, &["release"]).status.success());
     }
     inventory(dir.path(), true);
-    let o = run(&c, &["status"]);
-    assert!(
-        String::from_utf8_lossy(&o.stdout).contains("hc_bad_output"),
-        "{o:?}"
-    );
-}
-
-#[test]
-fn hc_and_tui_claims_cannot_take_over_each_other_on_the_same_host() {
-    use std::os::unix::fs::PermissionsExt;
-    let (dir, mut c) = common::fixture(env!("CARGO_BIN_EXE_vega-uber"));
-    inventory(dir.path(), false);
-    let herdr = dir.path().join("bin/herdr");
-    std::fs::write(&herdr, format!(r#"#!/bin/sh
-case "$*" in
-  *'pane list'*) printf '%s\n' '{{"result":{{"panes":[{{"pane_id":"w1:p1","agent":"claude","cwd":"/project"}}]}}}}' ;;
-  *'pane process-info'*) printf '%s\n' '{{"result":{{"process_info":{{"shell_pid":{}}}}}}}' ;;
-  *) exit 1 ;;
-esac
-"#, std::process::id())).unwrap();
-    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (_server, url) = broker(dir.path());
-    c.env("VEGA_NATS_URL", url);
-    for tui_first in [false, true] {
-        let context = |c: &mut Command, tui: bool| {
-            if tui {
-                c.env("HERDR_PANE_ID", "w1:p1");
-            } else {
-                c.env_remove("HERDR_PANE_ID");
-            }
-        };
-        context(&mut c, tui_first);
-        let o = run(&c, &["claim"]);
-        assert!(o.status.success(), "{o:?}");
-        context(&mut c, !tui_first);
-        let o = run(&c, &["claim"]);
-        assert!(
-            String::from_utf8_lossy(&o.stdout).contains("uber_exists"),
-            "{o:?}"
-        );
-        let o = run(&c, &["release"]);
-        assert!(
-            String::from_utf8_lossy(&o.stdout).contains("not_uber"),
-            "{o:?}"
-        );
-        context(&mut c, tui_first);
-        assert!(run(&c, &["status"]).status.success());
-        assert!(run(&c, &["release"]).status.success());
+    // A broken inventory is not evidence that the incumbent's terminal died.
+    for args in [["status"], ["claim"]] {
+        let o = run(&c, &args);
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        assert!(stdout.contains("hc_bad_output"), "{o:?}");
+        assert!(!stdout.contains("took_over:"), "{o:?}");
     }
-    // The TUI also works alone, with no hc executable.
-    c.env("HERDR_PANE_ID", "w1:p1");
-    std::fs::rename(
-        dir.path().join("bin/hc"),
-        dir.path().join("bin/hc-disabled"),
-    )
-    .unwrap();
-    let o = run(&c, &["claim"]);
-    assert!(o.status.success(), "{o:?}");
-    assert!(run(&c, &["release"]).status.success());
-    std::fs::rename(
-        dir.path().join("bin/hc-disabled"),
-        dir.path().join("bin/hc"),
-    )
-    .unwrap();
-    // Losing the incumbent's backend is not evidence that its terminal died.
-    vega_registry::uber_state::save(
-        &dir.path().join("state/vega/uber/claim.json"),
-        &vega_registry::uber_state::value("t7", "worker", 0, 1),
-    )
-    .unwrap();
-    c.env("HERDR_PANE_ID", "w1:p1");
-    inventory(dir.path(), true);
-    let o = run(&c, &["claim"]);
-    assert!(
-        String::from_utf8_lossy(&o.stdout).contains("hc_bad_output"),
-        "{o:?}"
-    );
-    // Mirror direction: an hc caller cannot replace a herdr-held claim when
-    // the herdr inventory is unavailable.
-    inventory(dir.path(), false);
-    vega_registry::uber_state::remove(&dir.path().join("state/vega/uber/claim.json")).unwrap();
-    let o = run(&c, &["claim"]);
-    assert!(o.status.success(), "{o:?}");
-    std::fs::rename(&herdr, dir.path().join("bin/herdr-disabled")).unwrap();
-    c.env_remove("HERDR_PANE_ID");
-    let o = run(&c, &["claim"]);
-    let stdout = String::from_utf8_lossy(&o.stdout);
-    assert!(stdout.contains("herdr_not_found"), "{o:?}");
-    assert!(!stdout.contains("took_over:"), "{o:?}");
-    std::fs::rename(dir.path().join("bin/herdr-disabled"), &herdr).unwrap();
-    std::fs::write(&herdr, "#!/bin/sh\nprintf '%s\\n' '{\"result\":{}}'\n").unwrap();
-    let o = run(&c, &["claim"]);
-    assert!(
-        String::from_utf8_lossy(&o.stdout).contains("herdr_bad_output"),
-        "{o:?}"
-    );
-    assert_eq!(
-        vega_registry::uber_state::local(&dir.path().join("state/vega/uber/claim.json"), "worker")
-            .unwrap()["pane"],
-        "w1:p1"
-    );
 }
 
 #[test]

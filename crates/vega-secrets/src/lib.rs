@@ -573,7 +573,7 @@ impl Store {
 
     /// Appends `time,secret,tool,caller` to the audit log; best effort.
     pub fn audit(&self, name: &str, tool: &str) {
-        let caller = ["CLAUDE_CODE_SESSION_ID", "HERDR_PANE_ID"]
+        let caller = ["CLAUDE_CODE_SESSION_ID", "HC_TERMINAL_ID"]
             .iter()
             .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| format!("pid {}", std::process::id()));

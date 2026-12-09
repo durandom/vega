@@ -15,7 +15,7 @@ impl Cleanup for Live {
         live::Live.authority(dir, target)
     }
     fn paneless(&mut self, path: &Path) -> Result<()> {
-        let inventory = vega_herdr::herdr(&["pane", "list"]).map_err(|e| Fault::new(e.message))?;
+        let inventory = live::no_inventory()?;
         let panes = inventory["result"]["panes"]
             .as_array()
             .ok_or_else(|| Fault::new("pane inventory unavailable; retain worktree"))?;

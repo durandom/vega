@@ -151,18 +151,10 @@ pub fn mode(seen: Option<u32>, newest: u32) -> Mode {
     }
 }
 
-/// Whether `relay install` ran: its pinned `vegad.env` (every install writes it) or the legacy
-/// herdr startup hook exists. There is no login job (vega-0h4c.42).
+/// Whether `relay install` ran: its pinned `vegad.env` exists (every install writes it).
+/// There is no login job (vega-0h4c.42).
 pub fn vegad_installed(env: &Env) -> bool {
-    if env.state.join("vega/vegad.env").is_file() {
-        return true;
-    }
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env.home.join(".local/share"))
-        .join("vega/herdr-plugin/herdr-plugin.toml")
-        .exists()
+    env.state.join("vega/vegad.env").is_file()
 }
 
 /// The home view's vegad line (docs/design/vegad.md, Local mode): install it
@@ -173,9 +165,9 @@ pub fn vegad_line(installed: bool, broker: bool) -> String {
                  relay, registry, beads sync and ci verdict mail stay off";
     match (installed, broker) {
         (false, false) => format!(
-            "vegad: not installed; run vega post relay install (once per host; herdr-app or herdr starts it; {local})"
+            "vegad: not installed; run vega post relay install (once per host; herdr-app starts it; {local})"
         ),
-        (false, true) => "vegad: not installed; run vega post relay install (once per host; herdr-app or herdr starts it)".into(),
+        (false, true) => "vegad: not installed; run vega post relay install (once per host; herdr-app starts it)".into(),
         (true, false) => format!("vegad: installed; {local}"),
         (true, true) => "vegad: installed".into(),
     }

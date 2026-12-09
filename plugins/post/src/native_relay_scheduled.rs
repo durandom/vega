@@ -14,7 +14,7 @@ pub(super) fn start(ready: &std::path::Path) -> Result<(), Failure> {
     // Task Scheduler's task definition. The worker consumes this profile-local
     // file before readiness; the starter cleans up unsuccessful launches too.
     let environment = std::env::vars_os()
-        .filter(|(k, _)| k != "HC_TERMINAL_ID" && k != "HERDR_PANE_ID")
+        .filter(|(k, _)| k != "HC_TERMINAL_ID")
         .map(|(k, v)| {
             (
                 k.to_string_lossy().into_owned(),

@@ -232,7 +232,6 @@ fn mail_names_the_count_the_changes_and_the_command() {
         .unwrap();
     assert!(ask < m.find("Changelog:").unwrap());
     assert!(m.contains("act on migration entries"));
-    assert_eq!(c.token(), "vega \u{2193}12");
     c.changes.clear();
     assert!(c.mail(&i).contains("Changelog: no new entries."));
 }
@@ -303,8 +302,6 @@ fn target_pane_is_an_agent_in_the_checkout_uac_first() {
         uac_panes(&records, repo.path()).unwrap(),
         vec!["w3V:p1".to_string()]
     );
-    // No session: the token goes to the checkout's workspaces.
-    assert_eq!(workspaces(&none, &vega), vec!["w1".to_string()]);
 }
 
 #[test]

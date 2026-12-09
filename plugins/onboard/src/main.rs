@@ -36,7 +36,7 @@ struct Cli {
 enum Cmd {
     /// Write the default config (never over your own files) and record the changelog as seen
     #[command(
-        after_help = "Hooks and skills always; whole files (CLAUDE.md, AGENTS.md, output styles, herdr's config.toml,\ndcg.config and dcg.packs) and Claude's settings keys only where you have none: yours are `kept`.\nRecords the newest changelog block in $XDG_STATE_HOME/vega/onboard.json.\nExit 1 when a unit failed (the block is recorded anyway).\n\nExamples:\n  vega onboard apply"
+        after_help = "Hooks and skills always; whole files (CLAUDE.md, AGENTS.md, output styles,\ndcg.config and dcg.packs) and Claude's settings keys only where you have none: yours are `kept`.\nRecords the newest changelog block in $XDG_STATE_HOME/vega/onboard.json.\nExit 1 when a unit failed (the block is recorded anyway).\n\nExamples:\n  vega onboard apply"
     )]
     Apply,
     /// Changelog entries since the last seen block
@@ -258,7 +258,7 @@ fn apply(ctx: &Ctx) -> Result<ExitCode, Failure> {
             Done::Config(Outcome::Skipped(r)) => format!("skipped: {r}"),
             Done::Config(Outcome::Rejected(l)) => {
                 failed += 1;
-                format!("rejected by herdr config check: {}", l.join("; "))
+                format!("rejected by the config check: {}", l.join("; "))
             }
             Done::Config(Outcome::Failed(e)) => {
                 failed += 1;

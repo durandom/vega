@@ -1,8 +1,7 @@
-The backend follows the caller's verified terminal; --backend herdr|hc overrides it.
-In hc, spawn opens a tab in the caller's herdr-app space, keeps the native parent link,
+Spawn opens a tab in the caller's herdr-app space, keeps the native parent link,
 and uses --outlive-parent. --worktree uses wt and, with a local app, a new app space, opened
 in the background: the space shown before is selected again (a warning on stderr when that fails). Explicit --at split
-or --at workspace is currently TUI-only. Without a local app binary, socket or window,
+or --at workspace is refused. Without a local app binary, socket or window,
 worktree agents start as tabs in the caller's space with cwd set to the worktree.
 Remote --machine worktrees run wt on the target. Headed remote children get their own tab
 in a target-machine space matched by exact folder, or a new space, using focus:false.
@@ -57,21 +56,20 @@ Default agent args (extra args after `--` are appended):
 Examples:
   vega mux spawn rev --kind codex --bead <id>
   vega mux spawn analysis --kind codex --tier flagship --why "Investigate a cross-service root cause"
-  vega mux spawn helper --kind claude --tier balanced --at split --prompt "Run the tests and report failures."
-  vega mux spawn api --kind pi --cwd ~/src/api --at workspace -- --model zai/glm-5.3
+  vega mux spawn helper --kind claude --tier balanced --prompt "Run the tests and report failures."
+  vega mux spawn api --kind pi --cwd ~/src/api -- --model zai/glm-5.3
   vega mux spawn fix --kind claude --bead <id> --worktree fix-login --base origin/main --prompt-file /tmp/task.md
   vega mux spawn gate-rev --kind codex --env VEGA_GATE_ROLE=reviewer -- -m gpt-6-luna
 
---env K=V (repeatable) sets env through herdr's env flags or hc's API environment. Tool shells also
+--env K=V (repeatable) sets env through hc's API environment. Tool shells also
 require the harness's environment policy to pass the variable through.
 On a local host with the toolbox launcher (~/.local/bin/hc-toolbox-shell) the spawn env, --env
 values included, is passed as `env K=V` argv words and shows in `ps`; spawn warns once, naming the
 keys. Keep secrets out of --env there.
 An --env BEADS_ACTOR replaces the lane's. The `env:` line lists the keys, never the values.
 
-A local spawn runs at nice 10 so vegad keeps its pace on a loaded host. TUI renices
-the pane shell before launch; hc renices the returned process immediately after launch.
-The agent's later tools inherit it.
+A local spawn runs at nice 10 so vegad keeps its pace on a loaded host: the returned
+process is reniced immediately after launch. The agent's later tools inherit it.
 
 Spawns forward the caller's SSH_AUTH_SOCK when set to the agent process. An explicit
 --env SSH_AUTH_SOCK=... wins, including an empty value. This covers every agent kind and placement, including worktrees. For
@@ -86,12 +84,8 @@ preserving the rest of `shell_environment_policy`; an `include_only` allowlist m
 still retain `SSH_AUTH_SOCK`. No socket path is hardcoded. Manually started Codex
 panes are unchanged and need their own environment policy configuration.
 
-TUI Codex spawns also set the herdr pane identity vega tools read (`vega ci watch`, the gate,
-`vega orchestration`): `-c shell_environment_policy.set.HERDR_PANE_ID="<new pane>"` and, on a
-local spawn with `HERDR_SOCKET_PATH` set, `...set.HERDR_SOCKET_PATH`. `--env HERDR_PANE_ID=...`
-and explicit Codex `-c` arguments win the same way. hc Codex spawns inherit the child
-terminal environment so tool shells retain its new HC_* identity; explicit trailing
-config overrides still win.
+Codex spawns inherit the child terminal environment so tool shells retain its new
+HC_* identity; explicit trailing config overrides still win.
 
 Codex spawns default to FORCE_COLOR=1 (basic ANSI colours), so the composer uses
 terminal defaults and stays readable after a live light/dark appearance switch. Codex caches
@@ -100,9 +94,8 @@ An explicit --env FORCE_COLOR=... wins, including an empty value. This applies t
 spawn location, including worktrees and remote machines.
 
 With --worktree, worktrunk (`wt switch`) creates the worktree and runs the repo's hooks.
-hc requires wt and starts the agent in a new local app space, or a tab as described above.
-The TUI backend starts in the worktree's own herdr workspace, nested under the repo;
-without wt, herdr creates it (only for repos without a worktrunk config). An existing worktree is reused.
+wt is required; the agent starts in a new local app space, or a tab as described above.
+An existing worktree is reused.
 Pass --base the branch that holds the work the task needs: origin/main after a fetch, or
 local main when it has unpushed commits the task needs.
 
@@ -124,11 +117,11 @@ within 2h, adds a stderr warning; vega never changes the kind. A reset the Slaye
 override (vega capacity) covers it: the line says so and there is no warning.
 No token-burn: capacity: unknown. `vega capacity` lists every window.
 
-The brief is typed once the agent has started (codex: its status line leaves `Starting`) and
-confirmed: `prompt: taken` means the agent works and its input box no longer holds the brief.
+The brief is passed to the harness at launch (`prompt: passed to harness at launch`);
+`vega mux show` shows the startup.
 --no-parent records no parent: the brief gets no done-report footer, and vegad and `vega uac`
 do not track the agent (for one that reports by its own command, e.g. a gate reviewer).
 
-A spawn that stops at a dialog (trust, hooks review, update, login) keeps its pane and worktree and
-says `brief: not delivered`; vega saves the brief. Once the user answered the dialog,
+When hc reports that the first message was not delivered (`brief_not_delivered`), the terminal
+and worktree stay and vega saves the brief. Once the user resolved the startup,
 `vega mux spawn --resume <pane>` delivers it with the task footer.

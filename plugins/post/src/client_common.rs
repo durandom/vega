@@ -441,19 +441,18 @@ fn my_project() -> Result<Option<String>, Failure> {
         .map(|p| p.map(|p| p.id.to_string()))
 }
 
-/// Whether this host's herdr lists the pane; `None` when herdr is away.
+/// Whether this host's hc lists the pane; `None` when hc is away. Anything
+/// but an hc terminal (an old pane id) is not open.
 fn local_pane_open(pane: &str) -> Option<bool> {
     let pane = terminals::bare(pane);
-    if terminals::is_hc(pane) {
-        return match vega_herdr::hc::hc_local(&["get", pane]) {
-            Ok(t) => Some(t["state"] == "live"),
-            Err(e) if e.code == "pane_not_found" => Some(false),
-            Err(_) => None,
-        };
+    if !terminals::is_hc(pane) {
+        return Some(false);
     }
-    let v = herdr(&["agent", "list"]).ok()?;
-    let agents = v["result"]["agents"].as_array()?;
-    Some(agents.iter().any(|a| a["pane_id"] == pane))
+    match vega_herdr::hc::hc_local(&["get", pane]) {
+        Ok(t) => Some(t["state"] == "live"),
+        Err(e) if e.code == "pane_not_found" => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The pane and host to mail, checked in the registry (reach.rs). `--uac`
@@ -560,17 +559,17 @@ async fn resolve_target(
         ))
     };
     if to_host == my_host {
-        // This host's herdr is the truth for its panes: the registry trails
+        // This host's hc is the truth for its panes: the registry trails
         // a new pane by up to one reconcile, and may be off (local mode).
         match (local_pane_open(&target), &reached) {
             (Some(true), _) => return Ok((target, to_host, None)),
             (Some(false), _) => {}
             (None, reach::Reach::Unknown(why)) => {
-                let w = unsure(&format!("{why}, and herdr does not answer"));
+                let w = unsure(&format!("{why}, and hc does not answer"));
                 return Ok((target, to_host, w));
             }
             (None, _) => {
-                let w = unsure("the registry does not list it and herdr does not answer");
+                let w = unsure("the registry does not list it and hc does not answer");
                 return Ok((target, to_host, w));
             }
         }
@@ -639,7 +638,7 @@ fn send(
     };
     let me = match me {
         Ok(m) => m,
-        Err(f) if (f.code == "not_in_herdr" || f.code == "not_in_terminal") && done.is_none() => {
+        Err(f) if f.code == "not_in_terminal" && done.is_none() => {
             vega_herdr::Me {
                 pane: String::new(),
                 workspace: String::new(),
@@ -846,19 +845,15 @@ async fn connect_patiently() -> Result<async_nats::Client, Failure> {
 
 fn me() -> Result<vega_herdr::Me, Failure> {
     let terminal = vega_herdr::own_terminal()?;
-    match terminal {
-        vega_herdr::Terminal::Herdr(_) => vega_herdr::me(),
-        vega_herdr::Terminal::Hc(ref pane) => {
-            let a = terminal.agent()?;
-            Ok(vega_herdr::Me {
-                pane: pane.clone(),
-                workspace: String::new(),
-                program: String::new(),
-                agent: a["kind"].as_str().unwrap_or("").into(),
-                cwd: a["cwd"].as_str().unwrap_or("").into(),
-            })
-        }
-    }
+    let vega_herdr::Terminal::Hc(ref pane) = terminal;
+    let a = terminal.agent()?;
+    Ok(vega_herdr::Me {
+        pane: pane.clone(),
+        workspace: String::new(),
+        program: String::new(),
+        agent: a["kind"].as_str().unwrap_or("").into(),
+        cwd: a["cwd"].as_str().unwrap_or("").into(),
+    })
 }
 
 fn own_parent() -> Option<st::Parent> {

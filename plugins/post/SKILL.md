@@ -9,7 +9,7 @@ description: Sends and reads agent mail through a NATS broker, also across machi
 2. `vega post send <pane> "<text>"` stores mail; `--host <machine>` sends remotely.
    Parent/peer pointers arrive while working, behind the draft guard; blocked/unknown targets wait.
    Urgent: `--now` or standalone `stop`. Replies arrive; do not poll.
-   - hc `t7`/`hc:t7`; TUI `w1:p2`/`herdr:w1:p2`.
+   - Terminals: `t7` / `hc:t7`.
    - `machine/t7` / `hc:machine/t7` uses registry host `machine`, without --host.
      Unknown/unverifiable hosts fail before send. hc names must equal registry hosts:
      diagnose `vega config infra --fleet`; fix `hc machine rename <old> <host>`.
@@ -36,7 +36,7 @@ Inbox-only hosts refuse pause.
 
 Broker: `VEGA_NATS_URL`, else `~/.config/vega/nats.url` (XDG supported).
 Unset: `broker_unreachable`; completed identity migration permits local mode, otherwise quiesce.
-Inbox-only: local send/done via herdr/hc; --uac uses local v2 claims. Remote replies
+Inbox-only: local send/done via hc; --uac uses local v2 claims. Remote replies
 become quarantine notes unless operator pair grants allow peer mail. Sender panes aren't approval.
 Setup: `vega post keygen`, `vega post relay install`; admin: `auth-config`, `provision`.
 Cutover/rekey: `vega post identity --help`.

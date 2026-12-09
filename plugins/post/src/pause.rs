@@ -104,7 +104,7 @@ pub fn run(duration: Option<&str>, pane: Option<&str>) -> Result<(), Failure> {
             return Err(Failure::new(
                 "usage",
                 "--pane requires a local pane ID",
-                "use --pane t7 or --pane w1:p2 on the pane's host",
+                "use --pane t7 on the pane's host",
             ))
         }
         None => crate::me()?.pane,

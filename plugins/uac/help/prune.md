@@ -1,6 +1,7 @@
 Usage: vega uac prune [--dry-run]
 
 Safely clean merged local branches and clean, paneless merged worktrees.
+Worktree cleanup stops for now: the pane inventory has no hc implementation yet.
 Run as the registered UAC from its configured target checkout. Reads committed
 .vega/land.toml (same validation as land); absent policy defaults to origin/main.
 Fetches that target and requires the local target to match it (fast-forward first

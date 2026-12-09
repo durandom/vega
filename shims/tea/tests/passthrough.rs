@@ -24,7 +24,7 @@ fn run(tmp: &Path, args: &[&str], exit: &str) -> Output {
         .env("HOME", tmp)
         .env("XDG_STATE_HOME", tmp.join("state"))
         .env("XDG_CACHE_HOME", tmp.join("cache"))
-        .env("HERDR_PANE_ID", "w1:p2")
+        .env("HC_TERMINAL_ID", "t7")
         .env("FAKE_TEA_EXIT", exit)
         .output()
         .unwrap()
@@ -55,7 +55,7 @@ fn passes_through_counts_and_hints_once() {
     assert!(stderr[2].contains("vega ci watch"), "{}", stderr[2]);
     assert_eq!(stderr[3], "", "the hint shows once per session");
 
-    let log = fs::read_to_string(t.join("state/vega/calls/tea/w1_p2")).unwrap();
+    let log = fs::read_to_string(t.join("state/vega/calls/tea/t7")).unwrap();
     let cmds: Vec<&str> = log
         .lines()
         .map(|l| l.rsplit('\t').next().unwrap())

@@ -3,8 +3,8 @@ or a branch name. Without TARGET: the current branch (its upstream name) of this
 A bare number resolves against this checkout's origin: in a group's coordination checkout, pass
 owner/repo#42 for a member repo. A GitHub number prints the PR or issue title when available.
 An explicit GitHub PR URL prints the PR's title and state.
-The watch mails this pane: the one whose process tree holds the caller (HERDR_PANE_ID is a hint);
-outside a pane it fails with not_in_herdr. --for <pane> mails that pane instead (any pane on this host): for yourself, pass your own pane, not the one you report to.
+The watch mails this pane: the one whose process tree holds the caller;
+outside a pane it fails with not_in_terminal. --for <pane> mails that pane instead (any pane on this host): for yourself, pass your own pane, not the one you report to.
 One mail per new verdict of the head (green, or red with the failed checks), one when the
 PR is merged or closed or the branch deleted. The watch also ends when the pane closes.
 On GitHub, queued, running and approval-waiting workflows for the head keep it pending,
@@ -32,4 +32,4 @@ Examples:
   vega ci watch --run 38721967731
   vega ci watch --workflow deploy.yml --ref main
   vega ci watch git.example.org/o/r#42   # Forgejo/Gitea host (needs tea login)
-  vega ci watch 42 --for w3V:p2     # for another pane on this host
+  vega ci watch 42 --for t7         # for another pane on this host

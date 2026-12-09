@@ -15,7 +15,7 @@ one you need before the first vega command:
 
 To reach a project's coordinator on any machine: `vega post send --uac <project> "<text>"`.
 Which agents and machines are reachable is what `vega post` and `vega uac` (the registry) say,
-not `herdr machine list` (only the machines this one saved).
+not `hc machine ls` (only the machines this one saved).
 
 If `vega` is not on PATH or loading a guide fails, report the exact error and stop.
 Do not guess commands. Other vega errors are structured: follow their hint (e.g. `usage`,

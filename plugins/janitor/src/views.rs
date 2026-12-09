@@ -610,7 +610,7 @@ pub fn report(idx: &Index, live: &Live, months: i64, limit: usize, now: i64) -> 
         }
         more(&mut o, slow.len(), n);
     }
-    o += "notes: merged = reachable from the default branch as of the last fetch; squash-merged branches show as gone only after a fetch --prune. Worktrees with a herdr pane in them are left out.\n";
+    o += "notes: merged = reachable from the default branch as of the last fetch; squash-merged branches show as gone only after a fetch --prune. Panes are not checked (no hc inventory yet): an agent may still work in a listed worktree.\n";
     o
 }
 

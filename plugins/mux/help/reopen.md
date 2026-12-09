@@ -5,7 +5,7 @@ target's terminal is live, at an idle shell, and its record names a session, reo
 types `cd <cwd> && <recorded env> <launch argv> <resume>` into it: same terminal,
 address, labels and parent. vegad offers this once per boot (see below).
 
-Closed: respawns in its recorded directory and a new workspace, with the same name,
+Closed: respawns in its recorded directory and a new tab, with the same name,
 kind, parent and headed/headless mode. The directory must still exist. Close keeps
 the spawn record and refreshes the session id before closing the pane.
 

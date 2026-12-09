@@ -133,15 +133,7 @@ async fn tick_channels_at(mode: u8, channels: &[&dyn Channel], now: i64) -> Resu
                 .map(|(_, at)| at),
         );
     let suppress = |n: &vega_herdr::notes::Note| {
-        let draft = n.host == host
-            && n.pane.as_deref().is_some_and(|p| {
-                screen(p).is_some_and(|s| {
-                    matches!(
-                        crate::delivery::draft(&s),
-                        crate::delivery::Draft::Text(_) | crate::delivery::Draft::Opaque
-                    )
-                })
-            });
+        // No draft is read here: only focus and seat activity suppress.
         vega_notify::suppressed(
             n,
             &host,
@@ -149,7 +141,7 @@ async fn tick_channels_at(mode: u8, channels: &[&dyn Channel], now: i64) -> Resu
             human_at,
             now,
             config.seat_idle,
-            draft,
+            false,
         )
     };
     let round = Round {
@@ -187,22 +179,6 @@ async fn tick_channels_at(mode: u8, channels: &[&dyn Channel], now: i64) -> Resu
     } else {
         Err(failures.join("; "))
     }
-}
-
-fn screen(pane: &str) -> Option<String> {
-    if !crate::valid_pane_id(pane) {
-        return None;
-    }
-    let out = vega_herdr::output_within(
-        std::process::Command::new("herdr").args([
-            "pane", "read", pane, "--source", "visible", "--format", "ansi",
-        ]),
-        Duration::from_secs(3),
-    )
-    .ok()??;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -388,11 +364,33 @@ mod tests {
             let store = vega_herdr::notes::Store::local().unwrap();
             let root = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
             std::fs::write(root.join("calls"), "").unwrap();
-            std::fs::write(
-                root.join("screen"),
-                "answer\n────────\n❯ typing a draft\n────────\n  status",
-            )
-            .unwrap();
+            // A seat channel that records each send, in place of a real toast.
+            struct Probe(std::path::PathBuf);
+            impl vega_notify::Channel for Probe {
+                fn name(&self) -> &str {
+                    "toast"
+                }
+                fn class(&self) -> vega_notify::Class {
+                    vega_notify::Class::Seat
+                }
+                fn send(
+                    &self,
+                    ask: &vega_notify::Ask,
+                    _: vega_notify::Why,
+                ) -> Result<vega_notify::Receipt, vega_herdr::Failure> {
+                    use std::io::Write;
+                    let mut calls = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&self.0)
+                        .unwrap();
+                    writeln!(calls, "toast").unwrap();
+                    Ok(vega_notify::Receipt {
+                        at: 0,
+                        level: ask.level.clone().unwrap(),
+                    })
+                }
+            }
+            let probe = Probe(root.join("calls"));
             store
                 .add(
                     vega_herdr::notes::Note {
@@ -400,7 +398,7 @@ mod tests {
                         kind: "ask".into(),
                         level: Some("action".into()),
                         title: "demo: test -> pane".into(),
-                        pane: Some("w1:p1".into()),
+                        pane: Some("t7".into()),
                         ..Default::default()
                     },
                     1000,
@@ -410,37 +408,25 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(super::tick(1)).unwrap();
-            assert_eq!(
-                std::fs::read_to_string(root.join("calls")).unwrap(),
-                "",
-                "a recognized draft suppresses delivery"
-            );
             let path = vega_notify::Sent::path().unwrap();
-            assert!(vega_notify::Sent::load(&path).unwrap().receipts.is_empty());
-            std::fs::write(
-                root.join("screen"),
-                "answer\n────────\n❯ \n────────\n  status",
-            )
-            .unwrap();
             let focus = vega_herdr::waiting::Ledger {
-                focus: Some("w1:p1".into()),
+                focus: Some("t7".into()),
                 ..Default::default()
             };
             vega_herdr::waiting::save(&vega_herdr::waiting::path().unwrap(), &focus).unwrap();
             let human = vega_registry::uber_engaged::human_file().unwrap();
             let now = (vega_herdr::notes::now_ms() / 1000) as i64;
             vega_registry::uber_engaged::write_at(&human, now).unwrap();
-            rt.block_on(super::tick(1)).unwrap();
+            rt.block_on(super::tick_channels(1, &[&probe])).unwrap();
             assert_eq!(
                 std::fs::read_to_string(root.join("calls")).unwrap(),
                 "",
-                "recent focus suppresses an empty input box"
+                "recent focus suppresses delivery"
             );
             assert!(vega_notify::Sent::load(&path).unwrap().receipts.is_empty());
             vega_registry::uber_engaged::write_at(&human, now - 301).unwrap();
-            rt.block_on(super::tick(1)).unwrap();
-            rt.block_on(super::tick(1)).unwrap();
+            rt.block_on(super::tick_channels(1, &[&probe])).unwrap();
+            rt.block_on(super::tick_channels(1, &[&probe])).unwrap();
             assert_eq!(vega_notify::Sent::load(&path).unwrap().receipts.len(), 1);
             assert_eq!(store.list().len(), 1, "delivery reuses the ask note");
             assert_eq!(
@@ -448,25 +434,19 @@ mod tests {
                 "toast\n"
             );
             std::fs::write(&path, "corrupt").unwrap();
-            assert!(rt.block_on(super::tick(1)).is_err());
+            assert!(rt.block_on(super::tick_channels(1, &[&probe])).is_err());
             assert_eq!(
                 std::fs::read_to_string(root.join("calls")).unwrap(),
                 "toast\n"
             );
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, "#!/bin/sh\nif [ \"$1\" = pane ]; then\n  /bin/cat \"$XDG_STATE_HOME/screen\"\n  exit 0\nfi\necho toast >> \"$XDG_STATE_HOME/calls\"\nprintf '%s\\n' '{\"result\":{\"shown\":true,\"reason\":\"shown\"}}'\n").unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "notify_delivery::tests::local_worker_checkpoints_and_restarts_without_a_second_toast", "--nocapture"])
             .env(CHILD, "1").env("XDG_STATE_HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
-            .env("VEGA_POST_HOST", "test-notify").env("PATH", bin)
+            .env("VEGA_POST_HOST", "test-notify")
             .output().unwrap();
         assert!(
             out.status.success(),

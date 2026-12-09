@@ -5,6 +5,8 @@ Usage: vega uac land BEAD --branch BRANCH [--repo PATH] [--head SHA] [--target B
 Explicit UAC landing from its target checkout (including bare layouts). Freezes the
 source tip; optional --head must be its full SHA. --target overrides project
 policy for an integration branch. --keep retains the sentinel pane/worktree.
+Not usable for now: the live pane/agent inventory has no hc implementation yet, so
+every step that needs it stops with an error. Land by hand.
 
 Requires committed .vega/land.toml on the target: strategy (no-ff or ff-only),
 check argv; optional install argv, remote (origin), target (main). Incoming policy

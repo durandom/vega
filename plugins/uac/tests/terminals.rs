@@ -9,8 +9,8 @@ fn script(dir: &Path, name: &str, body: &str) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 #[test]
-fn coordinator_commands_work_in_both_worlds() {
-    for hc in [false, true] {
+fn coordinator_commands_work_from_hc() {
+    {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let bin = root.join("bin");
@@ -33,21 +33,6 @@ fn coordinator_commands_work_in_both_worlds() {
         }
         script(
             &bin,
-            "herdr",
-            r#"
-case "$1 $2" in
- 'pane list') cat "$HOME/panes.json" ;;
- 'pane process-info') printf '{"result":{"process_info":{"shell_pid":%s}}}' "$FAKE_PID" ;;
- 'machine list') echo '[]' ;;
- 'agent list') cat "$HOME/agents.json" ;;
- 'agent get') cat "$HOME/agent.json" ;;
- 'workspace list') echo '{"result":{"workspaces":[]}}' ;;
- 'tab list') echo '{"result":{"tabs":[]}}' ;;
- *) echo '{"result":{}}' ;;
-esac"#,
-        );
-        script(
-            &bin,
             "hc",
             r#"
 exec /usr/bin/python3 -c '
@@ -59,7 +44,7 @@ if r["method"]=="machine.exec":
  assert p["argv"][:2]==["vega-uac","record-adoption"]
  remote=root/"remote-home"
  e=dict(os.environ, HOME=str(remote), XDG_STATE_HOME=str(remote/"state"), XDG_CONFIG_HOME=str(remote/"config"), VEGA_POST_HOST="io")
- for k in ["HC_TERMINAL_ID","HERDR_PANE_ID"]: e.pop(k,None)
+ e.pop("HC_TERMINAL_ID",None)
  out=subprocess.run([os.environ["TEST_UAC_EXE"]]+p["argv"][1:],env=e,capture_output=True)
  failure=(root/"failure").read_text() if (root/"failure").exists() else ""
  stdout=out.stdout
@@ -91,16 +76,9 @@ esac"#,
         );
         script(&bin, "vega", "printf '%s\\n' \"$*\" >> \"$HOME/mail\"");
         script(&bin, "gh", "echo '{}'");
-        let child = if hc { "t2" } else { "w1:p2" };
-        let tui = |p: &str| json!({"pane_id":p,"name":p,"agent":"codex","agent_status":"idle","cwd":root});
+        let child = "t2";
         let terminal = |p: &str| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":p,"name":p,"state":"live","pid":std::process::id(),"status":{"app":"codex","state":"idle"},"cwd":root});
         for (name, value) in [
-            ("panes", json!({"result":{"panes":[tui("w1:p1")]}})),
-            (
-                "agents",
-                json!({"result":{"agents":[tui("w1:p1"),tui("w1:p2")]}}),
-            ),
-            ("agent", json!({"result":{"agent":tui("w1:p2")}})),
             ("me", terminal("t1")),
             ("child", terminal("t2")),
             (
@@ -114,7 +92,7 @@ esac"#,
         ] {
             fs::write(root.join(format!("{name}.json")), value.to_string()).unwrap();
         }
-        let invoke = |args: &[&str], hc_caller: bool| {
+        let invoke = |args: &[&str]| {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_vega-uac"));
             cmd.args(args)
                 .current_dir(root)
@@ -123,29 +101,21 @@ esac"#,
                 .env("XDG_STATE_HOME", root.join("state"))
                 .env("XDG_CONFIG_HOME", root.join("config"))
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-                .env("FAKE_PID", std::process::id().to_string())
                 .env("VEGA_POST_HOST", "fixture")
                 .env("VEGA_POST_INBOX_ONLY", "fixture,io")
                 .env("TEST_UAC_EXE", env!("CARGO_BIN_EXE_vega-uac"))
                 .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env(
-                    if hc_caller {
-                        "HC_TERMINAL_ID"
-                    } else {
-                        "HERDR_PANE_ID"
-                    },
-                    if hc_caller { "t1" } else { "w1:p1" },
-                );
+                .env("HC_TERMINAL_ID", "t1");
             cmd.output().unwrap()
         };
         let call = |args: &[&str]| {
-            let out = invoke(args, hc);
+            let out = invoke(args);
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             assert!(
                 out.status.success(),
-                "{hc} {args:?}: {text}\n{}",
+                "{args:?}: {text}\n{}",
                 String::from_utf8_lossy(&out.stderr)
             );
             text
@@ -161,12 +131,12 @@ esac"#,
             .iter()
             .any(|a| a["pane"] == "t2"));
         assert!(json["grants"].is_array());
-        let bad = invoke(&["--json", "--bad"], hc);
+        let bad = invoke(&["--json", "--bad"]);
         assert_eq!(bad.status.code(), Some(2));
         let error: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
         assert_eq!(error["error"]["code"], "usage");
         let listing = call(&[]);
-        assert!(listing.contains("t2") && listing.contains("w1:p2"));
+        assert!(listing.contains("t2"));
         assert!(!listing.contains("remote/t9"));
         let status = call(&["status"]);
         assert!(status.contains("project:"));
@@ -176,9 +146,16 @@ esac"#,
         );
         assert!(!status.contains("parents and attention from this machine only"));
         assert!(call(&["adopt", child, "--headless"]).contains("told: yes"));
-        let other_child = if hc { "w1:p2" } else { "t2" };
-        let other_target = if hc { "herdr:w1:p2" } else { "hc:t2" };
-        assert!(call(&["adopt", other_target, "--headless"]).contains("told: yes"));
+        assert!(call(&["adopt", "hc:t2", "--headless"]).contains("told: yes"));
+        // A target of the removed herdr TUI is refused, never sent to hc.
+        let legacy = invoke(&["adopt", "herdr:w1:p2", "--headless"]);
+        assert!(!legacy.status.success());
+        assert!(
+            String::from_utf8_lossy(&legacy.stdout)
+                .contains("herdr TUI targets are no longer supported"),
+            "{}",
+            String::from_utf8_lossy(&legacy.stdout)
+        );
         assert!(call(&["park", child, "--bead", "decision-1"]).contains("parked:"));
         assert!(call(&["unpark", child]).contains("unparked:"));
         fs::rename(bin.join("bd"), bin.join("bd-off")).unwrap();
@@ -199,7 +176,7 @@ esac"#,
         let mail_before = fs::read(root.join("mail")).unwrap();
         for failure in ["old", "json", "mismatch", "exit", "timeout", "truncated"] {
             fs::write(root.join("failure"), failure).unwrap();
-            let out = invoke(&["adopt", "hc:io/t9"], hc);
+            let out = invoke(&["adopt", "hc:io/t9"]);
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(!out.status.success(), "{failure}: {text}");
             assert!(
@@ -212,7 +189,7 @@ esac"#,
         fs::remove_file(root.join("failure")).unwrap();
         target["name"] = "replacement-agent".into();
         fs::write(remote.join("remote.json"), target.to_string()).unwrap();
-        let changed = invoke(&["adopt", "hc:io/t9"], hc);
+        let changed = invoke(&["adopt", "hc:io/t9"]);
         let text = String::from_utf8_lossy(&changed.stdout);
         assert!(
             !changed.status.success()
@@ -230,7 +207,7 @@ esac"#,
             }
             fs::create_dir_all(dir.parent().unwrap()).unwrap();
             fs::write(&dir, "blocked").unwrap();
-            let out = invoke(&["adopt", "hc:io/t9"], hc);
+            let out = invoke(&["adopt", "hc:io/t9"]);
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(
                 !out.status.success()
@@ -260,7 +237,7 @@ esac"#,
                     .env("PATH", "/usr/bin:/bin")
                     .env("VEGA_POST_HOST", host)
                     .env("TEST_ADOPTED_MODE", mode)
-                    .env("TEST_ADOPTED_PARENT", if hc { "t1" } else { "w1:p1" })
+                    .env("TEST_ADOPTED_PARENT", "t1")
                     .output()
                     .unwrap();
                 assert!(
@@ -274,10 +251,7 @@ esac"#,
         check_readers("headed");
         assert_eq!(read_remote("modes")["mode"], "headed");
         assert_eq!(read_remote("parents")["host"], "fixture");
-        assert_eq!(
-            read_remote("parents")["parent"],
-            if hc { "t1" } else { "w1:p1" }
-        );
+        assert_eq!(read_remote("parents")["parent"], "t1");
         assert!(!remote.join("state/vega/parents/io_hc-7439").exists());
         assert!(!root.join("state/vega/parents/local_hc-7439").exists());
         assert!(call(&["adopt", "hc:io/t9", "--headless"]).contains("adopted: t9"));
@@ -316,7 +290,7 @@ esac"#,
         assert!(fs::read_to_string(root.join("mail"))
             .unwrap()
             .contains("post ask"));
-        let conflicting = invoke(&["hold", "hc:io/t7", "--machine", "deimos"], hc);
+        let conflicting = invoke(&["hold", "hc:io/t7", "--machine", "deimos"]);
         assert!(!conflicting.status.success());
         let error = String::from_utf8_lossy(&conflicting.stdout);
         assert!(
@@ -324,38 +298,15 @@ esac"#,
             "{error}"
         );
         for target in ["hc:io/worker", "io/worker"] {
-            let rejected = invoke(&["hold", target], hc);
+            let rejected = invoke(&["hold", target]);
             assert!(!rejected.status.success());
             let error = String::from_utf8_lossy(&rejected.stdout);
             assert!(error.contains("terminal ID, not a name"), "{error}");
         }
 
-        // A healthy caller in the other world cannot take over an unverifiable UAC.
-        let unavailable = if hc { "hc" } else { "herdr" };
-        let saved = bin.join("original-backend");
-        fs::rename(bin.join(unavailable), &saved).unwrap();
-        script(&bin, unavailable, "exit 1");
-        let refused = invoke(&["claim"], !hc);
-        assert!(!refused.status.success());
-        assert!(
-            String::from_utf8_lossy(&refused.stdout).contains("inventory_unavailable"),
-            "{}",
-            String::from_utf8_lossy(&refused.stdout)
-        );
-        fs::rename(saved, bin.join(unavailable)).unwrap();
-        assert!(
-            call(&["claim"]).contains("(you, already registered)"),
-            "refusal must preserve the owner"
-        );
+        assert!(call(&["claim"]).contains("(you, already registered)"));
         call(&["release"]);
-        script(&bin, if hc { "herdr" } else { "hc" }, "exit 1");
-        let partial = call(&["status"]);
-        assert!(partial.contains(child));
-        assert!(
-            !partial.contains(other_child),
-            "failed inventory is not proof of exit: {partial}"
-        );
-        script(&bin, if hc { "hc" } else { "herdr" }, "exit 1");
+        script(&bin, "hc", "exit 1");
         let saved_answer = call(&["answer", "decision-1", "still saved"]);
         assert!(saved_answer.contains("answered: decision-1"));
         assert!(saved_answer.contains("uac: unknown ("));

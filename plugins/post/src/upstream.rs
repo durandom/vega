@@ -1,8 +1,8 @@
 //! vegad's upstream check (docs/design/upgrade.md): is the vega checkout
 //! this host was installed from behind its upstream? A fetch at most once per
-//! 24 h, killed after 120 s, and herdr calls: all on this thread, never on the
+//! 24 h, killed after 120 s, and hc calls: all on this thread, never on the
 //! relay loop. Proposes once per upstream state, by mail to one agent pane in
-//! the checkout (the UAC first), else as a `$upgrade` workspace token.
+//! the checkout (the UAC first).
 
 use std::path::PathBuf;
 use std::thread;
@@ -13,9 +13,6 @@ use vega_onboard::upgrade::{self, Check, Install};
 
 /// How often the thread looks; the fetch has its own 24 h clock.
 const EVERY: Duration = Duration::from_secs(60);
-
-/// The token outlives two missed wakes, then herdr drops it.
-const TOKEN_TTL_MS: &str = "180000";
 
 /// The `Vega-From-Agent` of upgrade mail: a vega tool, no reply path.
 pub const AGENT: &str = "tool vega-upgrade";
@@ -44,8 +41,6 @@ pub fn spawn(tx: UnboundedSender<Event>, state: PathBuf) {
 struct Watch {
     /// The last state line logged: logged again only when it changes.
     said: String,
-    /// Workspaces that carry the `$upgrade` token.
-    tokens: Vec<String>,
 }
 
 impl Watch {
@@ -64,17 +59,14 @@ impl Watch {
                     &mut out,
                     "upgrade check: off (no install record; mise run install-cli writes it)".into(),
                 );
-                self.set_tokens(&[], "");
                 return out;
             }
             Some(Err(e)) => {
                 self.say(&mut out, format!("upgrade check: off ({e})"));
-                self.set_tokens(&[], "");
                 return out;
             }
             Some(Ok(i)) if i.deployed() => {
                 self.say(&mut out, "upgrade check: off (vega deploy target)".into());
-                self.set_tokens(&[], "");
                 return out;
             }
             Some(Ok(i)) => i,
@@ -95,26 +87,16 @@ impl Watch {
             }
         }
         if !c.pending() {
-            self.set_tokens(&[], "");
             save(&before, &c, state, &mut out);
             return out;
         }
-        let mut panes = match vega_herdr::herdr(&["pane", "list"]) {
-            Ok(v) => upgrade::panes(&v),
-            Err(f) => {
-                out.push(Event::Log(format!(
-                    "upgrade check: herdr pane list: {}",
-                    f.message
-                )));
+        let panes = match crate::terminals::hc_list() {
+            Ok(agents) => upgrade::panes(&serde_json::json!({"result":{"panes":agents}})),
+            Err(e) => {
+                out.push(Event::Log(format!("upgrade check: hc ls: {}", e.message)));
                 Vec::new()
             }
         };
-        match crate::terminals::hc_list() {
-            Ok(agents) => panes.extend(upgrade::panes(
-                &serde_json::json!({"result":{"panes":agents}}),
-            )),
-            Err(e) => out.push(Event::Log(format!("upgrade check: hc ls: {}", e.message))),
-        }
         let uac = match upgrade::uac_panes(
             &vega_herdr::state::project_uac_records(),
             &install.checkout,
@@ -133,20 +115,14 @@ impl Watch {
                 return out;
             }
         };
-        match upgrade::choose(&panes, &install.checkout, &uac) {
-            Some(p) => {
-                out.push(Event::Log(format!(
-                    "upgrade check: proposed to {} ({} behind)",
-                    p.id, c.behind
-                )));
-                out.push(Event::Mail(p.id.clone(), c.mail(&install)));
-                c.proposed = c.upstream.clone();
-                self.set_tokens(&[], "");
-            }
-            None => {
-                let ws = upgrade::workspaces(&panes, &install.checkout);
-                self.set_tokens(&ws, &c.token());
-            }
+        // Without an agent pane in the checkout the proposal waits.
+        if let Some(p) = upgrade::choose(&panes, &install.checkout, &uac) {
+            out.push(Event::Log(format!(
+                "upgrade check: proposed to {} ({} behind)",
+                p.id, c.behind
+            )));
+            out.push(Event::Mail(p.id.clone(), c.mail(&install)));
+            c.proposed = c.upstream.clone();
         }
         save(&before, &c, state, &mut out);
         out
@@ -174,36 +150,6 @@ impl Watch {
             }
             Err(e) => out.push(Event::Log(format!("upgrade check: {e}; next try in 24 h"))),
         }
-    }
-
-    /// Puts `token` on `ws` and clears it from the workspaces that had it.
-    fn set_tokens(&mut self, ws: &[String], token: &str) {
-        for w in self.tokens.iter().filter(|w| !ws.contains(w)) {
-            let _ = vega_herdr::herdr(&[
-                "workspace",
-                "report-metadata",
-                w,
-                "--source",
-                "vega:upgrade",
-                "--clear-token",
-                "upgrade",
-            ]);
-        }
-        let tok = format!("upgrade={token}");
-        for w in ws {
-            let _ = vega_herdr::herdr(&[
-                "workspace",
-                "report-metadata",
-                w,
-                "--source",
-                "vega:upgrade",
-                "--ttl-ms",
-                TOKEN_TTL_MS,
-                "--token",
-                &tok,
-            ]);
-        }
-        self.tokens = ws.to_vec();
     }
 }
 

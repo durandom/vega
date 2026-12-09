@@ -15,6 +15,26 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
+/// A core without terminals as `<home>/bin/hc`: it answers `terminal.list`
+/// with an empty inventory, fails every other call, and logs each method to
+/// `$HOME/hc-calls`. Never a real core.
+fn fake_hc(home: &Path) {
+    const HC: &str = r#"
+import json, os, sys
+request = json.loads(sys.stdin.readline())
+with open(os.path.join(os.environ['HOME'], 'hc-calls'), 'a') as f: f.write(request['method'] + '\n')
+if request['method'] != 'terminal.list': sys.exit(1)
+print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'terminals':[],'hidden_finished':0,'machines':[]}}), flush=True)
+"#;
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    let hc = home.join("bin").join("hc");
+    fs::write(&hc, format!("#!{}{HC}", py.trim())).unwrap();
+    fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
+}
 fn post(home: &Path, url: &str, args: &[&str]) -> Output {
     post_as(home, url, "a", args)
 }
@@ -63,7 +83,7 @@ fn quiesced(home: &Path, url: &str, host: &str, reason: &str) -> Server {
     quiesced_command(home, url, host, reason, &["relay", "--once"])
 }
 fn quiesced_command(home: &Path, url: &str, host: &str, reason: &str, args: &[&str]) -> Server {
-    let calls = fs::read(home.join("herdr-calls")).unwrap_or_default();
+    let calls = fs::read(home.join("hc-calls")).unwrap_or_default();
     let logfile = home.join("quiesced.log");
     let mut cmd = post_command(home, url, host, args);
     cmd.stdout(fs::File::create(&logfile).unwrap())
@@ -79,14 +99,13 @@ fn quiesced_command(home: &Path, url: &str, host: &str, reason: &str, args: &[&s
         child.0.try_wait().unwrap().is_none(),
         "cutover failure must stay alive"
     );
-    // Only the sidebar's identity-free labels (main.rs report_quiesced):
-    // herdr's lists and pane metadata, no project work.
-    let after = fs::read(home.join("herdr-calls")).unwrap_or_default();
+    // Only the inventory the cutover itself reads (terminals and the layout
+    // doc): no labels, no typing, no watcher, no project work.
+    let after = fs::read(home.join("hc-calls")).unwrap_or_default();
     let new = String::from_utf8_lossy(&after[calls.len()..]).into_owned();
     assert!(
         new.lines()
-            .all(|l| ["pane list", "workspace list", "tab list"].contains(&l)
-                || l.starts_with("pane report-metadata ")),
+            .all(|l| ["terminal.list", "doc.get"].contains(&l)),
         "quiesced daemon started project work: {new}"
     );
     assert!(
@@ -134,18 +153,7 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
     let home = tmp.path().canonicalize().unwrap();
     let home = home.as_path();
     fs::create_dir_all(home.join("bin")).unwrap();
-    fs::write(
-        home.join("bin/herdr"),
-        "#!/bin/sh\necho \"$*\" >> \"$HOME/herdr-calls\"\necho '{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(home.join("bin/herdr"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(home.join("bin").join("hc"), "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(
-        home.join("bin").join("hc"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    fake_hc(home);
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -223,7 +231,6 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
     // the first owner after its local migration has completed.
     let b = home.join("b");
     fs::create_dir_all(b.join("bin")).unwrap();
-    fs::copy(home.join("bin/herdr"), b.join("bin/herdr")).unwrap();
     fs::copy(home.join("bin/hc"), b.join("bin/hc")).unwrap();
     fs::copy(home.join("mappings.json"), b.join("mappings.json")).unwrap();
     let old_pin = json!({"project":"~/repo/.git","seat":"s","lane":"l","tier":"t","model":null,"at":3,"expires":1});
@@ -821,18 +828,7 @@ fn rekey_journals_a_new_generation_replays_and_rolls_back() {
     let home = tmp.path().canonicalize().unwrap();
     let home = home.as_path();
     fs::create_dir_all(home.join("bin")).unwrap();
-    fs::write(
-        home.join("bin/herdr"),
-        "#!/bin/sh\necho \"$*\" >> \"$HOME/herdr-calls\"\necho '{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(home.join("bin/herdr"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(home.join("bin").join("hc"), "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(
-        home.join("bin").join("hc"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    fake_hc(home);
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

@@ -322,11 +322,11 @@ fn my_pane() -> Result<String, Failure> {
 
 /// Whether the owner works in this pane: no parent, or a headed child.
 fn owner_works_here(pane: &str) -> bool {
-    let terminal = if vega_herdr::pane::is_hc_id(pane) {
-        vega_herdr::Terminal::Hc(pane.into())
-    } else {
-        vega_herdr::Terminal::Herdr(pane.into())
-    };
+    // A pane id of the removed herdr TUI names no live terminal.
+    if !vega_herdr::pane::is_hc_id(pane) {
+        return false;
+    }
+    let terminal = vega_herdr::Terminal::Hc(pane.into());
     let Ok(a) = terminal.agent() else {
         return false;
     };

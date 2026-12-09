@@ -5,11 +5,11 @@ vega notify info|action|urgent "<project>: <what> -> <pane>"
 vega notify [list]                   Open asks from every available host
 vega notify resolve [<host>=<id> | --key <key> | --pane <pane>]
 vega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder
-vega notify test <channel>          Probe local toast or macos delivery
+vega notify test <channel>          Probe local macos delivery
 
 Defaults: pane = caller, project = checkout, key = <project>/<pane>.
 One sentence, at most 120 characters. Never include secrets.
-notify.toml controls levels, channels, reminders and quiet hours. No config uses toast only.
+notify.toml controls levels, channels, reminders and quiet hours. No config uses toast only (unavailable under hc: notes stay in the inbox).
 Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.
 
 Examples:

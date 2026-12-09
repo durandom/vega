@@ -7,7 +7,7 @@
 //! No I/O here: the relay passes the text, the clock and token-burn's reset.
 
 use vega_herdr::state::Quota;
-use vega_transcript::{civil, one_line, truncate, Entry, Role};
+use vega_transcript::{civil, one_line, truncate};
 
 /// Characters of the error kept in the record.
 const ERROR_MAX: usize = 160;
@@ -98,12 +98,6 @@ pub fn classify(text: &str) -> Option<Abort> {
         error: truncate(&flat, ERROR_MAX),
         reset: reset.filter(|_| exhausted),
     })
-}
-
-/// The abort a session log ended on: its last entry is an error.
-pub fn from_entries(entries: &[Entry]) -> Option<Abort> {
-    let last = entries.last().filter(|e| e.role == Role::Error)?;
-    classify(&last.text)
 }
 
 /// The abort at the end of a screen: the last lines above the input box
@@ -391,23 +385,6 @@ mod tests {
         assert_eq!(resolve(abort(CLAUDE_CREDITS), now, off, None).resets, None);
         // Transient: retry soon, no reset.
         assert_eq!(resolve(abort(CLAUDE_RATE), now, off, Some(60)).resets, None);
-    }
-
-    #[test]
-    fn the_session_log_counts_only_when_it_ends_on_the_error() {
-        let e = |role, text: &str| Entry {
-            role,
-            time: None,
-            text: text.into(),
-        };
-        let ended = [e(Role::User, "fix it"), e(Role::Error, CLAUDE_OVERLOADED)];
-        assert!(from_entries(&ended).is_some_and(|a| a.transient));
-        let recovered = [
-            e(Role::Error, CLAUDE_OVERLOADED),
-            e(Role::Assistant, "Done."),
-        ];
-        assert_eq!(from_entries(&recovered), None);
-        assert_eq!(from_entries(&[e(Role::Error, "Prompt is too long")]), None);
     }
 
     #[test]

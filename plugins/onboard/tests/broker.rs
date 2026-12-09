@@ -7,11 +7,11 @@ fn home_uses_endpoint_configuration_instead_of_tailscale_for_vegad() {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     let config = root.path().join("config/vega");
-    let data = root.path().join("data/vega/herdr-plugin");
+    let state = root.path().join("state/vega");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
-    fs::create_dir_all(&data).unwrap();
-    fs::write(data.join("herdr-plugin.toml"), "").unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("vegad.env"), "VEGA_POST_HOST=testhost\n").unwrap();
     let tailscale = bin.join("tailscale");
     fs::write(&tailscale, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&tailscale, fs::Permissions::from_mode(0o755)).unwrap();

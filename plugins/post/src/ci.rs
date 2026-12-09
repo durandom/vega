@@ -26,28 +26,20 @@ pub type Live = Arc<Mutex<LiveState>>;
 #[derive(Default)]
 pub struct LiveState {
     pub panes: HashSet<String>,
-    pub herdr: bool,
     pub hc: bool,
 }
 
 impl LiveState {
-    pub fn snapshot(&mut self, panes: impl Iterator<Item = String>, hc: bool) {
-        self.panes.retain(|p| crate::terminals::is_hc(p) != hc);
+    pub fn snapshot(&mut self, panes: impl Iterator<Item = String>) {
+        self.panes.retain(|p| !crate::terminals::is_hc(p));
         self.panes.extend(panes);
-        if hc {
-            self.hc = true;
-        } else {
-            self.herdr = true;
-        }
+        self.hc = true;
     }
 
+    /// An old pane id is never alive: its watch is stale.
     fn alive(&self, pane: &str) -> bool {
-        let known = if crate::terminals::is_hc(pane) {
-            self.hc
-        } else {
-            self.herdr
-        };
-        !known || self.panes.contains(crate::terminals::bare(pane))
+        crate::terminals::is_hc(pane)
+            && (!self.hc || self.panes.contains(crate::terminals::bare(pane)))
     }
 }
 
@@ -89,15 +81,14 @@ pub fn spawn(tx: UnboundedSender<Event>, live: Live) {
 mod tests {
     use super::*;
     #[test]
-    fn unknown_backend_stays_live_until_its_own_snapshot() {
+    fn terminals_stay_live_until_the_first_snapshot_and_old_pane_ids_never_are() {
         let mut live = LiveState::default();
-        live.snapshot(["w1:p1".into()].into_iter(), false);
         assert!(live.alive("t7"));
-        live.snapshot(["t7".into()].into_iter(), true);
-        live.snapshot(std::iter::empty(), false);
-        assert!(live.alive("hc:t7"));
         assert!(!live.alive("w1:p1"));
-        live.snapshot(std::iter::empty(), true);
+        live.snapshot(["t7".into()].into_iter());
+        assert!(live.alive("hc:t7"));
+        assert!(!live.alive("t8"));
+        live.snapshot(std::iter::empty());
         assert!(!live.alive("t7"));
     }
 }

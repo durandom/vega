@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 /// The external tools, overridable for tests: `VEGA_GATE_GIT` (the shim sets
 /// it to the real git, so the gate's own git calls skip the shim),
-/// `VEGA_GATE_BD`, `VEGA_GATE_VEGA`, `VEGA_GATE_HERDR`.
+/// `VEGA_GATE_BD`, `VEGA_GATE_VEGA`.
 pub fn tool(name: &str) -> String {
     let var = format!("VEGA_GATE_{}", name.to_ascii_uppercase());
     std::env::var(var)

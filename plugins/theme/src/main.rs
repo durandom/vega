@@ -227,12 +227,7 @@ fn home(env: &Env) -> Result<(), Failure> {
                 Current::Error(e) => format!("error: {e}"),
                 _ if due.is_some_and(|d| s.drift(d)) => {
                     drift += 1;
-                    match s.read_only {
-                        Some(owner) => {
-                            format!("drift, read-only ({owner}): set [theme] auto_switch = true")
-                        }
-                        None => "drift".into(),
-                    }
+                    "drift".into()
                 }
                 _ => "ok".into(),
             }

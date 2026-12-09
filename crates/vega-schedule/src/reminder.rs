@@ -30,7 +30,7 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
     },
-    /// A herdr agent name on this host, resolved at each firing.
+    /// An agent name on this host, resolved at each firing.
     Name { name: String },
     /// The project's UAC, resolved at each firing.
     Uac { project: String },

@@ -175,45 +175,21 @@ fn session_log(terminal: &vega_herdr::Terminal) -> Result<String, Failure> {
             "run in the Uber-UAC terminal with its harness session environment intact",
         )
     };
-    let (kind, session, cwd) = match terminal {
-        vega_herdr::Terminal::Hc(_) => {
-            let (kind, session) = [
-                (vega_transcript::Kind::Claude, "CLAUDE_CODE_SESSION_ID"),
-                (vega_transcript::Kind::Codex, "CODEX_THREAD_ID"),
-            ]
-            .into_iter()
-            .find_map(|(kind, key)| {
-                std::env::var(key)
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| (kind, s))
-            })
-            .ok_or_else(|| unknown("harness session identity is unavailable".into()))?;
-            let a = terminal.agent()?;
-            (
-                kind,
-                Some(session),
-                a["cwd"].as_str().unwrap_or("").to_string(),
-            )
-        }
-        vega_herdr::Terminal::Herdr(_) => {
-            let v = vega_herdr::herdr_local(&["pane", "current", "--current"])?;
-            let pane = &v["result"]["pane"];
-            if pane["agent"] != "claude" {
-                return Err(unknown(format!(
-                    "this pane runs {}, not claude",
-                    pane["agent"]
-                )));
-            }
-            let session = pane["agent_session"]["value"].as_str();
-            let cwd = pane["cwd"].as_str().unwrap_or("");
-            (
-                vega_transcript::Kind::Claude,
-                session.map(String::from),
-                cwd.to_string(),
-            )
-        }
-    };
+    let (kind, session) = [
+        (vega_transcript::Kind::Claude, "CLAUDE_CODE_SESSION_ID"),
+        (vega_transcript::Kind::Codex, "CODEX_THREAD_ID"),
+    ]
+    .into_iter()
+    .find_map(|(kind, key)| {
+        std::env::var(key)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|s| (kind, s))
+    })
+    .ok_or_else(|| unknown("harness session identity is unavailable".into()))?;
+    let a = terminal.agent()?;
+    let session = Some(session);
+    let cwd = a["cwd"].as_str().unwrap_or("").to_string();
     let home = std::env::var_os("HOME").ok_or_else(|| unknown("no HOME".into()))?;
     let path = vega_transcript::locate(kind, session.as_deref(), &cwd, Path::new(&home))
         .map_err(|e| unknown(format!("session log not found: {e:?}")))?;

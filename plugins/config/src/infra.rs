@@ -49,20 +49,19 @@ const fn c(
 use Level::{Optional, Required};
 
 /// Required first; the order of the views.
-pub const COMPONENTS: [Component; 26] = [
+pub const COMPONENTS: [Component; 25] = [
     c("mise", Required, "mise run install-cli, mise run check", "install mise: https://mise.jdx.dev/installing-mise.html"),
     c("cargo", Required, "building vega (toolchain pinned in rust-toolchain.toml)", "install rustup: https://rustup.rs"),
     c("git", Required, "clone, upgrade, worktrees (>= 2.54: the wt-guard hook)", "install git with the OS package manager"),
     c("vega", Required, "every vega <plugin> call", "mise run install-cli in the vega checkout; put ~/.local/bin on PATH"),
     c("agent", Required, "the coding agents vega runs and configures", "install Claude Code, Codex or pi and start it once"),
     c("cargo-target", Optional, "bounded local Cargo deps directory", "run mise run target-sweep in the vega checkout after builds finish; see docs/design/build-cache.md"),
-    c("vegad-start", Optional, "no old vegad login job (herdr-app and the TUI start vegad)", "vega post relay install removes it; runtime status: vega post relay status"),
+    c("vegad-start", Optional, "no old vegad login job (herdr-app starts vegad)", "vega post relay install removes it; runtime status: vega post relay status"),
     c("hc", Optional, "hc terminals, agent labels and the herdr-app backend", "install herdr-core (hc): https://github.com/herdrdev/herdr-core"),
     c("herdr-app", Optional, "vega-sidebar sidebar and vega-inbox decisions; apply the herdr-app config group", "install herdr-app, then vega config apply herdr-app"),
     c("python3", Optional, "herdr-app vega badge file reader and layout maintenance", "install Python 3 with the OS package manager"),
-    c("herdr", Optional, "legacy backend: agents in panes", "install herdr: https://github.com/herdrdev/herdr"),
     c("chezmoi", Optional, "vega config apply writes every unit", "drop vega's targets from the dotfiles; vega config lists them"),
-    c("wt", Optional, "vega mux spawn --worktree with worktrunk (else herdr worktrees)", "install worktrunk (wt)"),
+    c("wt", Optional, "vega mux spawn --worktree with worktrunk", "install worktrunk (wt)"),
     c("dcg", Optional, "recommended: destructive command protection before shell execution", "mise run install-dcg in the vega checkout (pinned 0.16.0); vega config diff claude.settings codex.hooks pi.dcg, then apply those units; dcg doctor --strict"),
     c("bd", Optional, "beads: UAC decisions, the bd shim", "install beads: https://github.com/gastownhall/beads"),
     c("gh", Optional, "vega ci for GitHub, the gh shim", "install gh: https://cli.github.com, then gh auth login"),
@@ -91,11 +90,10 @@ pub struct Probe {
     pub cargo_target: Option<PathBuf>,
 }
 
-const VARS: [&str; 5] = [
+const VARS: [&str; 4] = [
     "VEGA_NATS_URL",
     "VEGA_TOKEN_BURN",
     "VEGA_BD_REMOTE",
-    "HERDR_BIN_PATH",
     "VEGA_SKILLS_ENGINE",
 ];
 
@@ -507,10 +505,6 @@ pub fn check(p: &Probe, ctx: &Ctx) -> Vec<Row> {
                 "cargo-target" => cargo_target(p.cargo_target.as_deref(), 50_000),
                 "git" => git(p),
                 "dcg" => dcg(p),
-                "herdr" => match p.var("HERDR_BIN_PATH") {
-                    Some(b) if Path::new(b).is_file() => (true, "ok".into()),
-                    _ => bin(p, "herdr"),
-                },
                 "agent" => agent(p),
                 "chezmoi" => chezmoi(p, ctx),
                 "nats" => nats(p),
@@ -718,7 +712,7 @@ mod tests {
     fn bare_home_misses_everything_with_a_next_step() {
         let (_d, p, ctx) = setup(&[]);
         let rows = check(&p, &ctx);
-        assert_eq!(summary(&rows), "required 0/5, optional 3/21");
+        assert_eq!(summary(&rows), "required 0/5, optional 3/20");
         // chezmoi absent is fine: nothing manages vega's targets.
         assert!(row(&rows, "chezmoi").ok);
         for r in rows.iter().filter(|r| !r.ok) {
@@ -732,7 +726,7 @@ mod tests {
 
     #[test]
     fn outside_user_core_is_complete_without_estate_services() {
-        let (_d, p, ctx) = setup(&["mise", "cargo", "git", "vega", "herdr", "gh"]);
+        let (_d, p, ctx) = setup(&["mise", "cargo", "git", "vega", "gh"]);
         fs::create_dir_all(p.env.home.join(".claude")).unwrap();
         let rows = check(&p, &ctx);
         assert!(rows
@@ -839,14 +833,9 @@ mod tests {
     }
 
     #[test]
-    fn shims_and_npx_and_herdr_bin_path() {
-        let (d, mut p, ctx) = setup(&["npx"]);
-        let herdr = d.path().join("herdr-real");
-        fake(d.path(), "herdr-real", "exit 0");
-        p.vars
-            .insert("HERDR_BIN_PATH".into(), herdr.display().to_string());
+    fn shims_and_npx() {
+        let (_d, p, ctx) = setup(&["npx"]);
         let r = check(&p, &ctx);
-        assert!(row(&r, "herdr").ok);
         assert_eq!(row(&r, "skills.sh").state, "ok: npx skills");
     }
 

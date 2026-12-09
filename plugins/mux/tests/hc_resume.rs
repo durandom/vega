@@ -106,10 +106,6 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
         ("renice", "#!/bin/sh\n"),
         ("hc", include_str!("fixtures/hc.py")),
         ("herdr-app", include_str!("fixtures/app.py")),
-        (
-            "herdr",
-            "#!/bin/sh\necho '{\"error\":{\"code\":\"agent_not_found\"}}'\nexit 1\n",
-        ),
     ] {
         fs::write(bin.join(name), text).unwrap();
         fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
@@ -158,7 +154,10 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     for ((t, line), (et, tail)) in typed.iter().zip(expect) {
         assert_eq!(t, et);
         assert!(line.starts_with(&format!("cd {cwd} && ")), "{line}");
-        assert!(line.contains(" HERDR_PANE_ID='' "), "recorded env: {line}");
+        assert!(
+            line.contains(" GIT_SSH_COMMAND='ssh -o BatchMode=yes' "),
+            "recorded env: {line}"
+        );
         assert!(line.ends_with(tail), "{line}");
         assert!(!line.contains("task"), "the brief is not resent: {line}");
     }

@@ -1,5 +1,5 @@
 //! `vega browser` against fakes: a fake agent-browser (`VEGA_AGENT_BROWSER_BIN`),
-//! a fake `ps`, `herdr` and `hc` on PATH, a fake Chromium that starts the
+//! a fake `ps` and `hc` on PATH, a fake Chromium that starts the
 //! in-test DevTools responder, and temp homes. Nothing real is started.
 
 use std::fs;
@@ -130,16 +130,6 @@ esac
     fs::write(f.path("ps"), "").unwrap();
     // ps: the table under test, from a file.
     script(&f.bin.join("ps"), r#"cat "$VEGA_FIX/ps" 2>/dev/null"#);
-    // herdr: pane list from a file (`{"pane_id":"w1:p2"}` lines).
-    script(
-        &f.bin.join("herdr"),
-        r#"
-case "$*" in
-  "pane list") printf '{"result":{"panes":[%s]}}\n' "$(cat "$VEGA_FIX/herdr-panes" 2>/dev/null)" ;;
-  *) exit 9 ;;
-esac
-"#,
-    );
     // hc: one JSON-RPC reply per stdin line, by terminal id.
     script(
         &f.bin.join("hc"),
@@ -181,10 +171,6 @@ fn ours_line(f: &Fix) -> String {
         f.port,
         f.home.join(".local/share/vega-chromium").display()
     )
-}
-
-fn herdr_panes(f: &Fix, panes: &str) {
-    fs::write(f.path("herdr-panes"), panes).unwrap();
 }
 
 fn hostname() -> String {
@@ -237,7 +223,6 @@ fn run(f: &Fix, args: &[&str], env: &[(&str, String)]) -> Output {
         .env_remove("CDP_PROFILE")
         .env_remove("AGENT_BROWSER_SESSION")
         .env_remove("AGENT_BROWSER_AUTO_CONNECT")
-        .env_remove("HERDR_PANE_ID")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID")
@@ -933,7 +918,6 @@ fn ab_never_runs_without_a_verified_browser_endpoint() {
 fn launch_runs_a_throwaway_and_cleanup_closes_it() {
     let f = fix();
     let port = free_port();
-    herdr_panes(&f, r#"{"pane_id":"w1:p2"}"#);
     let o = run(
         &f,
         &[
@@ -944,7 +928,7 @@ fn launch_runs_a_throwaway_and_cleanup_closes_it() {
             "--port",
             &port.to_string(),
         ],
-        &[("HERDR_PANE_ID", "w1:p2".into())],
+        &[("HC_TERMINAL_ID", "t1".into())],
     );
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     let profile = f.tmp.join("tmp/agent-browser-fb-profile");
@@ -966,7 +950,7 @@ fn launch_runs_a_throwaway_and_cleanup_closes_it() {
         "{argv}"
     );
     assert!(lines_of(&f, "ab-argv").contains(&format!("--session fb connect {port}")));
-    assert!(records(&f)["fb"]["pane"] == "w1:p2");
+    assert!(records(&f)["fb"]["pane"] == "t1");
 
     let o = run(
         &f,
@@ -1029,20 +1013,12 @@ fn ls_merges_sessions_records_and_processes() {
         .unwrap()
         .as_secs() as i64;
     fs::write(f.path("sessions"), "s-live\ns-stale-idle\ns-un\n").unwrap();
-    herdr_panes(&f, r#"{"pane_id":"w1:p2"},{"pane_id":"t1"}"#);
-    record(&f, "s-live", Some("w1:p2"), &host, now - 60, now - 30);
-    record(
-        &f,
-        "s-stale-pane",
-        Some("w1:p9"),
-        &host,
-        now - 7200,
-        now - 60,
-    );
+    record(&f, "s-live", Some("t1"), &host, now - 60, now - 30);
+    record(&f, "s-stale-pane", Some("t9"), &host, now - 7200, now - 60);
     record(
         &f,
         "s-stale-idle",
-        Some("w1:p2"),
+        Some("t1"),
         &host,
         now - 3 * 86400,
         now - 2 * 86400,
@@ -1073,7 +1049,7 @@ fn ls_merges_sessions_records_and_processes() {
         .unwrap_or_else(|| panic!("{text}"));
     assert_eq!(
         live.split(',').take(5).collect::<Vec<_>>(),
-        ["  s-live", "live", "w1:p2", host.as_str(), "vega-browser"]
+        ["  s-live", "live", "t1", host.as_str(), "vega-browser"]
     );
     for (session, state) in [
         ("s-stale-pane", "stale"),
@@ -1109,7 +1085,7 @@ fn ls_merges_sessions_records_and_processes() {
     let live = sessions.iter().find(|s| s["session"] == "s-live").unwrap();
     for (k, want) in [
         ("state", "live"),
-        ("pane", "w1:p2"),
+        ("pane", "t1"),
         ("host", host.as_str()),
         ("project", "vega-browser"),
     ] {
@@ -1189,8 +1165,7 @@ fn ls_survives_a_missing_agent_browser() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    record(&f, "s-live", Some("w1:p2"), &hostname(), now - 60, now - 60);
-    herdr_panes(&f, r#"{"pane_id":"w1:p2"}"#);
+    record(&f, "s-live", Some("t1"), &hostname(), now - 60, now - 60);
     let o = run(
         &f,
         &["ls", "--json"],
@@ -1260,13 +1235,12 @@ fn gc_closes_only_daemons_of_dead_local_owners() {
         "s-dead\ns-live\ns-hc-dead\ns-far\ns-none\ns-unrecorded\n",
     )
     .unwrap();
-    herdr_panes(&f, r#"{"pane_id":"w1:p2"}"#);
-    record(&f, "s-dead", Some("w1:p9"), &host, now - 7200, now - 60);
-    record(&f, "s-live", Some("w1:p2"), &host, now - 60, now - 60);
+    record(&f, "s-dead", Some("t9"), &host, now - 7200, now - 60);
+    record(&f, "s-live", Some("t1"), &host, now - 60, now - 60);
     record(&f, "s-hc-dead", Some("t9"), &host, now - 60, now - 60);
-    record(&f, "s-far", Some("w1:p2"), "otherhost", now - 60, now - 60);
+    record(&f, "s-far", Some("t1"), "otherhost", now - 60, now - 60);
     record(&f, "s-none", None, &host, now - 60, now - 60);
-    record(&f, "s-ghost", Some("w1:p2"), &host, now - 60, now - 60);
+    record(&f, "s-ghost", Some("t1"), &host, now - 60, now - 60);
 
     let workers: Vec<_> = ["s-dead", "s-hc-dead"]
         .into_iter()
@@ -1294,7 +1268,7 @@ fn gc_closes_only_daemons_of_dead_local_owners() {
     assert!(o.status.success(), "{}", out(&o));
     let text = out(&o);
     assert!(
-        text.contains("closed s-dead (owner pane w1:p9 is gone)"),
+        text.contains("closed s-dead (owner pane t9 is gone)"),
         "{text}"
     );
     assert!(
@@ -1320,18 +1294,23 @@ fn gc_keeps_sessions_when_liveness_is_unknown() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let _unknown = daemon_socket(&f, "s-herdr-down");
-    fs::remove_file(f.bin.join("herdr")).unwrap(); // no herdr: liveness unknown
-    record(&f, "s-herdr-down", Some("w1:p2"), &host, now - 60, now - 60);
+    let _unknown = daemon_socket(&f, "s-hc-down");
+    let _legacy = daemon_socket(&f, "s-legacy");
+    fs::remove_file(f.bin.join("hc")).unwrap(); // no hc: liveness unknown
+    record(&f, "s-hc-down", Some("t1"), &host, now - 60, now - 60);
+    // A stored owner from the removed herdr TUI is unknown, never proof of death.
+    record(&f, "s-legacy", Some("w1:p2"), &host, now - 60, now - 60);
     let o = run(&f, &["gc"], &[]);
     assert!(o.status.success(), "{}", out(&o));
-    assert!(
-        out(&o).contains("kept s-herdr-down: unknown"),
-        "{}",
-        out(&o)
-    );
+    for kept in ["s-hc-down", "s-legacy"] {
+        assert!(
+            out(&o).contains(&format!("kept {kept}: unknown")),
+            "{}",
+            out(&o)
+        );
+        assert!(records(&f).get(kept).is_some());
+    }
     assert!(lines_of(&f, "ab-argv").is_empty());
-    assert!(records(&f).get("s-herdr-down").is_some());
 }
 
 #[test]
@@ -1343,7 +1322,7 @@ fn gc_only_releases_dev_bindings_with_a_matching_dead_local_owner() {
     let session = serde_json::json!({
         "project": "fixture",
         "generation": "/devtools/browser/expired",
-        "pane": "w1:p9",
+        "pane": "t9",
         "active": 1,
         "next": 2,
         "tabs": {"1": {"target": "fixture", "port": 0}}
@@ -1357,10 +1336,9 @@ fn gc_only_releases_dev_bindings_with_a_matching_dead_local_owner() {
         .to_string(),
     )
     .unwrap();
-    herdr_panes(&f, r#"{"pane_id":"w1:p2"}"#);
     let host = hostname();
-    record(&f, "dev-dead", Some("w1:p9"), &host, 1, 2);
-    record(&f, "dev-transferred", Some("w1:p2"), &host, 1, 2);
+    record(&f, "dev-dead", Some("t9"), &host, 1, 2);
+    record(&f, "dev-transferred", Some("t1"), &host, 1, 2);
     let output = run(&f, &["gc"], &[]);
     assert!(output.status.success(), "{output:?}");
     let current: Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
@@ -1374,7 +1352,7 @@ fn legacy_disconnect_requires_current_ownerless_socket_identity() {
     fs::write(f.path("sessions"), "ownerless\nprotected\n").unwrap();
     let old = daemon_socket(&f, "ownerless");
     let protected = daemon_socket(&f, "protected");
-    record(&f, "protected", Some("w1:p2"), "remote", 1, 2);
+    record(&f, "protected", Some("t1"), "remote", 1, 2);
     let args = ["gc", "--dry-run"];
     let dry = run(&f, &args, &[]);
     assert!(dry.status.success(), "{dry:?}");
@@ -1403,7 +1381,7 @@ fn legacy_disconnect_requires_current_ownerless_socket_identity() {
     let current = identity(&out(&run(&f, &args, &[])));
     assert_ne!(current, reviewed);
 
-    record(&f, "ownerless", Some("w1:p2"), &hostname(), 1, 2);
+    record(&f, "ownerless", Some("t1"), &hostname(), 1, 2);
     let rejected = run(
         &f,
         &["disconnect", "ownerless", "--identity", &current],
@@ -1440,7 +1418,7 @@ fn close_closes_one_session_on_request() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    record(&f, "s1", Some("w1:p2"), &hostname(), now, now);
+    record(&f, "s1", Some("t1"), &hostname(), now, now);
     let o = run(&f, &["close", "s1"], &[]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(out(&o).trim(), "closed: s1");

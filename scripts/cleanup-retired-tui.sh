@@ -7,3 +7,5 @@ for plugin in board open; do
         rm -f "$dir/vega-$plugin"
     done
 done
+# The herdr passthrough shim left the workspace with the TUI backend.
+rm -f "$HOME/.local/share/vega/shims/bin/herdr"

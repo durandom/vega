@@ -79,7 +79,7 @@ pub fn spawn(
         policy.record(&selection, Some(&cwd))?;
     }
     // Space IDs belong to the local app; they do not identify remote spaces.
-    let mut space = if let Some(Terminal::Hc(p)) = &own.as_ref().filter(|_| machine().is_none()) {
+    let mut space = if let Some(Terminal::Hc(p)) = own.as_ref().filter(|_| machine().is_none()) {
         hc_local(&["get", p])?["labels"]["herdr.space"]
             .as_str()
             .map(String::from)
@@ -231,9 +231,6 @@ pub fn spawn(
             launch_env.insert(k.into(), v.into());
         }
     }
-    // hc can set but not unset: mask inherited TUI identity; consumers must ignore empty values.
-    launch_env.insert("HERDR_PANE_ID".into(), "".into());
-    launch_env.insert("HERDR_SOCKET_PATH".into(), "".into());
     for var in vars {
         if let Some((k, v)) = var.split_once('=') {
             launch_env.insert(k.into(), v.into());
@@ -288,8 +285,8 @@ pub fn spawn(
         serde_json::json!({
             "argv":args, "env":launch_env, "labels":labels, "cwd":cwd,
             "name":name, "on":machine(), "outlive_parent":true, "die_with_parent":false,
-            "no_parent":no_parent || !matches!(own, Some(Terminal::Hc(_))),
-            "caller":own.as_ref().and_then(|t| match t { Terminal::Hc(p) => Some(p), _ => None }),
+            "no_parent":no_parent || own.is_none(),
+            "caller":own.as_ref().map(|Terminal::Hc(p)| p),
             "wait":false, "keep":remote_placement.is_some(),
         }),
         std::time::Duration::from_secs(30),
@@ -410,7 +407,7 @@ pub fn spawn(
         println!("prompt: passed to harness at launch; use show to inspect startup");
     }
     let ledger = vega_herdr::resets::read().unwrap_or_default();
-    // Route facts for the spawned model, as the herdr spawn shows them.
+    // Route facts for the spawned model.
     let route = selection.model.as_deref().and_then(|m| {
         let resolved = vega_lanista::routes::resolve_facts(m, vega_lanista::seats::DEFAULT_SEAT);
         resolved.report();

@@ -5,13 +5,9 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::Duration;
-
-use serde_json::Value;
 
 use crate::git::git;
 use crate::segments::{Kind, Segment};
-use crate::{run_ok, tool};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Author {
@@ -42,8 +38,8 @@ impl Author {
     }
 }
 
-/// The pushing pane's kind and model: herdr's view of the pane, its model
-/// from the agent's session log. Ok(None) outside herdr.
+/// The pushing terminal's kind and model: hc's view of the terminal, its model
+/// from the agent's session log. None outside hc.
 pub fn from_pane() -> Option<(String, Option<String>)> {
     if let Some((vega_herdr::pane::Backend::Hc, pane)) = crate::terminal::own().ok()? {
         let info = crate::terminal::get(&pane).ok()?;
@@ -63,27 +59,7 @@ pub fn from_pane() -> Option<(String, Option<String>)> {
         });
         return Some((kind, model));
     }
-    std::env::var("HERDR_PANE_ID")
-        .ok()
-        .filter(|p| !p.is_empty())?;
-    let out = run_ok(
-        &tool("herdr"),
-        &["pane", "current", "--current"],
-        None,
-        Some(Duration::from_secs(5)),
-    )
-    .ok()?;
-    let v: Value = serde_json::from_str(&out).ok()?;
-    let pane = v.pointer("/result/pane")?;
-    let kind = pane.get("agent").and_then(Value::as_str)?.to_string();
-    let session = pane.pointer("/agent_session/value").and_then(Value::as_str);
-    let cwd = pane.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let model = vega_transcript::Kind::from_herdr(&kind).and_then(|k| {
-        let home = std::env::var_os("HOME")?;
-        let log = vega_transcript::locate(k, session, cwd, Path::new(&home)).ok()?;
-        last_model(&log)
-    });
-    Some((kind, model))
+    None
 }
 
 /// The last `"model":"<id>"` in the tail of a session log (Claude replies and

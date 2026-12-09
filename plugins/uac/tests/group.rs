@@ -1,4 +1,4 @@
-//! Exercise the actual CLI with a local-only herdr and an unreachable broker.
+//! Exercise the actual CLI with a local-only hc and an unreachable broker.
 #![cfg(unix)]
 
 use serde_json::json;
@@ -35,31 +35,30 @@ fn group_cli_claims_members_and_lists_only_group_agents_with_project() {
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(
-        bin.join("herdr"),
+        bin.join("hc"),
         r#"#!/bin/sh
-case "$1 $2" in
-  'pane list') cat "$HOME/panes.json" ;;
-  'pane process-info') printf '{"result":{"process_info":{"shell_pid":%s}}}' "$FAKE_PID" ;;
-  'machine list') echo '[]' ;;
-  'agent list') cat "$HOME/agents.json" ;;
-  'workspace list') echo '{"result":{"workspaces":[]}}' ;;
-  'tab list') echo '{"result":{"tabs":[]}}' ;;
-  *) echo '{"result":{}}' ;;
-esac
+exec /usr/bin/python3 -c '
+import json,os,sys
+from pathlib import Path
+r=json.loads(sys.stdin.readline()); root=Path(os.environ["HOME"])
+v=json.loads((root/"hc.json").read_text())
+if r["method"]=="terminal.get":
+ v=[t for t in v["terminals"] if t["address"]==r["params"]["terminal"]][0]
+else:
+ assert r["method"]=="terminal.list"
+print(json.dumps({"jsonrpc":"2.0","id":r["id"],"result":v}))
+'
 "#,
     )
     .unwrap();
-    fs::set_permissions(bin.join("herdr"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(bin.join("hc"), fs::Permissions::from_mode(0o755)).unwrap();
+    let terminals: Vec<_> = [("t1", "coord"), ("t2", "service"), ("t3", "web"), ("t4", "unrelated")]
+        .into_iter()
+        .map(|(pane, name)| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":pane,"name":name,"state":"live","pid":std::process::id(),"status":{"app":"codex","state":"idle"},"cwd":home.join(name)}))
+        .collect();
     fs::write(
-        home.join("panes.json"),
-        json!({"result":{"panes":[{"pane_id":"uac","agent":"codex","cwd":home.join("coord")}]}})
-            .to_string(),
-    )
-    .unwrap();
-    let agents: Vec<_> = ["coord", "service", "web", "unrelated"].into_iter().map(|name| json!({"pane_id":if name == "coord" {"uac"} else {name},"cwd":home.join(name),"name":name,"agent_status":"idle"})).collect();
-    fs::write(
-        home.join("agents.json"),
-        json!({"result":{"agents":agents}}).to_string(),
+        home.join("hc.json"),
+        json!({"hidden_finished":0,"machines":[],"terminals":terminals}).to_string(),
     )
     .unwrap();
     let call = |args: &[&str]| {
@@ -71,8 +70,7 @@ esac
             .env("XDG_STATE_HOME", home.join("state"))
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("HERDR_PANE_ID", "uac")
-            .env("FAKE_PID", std::process::id().to_string())
+            .env("HC_TERMINAL_ID", "t1")
             .env("VEGA_POST_HOST", "fixture")
             .env("VEGA_POST_INBOX_ONLY", "fixture")
             .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
@@ -105,16 +103,17 @@ esac
         ));
         let record: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         assert_eq!(record["project"], id);
-        assert_eq!(record["pane"], "uac");
+        assert_eq!(record["pane"], "t1");
+        assert_eq!(record["backend"], "hc");
     }
     let listing = call(&[]);
     assert!(listing.contains("agents[2]{project,machine"), "{listing}");
     assert!(
-        listing.contains("github.com/team/service,fixture,service"),
+        listing.contains("github.com/team/service,fixture,t2"),
         "{listing}"
     );
     assert!(
-        listing.contains("github.com/team/web,fixture,web"),
+        listing.contains("github.com/team/web,fixture,t3"),
         "{listing}"
     );
     assert!(!listing.contains("unrelated"), "{listing}");

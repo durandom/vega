@@ -144,30 +144,33 @@ fn local_wait_and_clear_cli_survive_restarts_and_fence_reused_waiter_sessions() 
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    let herdr = bin.join("herdr");
+    let hc = bin.join("hc");
     std::fs::write(
-        &herdr,
+        &hc,
         r#"#!/bin/sh
-case "$*" in
-  *"pane list"*) printf '%s\n' '{"result":{"panes":[{"pane_id":"w1:p1","agent":"codex"}]}}' ;;
-  *"pane process-info"*) printf '{"result":{"process_info":{"shell_pid":%s}}}\n' "$TEST_PARENT_PID" ;;
-  *"agent get w1:p1"*) printf '%s\n' '{"result":{"agent":{"pane_id":"w1:p1","name":"child"}}}' ;;
-  *"agent get w2:p1"*) printf '%s\n' '{"result":{"agent":{"pane_id":"w2:p1","name":"parent"}}}' ;;
+[ "$1" = connect ] || exit 1
+read -r request
+terminal() {
+  printf '{"jsonrpc":"2.0","id":1,"result":{"argv":[],"cwd":"/fixture","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{},"state":"live","address":"%s","pid":%s,"name":"%s","status":{"app":"codex","state":"idle"},"foreground":{"pid":1,"name":"codex","argv":["codex"],"cwd":"/project"}}}\n' "$1" "$TEST_PARENT_PID" "$2"
+}
+case "$request" in
+  *'"t2"'*) terminal t2 parent ;;
+  *'"t7"'*) terminal t7 child ;;
   *) exit 1 ;;
 esac
 "#,
     )
     .unwrap();
-    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
     // macOS scans a new executable on its first run, seconds on a loaded
-    // host: run the fake once so the CLI's 2 s herdr bound sees only herdr.
-    let _ = std::process::Command::new(&herdr).output();
+    // host: run the fake once so the CLI's hc bound sees only hc.
+    let _ = std::process::Command::new(&hc).output();
     let state = dir.path().join("state");
     let parents = state.join("vega/parents");
     std::fs::create_dir_all(&parents).unwrap();
     std::fs::write(
-        parents.join("local_w1_p1"),
-        r#"{"name":"child","parent":"w2:p1","host":"worker"}"#,
+        parents.join("local_hc-7437"),
+        r#"{"name":"child","parent":"t2","host":"worker"}"#,
     )
     .unwrap();
     let command = |args: &[&str], session: &str| {
@@ -175,7 +178,8 @@ esac
             .args(args)
             .env("XDG_STATE_HOME", &state)
             .env("VEGA_POST_HOST", "worker")
-            .env("HERDR_PANE_ID", "w1:p1")
+            .env("VEGA_NATS_URL", "nats://127.0.0.1:1")
+            .env("HC_TERMINAL_ID", "t7")
             .env("TEST_PARENT_PID", std::process::id().to_string())
             .env("CODEX_THREAD_ID", session)
             .env(

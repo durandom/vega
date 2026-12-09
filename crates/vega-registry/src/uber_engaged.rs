@@ -5,9 +5,9 @@
 //! - **Start**: a Slayer capture on the Uber host. The capture hook writes its
 //!   time to `$XDG_STATE_HOME/vega/uber/engaged.json`; the claim's registry key
 //!   carries it as `engaged_at` (`uber_state::published`).
-//! - **End**: `WINDOW` without Slayer input, or human input in a herdr client on
-//!   any host after it: each host's vegad writes its last `pane.focused` time to
-//!   `human.json`, and its beat carries it as `human_at`.
+//! - **End**: `WINDOW` without Slayer input, or human input on any host after it:
+//!   a host's beat carries the time in its `human.json` as `human_at`. Nothing
+//!   writes that file since the herdr TUI watcher went away.
 //!
 //! `View::uber_engaged` decides from the registry; `decide` is the rule.
 
@@ -32,7 +32,7 @@ pub fn input_file() -> Option<PathBuf> {
     Some(uber_dir()?.join(INPUT))
 }
 
-/// `uber/human.json` = {at}: this host's last herdr pane focus (vegad).
+/// `uber/human.json` = {at}: this host's last human input; no current writer.
 pub fn human_file() -> Option<PathBuf> {
     Some(uber_dir()?.join("human.json"))
 }
@@ -95,7 +95,7 @@ pub enum Idle {
     Never,
     /// `WINDOW` passed without Slayer input; `at`: when it ended.
     Expired { at: i64 },
-    /// Human input in a herdr client on `host` at `at`, after the last capture.
+    /// Human input on `host` at `at`, after the last capture.
     Elsewhere { host: String, at: i64 },
 }
 

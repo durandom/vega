@@ -217,7 +217,6 @@ fn start_direct(ready: &std::path::Path) -> Result<(), Failure> {
     c.args(["relay", "serve", "--ready-file"])
         .arg(ready)
         .env_remove("HC_TERMINAL_ID")
-        .env_remove("HERDR_PANE_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
@@ -313,7 +312,6 @@ async fn session(
                     ))
                 })
                 .collect(),
-            true,
         );
         let mut pending_projects = BTreeSet::new();
         let mut entries =

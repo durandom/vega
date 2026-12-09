@@ -279,7 +279,7 @@ fn my_pane_with(
         return Ok(p);
     }
     me().map(|m| m.pane().to_string()).map_err(|f| match f.code.as_str() {
-        "not_in_herdr" | "not_in_terminal" => Failure::new(
+        "not_in_terminal" => Failure::new(
             &f.code,
             format!("no pane to mail: {}", f.message),
             "run it in your agent's pane; --for <pane> mails that pane instead, so pass your own pane id (`vega mux` lists panes), not the one you report to",
@@ -762,30 +762,24 @@ mod tests {
     fn my_pane_trusts_only_for_and_the_process_tree() {
         let me = |pane: &str| {
             let pane = pane.to_string();
-            move || Ok(vega_herdr::Terminal::Herdr(pane))
+            move || Ok(vega_herdr::Terminal::Hc(pane))
         };
         let none = || -> Result<vega_herdr::Terminal, Failure> {
             Err(Failure::new(
-                "not_in_herdr",
-                "no herdr pane hosts this process",
+                "not_in_terminal",
+                "no terminal hosts this process",
                 "h",
             ))
         };
+        assert_eq!(super::my_pane_with(Some("t1".into()), none).unwrap(), "t1");
+        assert_eq!(super::my_pane_with(None, me("t2")).unwrap(), "t2");
         assert_eq!(
-            super::my_pane_with(Some("w1:p1".into()), none).unwrap(),
-            "w1:p1"
+            super::my_pane_with(Some(String::new()), me("t2")).unwrap(),
+            "t2"
         );
-        // A stale HERDR_PANE_ID never wins over the pane that hosts us.
-        std::env::set_var("HERDR_PANE_ID", "w9:p9");
-        assert_eq!(super::my_pane_with(None, me("wDR:p2")).unwrap(), "wDR:p2");
-        assert_eq!(
-            super::my_pane_with(Some(String::new()), me("wDR:p2")).unwrap(),
-            "wDR:p2"
-        );
-        std::env::remove_var("HERDR_PANE_ID");
         let f = super::my_pane_with(None, none).unwrap_err();
-        assert_eq!(f.code, "not_in_herdr");
-        assert!(f.message.contains("no herdr pane hosts this process"));
+        assert_eq!(f.code, "not_in_terminal");
+        assert!(f.message.contains("no terminal hosts this process"));
         assert!(f.hint.contains("your own pane"));
     }
 

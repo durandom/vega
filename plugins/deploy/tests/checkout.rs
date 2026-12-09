@@ -19,7 +19,7 @@ fn executable(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Fake `ssh`, `hostname`, `herdr` and `vega`, shared by all fixtures: they keep
+/// Fake `hc`, `ssh`, `hostname` and `vega`, shared by all fixtures: they keep
 /// their state under `$HOME`. Written once and only when changed, because the
 /// first exec of a new script costs up to 0.1 s on macOS.
 fn fixture_bin() -> &'static Path {
@@ -34,7 +34,8 @@ assert sys.argv[1:] == ['connect']
 request=json.loads(sys.stdin.readline())
 assert request['method']=='machine.list'
 path=pathlib.Path(os.environ['HOME'])/'machines.json'
-result=json.loads(path.read_text()) if path.exists() else {'machines':[]}
+default={'machines':[{'name':'target','host':'target','id':'id1','version':'0.1.18','state':'connected','target':'fixture','via':False}]}
+result=json.loads(path.read_text()) if path.exists() else default
 print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}))
 "#),
             (
@@ -54,10 +55,6 @@ exec /bin/sh -s
 "#,
             ),
             ("hostname", "#!/bin/sh\necho deploying-host\n"),
-            (
-                "herdr",
-                "#!/bin/sh\necho '[{\"label\":\"target\",\"target\":\"fixture\",\"enabled\":true}]'\n",
-            ),
             (
                 "vega",
                 r#"#!/bin/sh

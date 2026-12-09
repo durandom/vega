@@ -436,9 +436,7 @@ pub fn record_scan(list: &Value) {
 
 /// `vega uac claim` shares automatic recording with every verified caller.
 pub fn record_own(pane: &str) -> Option<String> {
-    let crate::Terminal::Hc(id) = crate::own_terminal().ok()? else {
-        return None;
-    };
+    let crate::Terminal::Hc(id) = crate::own_terminal().ok()?;
     if id != pane {
         return None;
     }

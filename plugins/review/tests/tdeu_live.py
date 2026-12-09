@@ -132,18 +132,15 @@ def run_fixture(root, bin_dir, real, chromium, processes):
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
         assert port not in (9223, 9224)
-    herdr = root / "bin/herdr"
-    herdr.write_text("""#!/bin/sh
-case "$1 $2" in
-'pane list') printf '%s\n' '{"result":{"panes":[{"pane_id":"w1:p1","agent":"test"}]}}' ;;
-'pane process-info') printf '{"result":{"process_info":{"shell_pid":%s}}}\n' "$TEST_PARENT_PID" ;;
-'agent get') printf '%s\n' '{"result":{"agent":{"name":"test"}}}' ;;
-*) exit 1 ;;
-esac
+    hc = root / "bin/hc"
+    hc.write_text("""#!/bin/sh
+[ "$1" = connect ] || exit 1
+read -r request
+printf '{"jsonrpc":"2.0","id":1,"result":{"argv":[],"cwd":"/fixture","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{},"state":"live","address":"t1","pid":%s,"name":"test","status":{"app":"test","state":"idle"},"foreground":{"pid":1,"name":"test","argv":["test"],"cwd":"/fixture"}}}\n' "$TEST_PARENT_PID"
 """)
     mail = root / "bin/fake-post"
     mail.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> {root}/mail.txt\n')
-    for script in [herdr, mail]:
+    for script in [hc, mail]:
         script.chmod(0o755)
     env = {
         k: v
@@ -158,7 +155,7 @@ esac
         CDP_PORT=str(port),
         CDP_PROFILE=str(root / "chrome"),
         CDP_CHROMIUM=chromium,
-        HERDR_PANE_ID="w1:p1",
+        HC_TERMINAL_ID="t1",
         TEST_PARENT_PID=str(os.getpid()),
         VEGA_REVIEW_POST=str(mail),
     )
@@ -218,7 +215,7 @@ esac
             reviewed["id"],
         }
         records = json.loads((root / "state/vega/browser/sessions.json").read_text())
-        assert records[session]["pane"] == "w1:p1"
+        assert records[session]["pane"] == "t1"
         print(review("highlight", "#hero", "--label", "Local highlight"))
         patch = root / "hero.js"
         patch.write_text(

@@ -218,7 +218,7 @@ fn fetch() -> Result<String, String> {
     })
 }
 
-/// vegad's PATH comes from herdr; uv puts lanista into `~/.local/bin`.
+/// vegad's PATH comes from its starter; uv puts lanista into `~/.local/bin`.
 fn lanista_bin() -> PathBuf {
     std::env::var_os("PATH")
         .and_then(|p| {

@@ -4,7 +4,7 @@
 //! `vega.inbox.*`, so the broker enforces the split. The send is core NATS
 //! request/reply, no stream: the target host's vegad serves
 //! `vega.quarantine.<host>.>`, writes a note for the human (`vega post notes`,
-//! the inbox's `N`, a herdr toast) and answers `stored`. Nothing is typed
+//! the inbox's `N`) and answers `stored`. Nothing is typed
 //! into a pane and no agent inbox sees it. No vegad there: `no_responder`,
 //! nothing is stored, the sender is told to try later.
 
@@ -189,7 +189,7 @@ pub fn denied(msg: &str, inbox_only_self: bool) -> Failure {
         return Failure::new(
             "inbox_only",
             format!("this host is inbox-only by design: it cannot mail agents across hosts over the broker ({msg})"),
-            "same-host `vega post send` and `done` deliver locally via herdr; cross-host replies go into quarantine unless a receiver pair grant allows peer mail; run `vega mux` to list local agents; do not ask for broker send rights",
+            "same-host `vega post send` and `done` deliver locally via hc; cross-host replies go into quarantine unless a receiver pair grant allows peer mail; run `vega mux` to list local agents; do not ask for broker send rights",
         );
     }
     Failure::new(
@@ -228,12 +228,12 @@ mod grant_tests {
             );
             let printed = String::from_utf8_lossy(&out.stdout);
             assert!(printed.contains("on deimos"));
-            assert!(printed.contains("--host deimos w15W:p2 --re reply-token/3@"));
+            assert!(printed.contains("--host deimos t152 --re reply-token/3@"));
             assert!(!printed.contains("from_parent: yes"));
             return;
         }
         let mut headers = async_nats::HeaderMap::new();
-        headers.insert(crate::h::FROM_PANE, "w15W:p2");
+        headers.insert(crate::h::FROM_PANE, "t152");
         headers.insert(crate::h::THREAD, "reply-token");
         headers.insert(crate::h::HOP, "3");
         for key in [
@@ -245,22 +245,22 @@ mod grant_tests {
         ] {
             headers.insert(key, "untrusted");
         }
-        let subject = subject("proteus", "w3V:p1", "deimos");
+        let subject = subject("proteus", "t31", "deimos");
         let prepare =
             |s: &str, hs: &async_nats::HeaderMap| granted(s, "proteus", Some(hs), b"answer: 42");
         assert!(prepare(&subject, &headers).is_none());
         let mut g = Grant {
-            sender: Peer::parse("deimos:w15W:p2").unwrap(),
-            target: Peer::parse("proteus:w3V:p1").unwrap(),
+            sender: Peer::parse("deimos:t152").unwrap(),
+            target: Peer::parse("proteus:t31").unwrap(),
             created: grants::now(),
             expires: grants::now() + 600,
             revoked: None,
         };
         grants::save(&g).unwrap();
         let (to, clean, body) = prepare(&subject, &headers).unwrap();
-        assert_eq!(to, "vega.inbox.proteus.w3V:p1.proteus");
+        assert_eq!(to, "vega.inbox.proteus.t31.proteus");
         assert_eq!(clean.get(GRANTED_HOST).unwrap().as_str(), "deimos");
-        assert_eq!(clean.get(crate::h::FROM_PANE).unwrap().as_str(), "w15W:p2");
+        assert_eq!(clean.get(crate::h::FROM_PANE).unwrap().as_str(), "t152");
         assert_eq!(clean.get(crate::h::THREAD).unwrap().as_str(), "reply-token");
         assert!(body.contains("Never Slayer approval"));
         assert!(body.ends_with("answer: 42"));
@@ -269,14 +269,14 @@ mod grant_tests {
             assert!(clean.get(key).is_none());
         }
         for subject in [
-            "vega.quarantine.proteus.w3V:p2.deimos",
-            "vega.quarantine.proteus.w3V:p1.other",
-            "vega.quarantine.other.w3V:p1.deimos",
+            "vega.quarantine.proteus.t32.deimos",
+            "vega.quarantine.proteus.t31.other",
+            "vega.quarantine.other.t31.deimos",
         ] {
             assert!(prepare(subject, &headers).is_none());
         }
         let mut wrong = headers.clone();
-        wrong.insert(crate::h::FROM_PANE, "w15W:p3");
+        wrong.insert(crate::h::FROM_PANE, "t153");
         assert!(prepare(&subject, &wrong).is_none());
         assert!(granted(&subject, "proteus", None, b"hi").is_none());
         assert!(granted(
@@ -294,7 +294,7 @@ mod grant_tests {
         grants::save(&g).unwrap();
         assert!(prepare(&subject, &headers).is_none());
         assert_eq!(grants::list().unwrap().len(), 1);
-        let (title, body) = note("deimos", "w3V:p1", "claude", "w15W:p2", "answer: 42");
+        let (title, body) = note("deimos", "t31", "claude", "t152", "answer: 42");
         assert!(title.contains("(quarantine)"));
         assert!(body.contains("for the human only"));
         let file = std::fs::read_dir(grants::dir().unwrap())
@@ -306,18 +306,18 @@ mod grant_tests {
         std::fs::write(file, "{broken").unwrap();
         assert!(prepare(&subject, &headers).is_none());
         let letter_pair = Grant {
-            sender: Peer::parse("deimos:w1C:pB").unwrap(),
-            target: Peer::parse("proteus:w3V:p1C").unwrap(),
+            sender: Peer::parse("deimos:t1b").unwrap(),
+            target: Peer::parse("proteus:t31c").unwrap(),
             created: grants::now(),
             expires: grants::now() + 600,
             revoked: None,
         };
         grants::save(&letter_pair).unwrap();
         let mut letter_headers = headers.clone();
-        letter_headers.insert(crate::h::FROM_PANE, "w1C:pB");
+        letter_headers.insert(crate::h::FROM_PANE, "t1b");
         let (to, _, _) =
-            prepare("vega.quarantine.proteus.w3V:p1C.deimos", &letter_headers).unwrap();
-        assert_eq!(to, "vega.inbox.proteus.w3V:p1C.proteus");
+            prepare("vega.quarantine.proteus.t31c.deimos", &letter_headers).unwrap();
+        assert_eq!(to, "vega.inbox.proteus.t31c.proteus");
         // hc terminals: puck/t1 mails its parent proteus/t6p, only that pair.
         grants::save(&Grant {
             sender: Peer::parse("puck:t1").unwrap(),
@@ -392,7 +392,7 @@ mod grant_tests {
             // With an active pair grant, a hostile reply must not archive mail.
             sender
                 .publish_with_reply_and_headers(
-                    subject("proteus", "w3V:p1", "deimos"),
+                    subject("proteus", "t31", "deimos"),
                     "_INBOX_proteus.stolen",
                     headers.clone(),
                     "hostile".into(),
@@ -414,7 +414,7 @@ mod grant_tests {
             assert_eq!(check.info().await.unwrap().state.messages, 0);
             sender
                 .publish_with_reply_and_headers(
-                    subject("proteus", "w3V:p1", "deimos"),
+                    subject("proteus", "t31", "deimos"),
                     reply,
                     headers.clone(),
                     "answer: 42".into(),
@@ -440,7 +440,7 @@ mod grant_tests {
             let answer: Value = serde_json::from_slice(&answer.payload).unwrap();
             assert_eq!(answer["code"], "delivered");
             let consumer = archive
-                .create_consumer(crate::inbox_consumer("proteus", "w3V:p1"))
+                .create_consumer(crate::inbox_consumer("proteus", "t31"))
                 .await
                 .unwrap();
             let mut messages = consumer
@@ -458,17 +458,17 @@ mod grant_tests {
             // A remote host forging the marker is still normal remote mail.
             assert_eq!(
                 control_sender("deimos", "proteus", Some(headers)),
-                Some("w15W:p2")
+                Some("t152")
             );
             let mut ordinary = async_nats::HeaderMap::new();
-            ordinary.insert(crate::h::FROM_PANE, "w15W:p2");
+            ordinary.insert(crate::h::FROM_PANE, "t152");
             assert_eq!(
                 control_sender("proteus", "proteus", Some(&ordinary)),
-                Some("w15W:p2")
+                Some("t152")
             );
             assert!(String::from_utf8_lossy(&message.payload).contains("Never Slayer approval"));
             let parent = vega_herdr::state::Parent {
-                pane: "w15W:p2".into(),
+                pane: "t152".into(),
                 host: "deimos".into(),
             };
             crate::print_msg(&message, "proteus", Some(&parent), &[], Some(1)).unwrap();
@@ -480,7 +480,7 @@ mod grant_tests {
             for reply_to in ["_INBOX_proteus.stolen".to_string(), reply] {
                 sender
                     .publish_with_reply(
-                        subject("proteus", "w9:p9", "deimos"),
+                        subject("proteus", "t99", "deimos"),
                         reply_to.clone(),
                         "normal note".into(),
                     )
@@ -522,9 +522,9 @@ mod tests {
 
     #[test]
     fn subjects_round_trip() {
-        let s = subject("proteus", "w3V:p1", "deimos");
-        assert_eq!(s, "vega.quarantine.proteus.w3V:p1.deimos");
-        assert_eq!(parse_subject(&s), Some(("proteus", "w3V:p1", "deimos")));
+        let s = subject("proteus", "t31", "deimos");
+        assert_eq!(s, "vega.quarantine.proteus.t31.deimos");
+        assert_eq!(parse_subject(&s), Some(("proteus", "t31", "deimos")));
         assert_eq!(parse_subject("vega.quarantine.a.b"), None);
         assert_eq!(parse_subject("vega.quarantine.a.b.c.d"), None);
         assert_eq!(parse_subject("vega.inbox.a.b.c"), None);
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn denied_inbox_publish_says_inbox_only_without_broker_hint() {
-        let msg = "nats: Permissions Violation for Publish to \"vega.inbox.proteus.w3V:p1.deimos\"";
+        let msg = "nats: Permissions Violation for Publish to \"vega.inbox.proteus.t31.deimos\"";
         for me in [true, false] {
             let f = denied(msg, me);
             assert_eq!(f.code, "inbox_only");
@@ -546,7 +546,7 @@ mod tests {
         );
         assert_eq!(f.code, "inbox_only");
         let f = denied(
-            "Permissions Violation for Publish to \"vega.quarantine.proteus.w3V:p1.deimos\"",
+            "Permissions Violation for Publish to \"vega.quarantine.proteus.t31.deimos\"",
             true,
         );
         assert_eq!(f.code, "quarantine_denied");
@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn requests_are_checked_before_they_become_notes() {
-        let ok = "vega.quarantine.proteus.w3V:p1.deimos";
+        let ok = "vega.quarantine.proteus.t31.deimos";
         assert!(refuse(ok, "proteus", b"hi").is_none());
         assert!(refuse(ok, "ganymede", b"hi").is_some());
         assert!(refuse("vega.quarantine.proteus.nopane.deimos", "proteus", b"hi").is_some());
@@ -572,10 +572,10 @@ mod tests {
 
     #[test]
     fn note_marks_the_quarantine() {
-        let (t, b) = note("deimos", "w3V:p1", "claude", "w1:p2", "\nanswer: 42\nmore");
-        assert_eq!(t, "deimos (quarantine) to w3V:p1: answer: 42");
+        let (t, b) = note("deimos", "t31", "claude", "t12", "\nanswer: 42\nmore");
+        assert_eq!(t, "deimos (quarantine) to t31: answer: 42");
         assert!(b.starts_with("\nanswer: 42\nmore"));
-        assert!(b.contains("claude in w1:p2 on deimos"));
+        assert!(b.contains("claude in t12 on deimos"));
         assert!(b.contains("for the human only"));
         assert!(read_answer(&answer(true, "stored", "1"), "proteus").is_ok());
         assert_eq!(

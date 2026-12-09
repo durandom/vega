@@ -21,7 +21,7 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use vega_herdr::{herdr_local, print_failure, state as st, Failure};
+use vega_herdr::{print_failure, state as st, Failure};
 use vega_registry::{uber_state, UberClaim, View};
 
 mod answer;
@@ -52,7 +52,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// This hc or herdr session becomes the Uber-UAC; a live claim elsewhere refuses
+    /// This hc session becomes the Uber-UAC; a live claim elsewhere refuses
     Claim,
     /// The Uber hands back its claim
     Release,
@@ -134,10 +134,8 @@ fn main() -> ExitCode {
 struct Here {
     host: String,
     pane: String,
-    /// Live local terminals across hc and herdr.
+    /// Live local hc terminals.
     panes: Vec<String>,
-    /// Sampled inventory errors: herdr, hc. Retained for claims appearing later.
-    unavailable: [Option<Failure>; 2],
     /// This host's claim file.
     file: PathBuf,
 }
@@ -146,74 +144,30 @@ impl Here {
     fn mine(&self, c: &UberClaim) -> bool {
         c.pane == self.pane && vega_registry::token(&c.host) == vega_registry::token(&self.host)
     }
-
-    fn check_incumbent(&self) -> Result<(), Failure> {
-        if let Some(claim) = uber_state::local(&self.file, &self.host) {
-            let hc = claim["pane"]
-                .as_str()
-                .is_some_and(vega_herdr::pane::is_hc_id);
-            if let Some(e) = &self.unavailable[usize::from(hc)] {
-                return Err(Failure::new(&e.code, &e.message, &e.hint));
-            }
-        }
-        Ok(())
-    }
 }
 
 fn here() -> Result<Here, Failure> {
-    use vega_herdr::hc::{own_terminal, terminal_list, Terminal};
+    use vega_herdr::hc::{own_terminal, terminal_list};
     let me = own_terminal()?;
     let file = uber_state::file()
         .ok_or_else(|| Failure::new("no_home", "no state dir", "set HOME or XDG_STATE_HOME"))?;
     let host = st::post_host();
-    let tui = herdr_local(&["pane", "list"]).and_then(|v| {
-        v["result"]["panes"]
-            .as_array()
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|p| p["pane_id"].as_str().map(String::from))
-                    .collect::<Vec<_>>()
-            })
-            .ok_or_else(|| {
-                Failure::new(
-                    "herdr_bad_output",
-                    "pane list has no panes array",
-                    "check herdr --version",
-                )
-            })
-    });
-    let hc = terminal_list();
-    let mut panes = Vec::new();
-    let mut unavailable = [None, None];
-    match tui {
-        Ok(rows) => panes.extend(rows),
-        Err(e) if matches!(me, Terminal::Herdr(_)) => return Err(e),
-        Err(e) => unavailable[0] = Some(e),
-    }
-    match hc {
-        Ok(v) => panes.extend(
-            v["terminals"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|t| t["state"] == "live")
-                .filter_map(|t| t["address"].as_str())
-                // Fleet addresses must never make a local claim look live.
-                .filter(|p| vega_herdr::pane::is_hc_id(p))
-                .map(String::from),
-        ),
-        Err(e) if matches!(me, Terminal::Hc(_)) => return Err(e),
-        Err(e) => unavailable[1] = Some(e),
-    }
-    let here = Here {
+    let panes = terminal_list()?["terminals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["state"] == "live")
+        .filter_map(|t| t["address"].as_str())
+        // Fleet addresses must never make a local claim look live.
+        .filter(|p| vega_herdr::pane::is_hc_id(p))
+        .map(String::from)
+        .collect();
+    Ok(Here {
         host,
         pane: me.pane().into(),
         panes,
-        unavailable,
         file,
-    };
-    here.check_incumbent()?;
-    Ok(here)
+    })
 }
 
 /// Serialize this host's claim/release across both terminal worlds.
@@ -322,8 +276,6 @@ async fn claim_on(
     now: u64,
 ) -> Result<Claimed, Failure> {
     let _lock = claim_lock(here)?;
-    // The incumbent may have appeared or changed worlds since inventory sampling.
-    here.check_incumbent()?;
     let view = read_view(client, kv, here).await.map_err(no_broker)?;
     if let Some(w) = view.live_uber() {
         if here.mine(&w) {

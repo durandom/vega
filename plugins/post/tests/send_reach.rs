@@ -3,7 +3,8 @@
 //! its fresh host no longer lists fails with pane_gone and names the
 //! project's UAC; a stale host gets the mail with a warning; `--uac`
 //! reaches the project's UAC on another host. A local nats-server without
-//! auth in a temp dir, a temp HOME and a fake herdr outside any pane.
+//! auth in a temp dir, a temp HOME and a fake hc whose terminal t9 does not
+//! host the caller.
 
 use std::fs;
 use std::net::TcpListener;
@@ -23,16 +24,6 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
-
-/// Outside herdr: send mails as "the user". This host (ganymede) runs one
-/// agent, w1:p1.
-const FAKE_HERDR: &str = r#"#!/bin/sh
-case "$1 $2" in
-  "pane list") echo '{"result":{"panes":[]}}' ;;
-  "agent list") echo '{"result":{"agents":[{"pane_id":"w1:p1","agent_status":"idle","agent":"claude"}]}}' ;;
-  *) echo '{"result":{}}' ;;
-esac
-"#;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -62,7 +53,17 @@ fn post(home: &Path, url: &str, command: &str, args: &[&str]) -> (bool, String) 
         .arg(command)
         .args(args)
         .env_clear()
-        .env("HERDR_PANE_ID", "w1:pR")
+        .env("HC_TERMINAL_ID", "t9")
+        // hc reports this as t9's process: only after `enter_terminal` is it
+        // an ancestor of vega-post, else the caller is outside any terminal.
+        .env(
+            "FAKE_PID",
+            if home.join("in-terminal").exists() {
+                std::process::id().to_string()
+            } else {
+                "1".into()
+            },
+        )
         .env("HOME", home)
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -167,8 +168,10 @@ fn broker(
     (server, url, rt, js, kv)
 }
 
-/// A fake herdr in `home/bin`.
-fn fake_herdr(home: &Path) -> std::path::PathBuf {
+/// A fake hc in `home/bin`. This host (ganymede) runs one agent, t1, and the
+/// terminal t9 that `post` names as its own. Until `enter_terminal`, t9 does
+/// not host the caller, so send mails as "the user".
+fn fake_hc(home: &Path) {
     // A WSL shell without VEGA_POST_HOST must use vegad's registry identity
     // for send subjects and inbox subscriptions alike.
     fs::create_dir_all(home.join("state/vega")).unwrap();
@@ -179,46 +182,56 @@ fn fake_herdr(home: &Path) -> std::path::PathBuf {
     .unwrap();
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let herdr = bin.join("herdr");
-    fs::write(&herdr, FAKE_HERDR).unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
-    herdr
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    let hc = bin.join("hc");
+    fs::write(
+        &hc,
+        format!("#!{}\n{}", py.trim(), include_str!("fixtures/hc-mail.py")),
+    )
+    .unwrap();
+    fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
+    let terminals: Vec<_> = ["t1", "t9"]
+        .iter()
+        .map(|id| {
+            json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,
+                "address":id,"state":"live","name":id,"cwd":home,"turn":0,
+                "status":{"app":"claude-code","state":"idle"}})
+        })
+        .collect();
+    fs::write(
+        home.join("hc.json"),
+        json!({"terminals":terminals}).to_string(),
+    )
+    .unwrap();
+}
+
+/// From now on t9 hosts the caller.
+fn enter_terminal(home: &Path) {
+    fs::write(home.join("in-terminal"), "").unwrap();
 }
 
 #[test]
 fn done_uses_the_pinned_host_without_a_shell_override() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
-    let herdr = fake_herdr(home);
-    fs::write(
-        &herdr,
-        format!(
-            r#"#!/bin/sh
-case "$1 $2" in
-  "pane list") echo '{{"result":{{"panes":[{{"pane_id":"w1:pR","agent":"claude"}}]}}}}' ;;
-  "pane process-info") echo '{{"result":{{"process_info":{{"shell_pid":{}}}}}}}' ;;
-  *) echo '{{"result":{{}}}}' ;;
-esac
-"#,
-            std::process::id()
-        ),
-    )
-    .unwrap();
+    fake_hc(home);
+    enter_terminal(home);
     let (_server, url, rt, js, _kv) = broker(home);
     let (ok, out) = post(
         home,
         &url,
         "done",
-        &["--to", "w1:p1", "--outcome", "succeeded", "fixed"],
+        &["--to", "t1", "--outcome", "succeeded", "fixed"],
     );
     assert!(ok, "{out}");
     rt.block_on(async {
         let stream = js.get_stream("VEGA_INBOX_ganymede").await.unwrap();
         let message = stream.get_raw_message(1).await.unwrap();
-        assert_eq!(
-            message.subject.as_str(),
-            "vega.inbox.ganymede.w1:p1.ganymede"
-        );
+        assert_eq!(message.subject.as_str(), "vega.inbox.ganymede.t1.ganymede");
         assert_eq!(&message.payload[..], b"done (succeeded): fixed");
     });
 }
@@ -227,7 +240,7 @@ esac
 fn send_uber_reaches_the_live_claim_and_checks_typed_bodies() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
-    fake_herdr(home);
+    fake_hc(home);
     let (_server, url, rt, js, kv) = broker(home);
     let count = |host: &str| {
         rt.block_on(async {
@@ -257,19 +270,19 @@ fn send_uber_reaches_the_live_claim_and_checks_typed_bodies() {
     put(vega_registry::beat_key("titan"), json!({"at": t}));
     put(
         vega_registry::uber_key("io"),
-        json!({"schema": 1, "pane": "w5:p1", "host": "io", "at": t, "epoch": 2_000u64}),
+        json!({"schema": 1, "pane": "t5", "host": "io", "at": t, "epoch": 2_000u64}),
     );
     put(
         vega_registry::uber_key("titan"),
-        json!({"schema": 1, "pane": "w7:p1", "host": "titan", "at": t, "epoch": 1_000u64}),
+        json!({"schema": 1, "pane": "t7", "host": "titan", "at": t, "epoch": 1_000u64}),
     );
     put(
-        vega_registry::agent_key("titan", "w7:p1"),
-        json!({"pane": "w7:p1", "status": "idle"}),
+        vega_registry::agent_key("titan", "t7"),
+        json!({"pane": "t7", "status": "idle"}),
     );
     let (ok, out) = send(home, &url, &["--uber", "--kind", "uber.withdraw", withdraw]);
     assert!(ok, "{out}");
-    assert!(out.contains("sent: w7:p1 on titan"), "{out}");
+    assert!(out.contains("sent: t7 on titan"), "{out}");
     assert_eq!(count("titan"), 1);
     rt.block_on(async {
         let stream = js.get_stream("VEGA_INBOX_titan").await.unwrap();
@@ -313,28 +326,28 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
     let project = "github.com/b4arena/spellkave";
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
-    let herdr = fake_herdr(home);
+    fake_hc(home);
     let (_server, url, rt, js, kv) = broker(home);
     rt.block_on(async {
         let t = now();
         // proteus and io reconcile; titan's vegad stopped 10 minutes ago.
-        // spellkave's old UAC w30:p1 on io is closed, its new one runs on
+        // spellkave's old UAC t30 on io is closed, its new one runs on
         // proteus.
         let entries = [
             (vega_registry::beat_key("proteus"), json!({"at": t})),
             (vega_registry::beat_key("io"), json!({"at": t})),
             (vega_registry::beat_key("titan"), json!({"at": t - 600})),
             (
-                vega_registry::agent_key("proteus", "w3V:p1"),
-                json!({"schema":2,"pane": "w3V:p1", "status": "idle", "project":project,"repo_key": local_common}),
+                vega_registry::agent_key("proteus", "t31"),
+                json!({"schema":2,"pane": "t31", "status": "idle", "project":project,"repo_key": local_common}),
             ),
             (
                 vega_registry::uac_key("proteus", project),
-                json!({"schema":2,"pane": "w3V:p1", "host": "proteus", "project": project, "origin_name": origin_name,"folder_name":vega_registry::project_folder(local_common)}),
+                json!({"schema":2,"pane": "t31", "host": "proteus", "project": project, "origin_name": origin_name,"folder_name":vega_registry::project_folder(local_common)}),
             ),
             (
                 vega_registry::uac_key("io", project),
-                json!({"schema":2,"pane": "w30:p1", "host": "io", "project": project}),
+                json!({"schema":2,"pane": "t30", "host": "io", "project": project}),
             ),
         ];
         for (k, v) in entries {
@@ -357,7 +370,7 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
         // By role: the project's UAC on another host.
         let (ok, out) = send(home, &url, &["--uac", "spellkave", "hi"]);
         assert!(ok, "{out}");
-        assert!(out.contains("sent: w3V:p1 on proteus"), "{out}");
+        assert!(out.contains("sent: t31 on proteus"), "{out}");
         assert_eq!(count("proteus"), 1);
         return;
     }
@@ -370,22 +383,22 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
     );
 
     // A gone pane: refused, nothing stored, the hint names the new UAC.
-    let (ok, out) = send(home, &url, &["--host", "io", "w30:p1", "hi"]);
+    let (ok, out) = send(home, &url, &["--host", "io", "t30", "hi"]);
     assert!(!ok, "{out}");
     assert!(out.contains("pane_gone"), "{out}");
-    assert!(out.contains("w3V:p1 on proteus"), "{out}");
+    assert!(out.contains("t31 on proteus"), "{out}");
     assert!(out.contains("--uac"), "{out}");
     assert_eq!(count("io"), 0);
 
     // An open pane: sent, no warning.
-    let (ok, out) = send(home, &url, &["--host", "proteus", "w3V:p1", "hi"]);
+    let (ok, out) = send(home, &url, &["--host", "proteus", "t31", "hi"]);
     assert!(ok, "{out}");
-    assert!(out.contains("sent: w3V:p1 on proteus"), "{out}");
+    assert!(out.contains("sent: t31 on proteus"), "{out}");
     assert!(!out.contains("warning"), "{out}");
     assert_eq!(count("proteus"), 1);
 
     // A stale host proves nothing: sent with a warning.
-    let (ok, out) = send(home, &url, &["--host", "titan", "w9:p9", "hi"]);
+    let (ok, out) = send(home, &url, &["--host", "titan", "t99", "hi"]);
     assert!(ok, "{out}");
     assert!(
         out.contains("warning: the registry entry of host titan is stale"),
@@ -396,7 +409,7 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
     // By role: the project's UAC on another host.
     let (ok, out) = send(home, &url, &["--uac", "spellkave", "hi"]);
     assert!(ok, "{out}");
-    assert!(out.contains("sent: w3V:p1 on proteus"), "{out}");
+    assert!(out.contains("sent: t31 on proteus"), "{out}");
     assert_eq!(count("proteus"), 2);
 
     let (ok, out) = send(home, &url, &["--uac", project, "full ID"]);
@@ -422,18 +435,18 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
         .success());
     let (ok, out) = send(home, &url, &["--uac", ".", "from local clone"]);
     assert!(ok, "{out}");
-    assert!(out.contains("sent: w3V:p1 on proteus"), "{out}");
+    assert!(out.contains("sent: t31 on proteus"), "{out}");
 
     let (ok, out) = send(home, &url, &["--uac", "nope", "hi"]);
     assert!(!ok, "{out}");
     assert!(out.contains("no_uac"), "{out}");
 
-    // This host has no registry entry (its vegad in local mode): herdr is
+    // This host has no registry entry (its vegad in local mode): hc is
     // the truth for its own panes, without a warning.
-    let (ok, out) = send(home, &url, &["w1:p1", "hi"]);
+    let (ok, out) = send(home, &url, &["t1", "hi"]);
     assert!(ok, "{out}");
     assert!(!out.contains("warning"), "{out}");
-    let (ok, out) = send(home, &url, &["w2:p1", "hi"]);
+    let (ok, out) = send(home, &url, &["t2", "hi"]);
     assert!(!ok, "{out}");
     assert!(out.contains("pane_gone"), "{out}");
     assert_eq!(count("ganymede"), 1);
@@ -445,13 +458,13 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
         .unwrap()
         .as_millis();
     let fast = format!("work/8@{ms}");
-    let (ok, out) = send(home, &url, &["w1:p1", "--re", &fast, "loop"]);
+    let (ok, out) = send(home, &url, &["t1", "--re", &fast, "loop"]);
     assert!(!ok, "{out}");
     assert!(out.contains("hop_limit"), "{out}");
     assert!(out.contains("120 s"), "{out}");
     assert_eq!(count("ganymede"), 1);
     let slow = format!("work/8@{}", ms - 120_001);
-    let (ok, out) = send(home, &url, &["w1:p1", "--re", &slow, "work completed"]);
+    let (ok, out) = send(home, &url, &["t1", "--re", &slow, "work completed"]);
     assert!(ok, "{out}");
     assert!(out.contains("thread: work/1"), "{out}");
     assert_eq!(count("ganymede"), 2);
@@ -465,25 +478,12 @@ fn check_send(local_common: &str, origin_name: Option<&str>, full: bool) {
     // Exercise the real inbox renderer with broker metadata. Deliberately
     // wrong sender timing must not enter the reply token; showing mail again
     // must retain its publication time, including at the fast limit.
-    fs::write(
-        &herdr,
-        format!(
-            r#"#!/bin/sh
-case "$1 $2" in
-  "pane list") echo '{{"result":{{"panes":[{{"pane_id":"w1:pR","agent":"claude"}}]}}}}' ;;
-  "pane process-info") echo '{{"result":{{"process_info":{{"shell_pid":{}}}}}}}' ;;
-  *) echo '{{"result":{{}}}}' ;;
-esac
-"#,
-            std::process::id()
-        ),
-    )
-    .unwrap();
+    enter_terminal(home);
     for hop in [1, 8] {
         let (id, published) = rt.block_on(async {
             let mut headers = async_nats::HeaderMap::new();
             for (key, value) in [
-                ("Vega-From-Pane", "w3V:p1"),
+                ("Vega-From-Pane", "t31"),
                 ("Vega-From-Agent", "claude"),
                 ("Vega-Thread", "render"),
                 ("Vega-Sent-Ms", "1"),
@@ -492,7 +492,7 @@ esac
             }
             headers.insert("Vega-Hop", hop.to_string().as_str());
             let ack = js
-                .publish_with_headers("vega.inbox.ganymede.w1:pR.proteus", headers, "work".into())
+                .publish_with_headers("vega.inbox.ganymede.t9.proteus", headers, "work".into())
                 .await
                 .unwrap()
                 .await
@@ -512,7 +512,7 @@ esac
             assert!(out.contains(&format!("hop {hop}")), "{out}");
             assert!(
                 out.contains(&format!(
-                    "reply: vega post send --host proteus w3V:p1 --re {token} "
+                    "reply: vega post send --host proteus t31 --re {token} "
                 )),
                 "{out}"
             );
@@ -526,7 +526,7 @@ esac
             let (ok, out) = send(
                 home,
                 &url,
-                &["--host", "proteus", "w3V:p1", "--re", &token, "loop"],
+                &["--host", "proteus", "t31", "--re", &token, "loop"],
             );
             assert!(!ok, "{out}");
             assert!(out.contains("hop_limit"), "{out}");

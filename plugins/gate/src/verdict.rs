@@ -7,7 +7,7 @@ use serde_json::Value;
 use vega_herdr::pane::Backend;
 
 use crate::state::{self, Review};
-use crate::{record, run, run_ok, segments::short, start, tool};
+use crate::{record, segments::short, start};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
@@ -64,13 +64,12 @@ pub fn parse_findings(text: &str) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
-/// The caller is the reviewer pane `gate start` spawned: a state file for
-/// its verified terminal identity, and herdr's session id of that pane equal to the
-/// caller's harness session id. A pi reviewer exports no session id; its
-/// pane and state file must do. hc uses ancestry and the review label instead.
+/// The caller is the reviewer terminal `gate start` spawned: a state file for
+/// its verified terminal identity (hc ancestry) and the terminal's review label
+/// equal to the state's review.
 pub fn authorize() -> Result<Review, String> {
     let identity = terminal::own()?;
-    let (backend, pane) = identity.unwrap_or((Backend::Herdr, String::new()));
+    let (backend, pane) = identity.unwrap_or((Backend::Hc, String::new()));
     let refuse = |why: &str| {
         let owners: Vec<String> = state::all().into_iter().map(|r| r.pane).collect();
         let who = if owners.is_empty() {
@@ -89,36 +88,11 @@ pub fn authorize() -> Result<Review, String> {
     if r.backend != backend {
         return refuse("terminal backend differs from review");
     }
-    if backend == Backend::Hc {
-        let info = terminal::get(&pane)?;
-        return if info["labels"]["vega.review"].as_str() == Some(&r.review) {
-            Ok(r)
-        } else {
-            refuse("terminal review label differs from state")
-        };
-    }
-    let caller = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
-    let herdr = run_ok(
-        &tool("herdr"),
-        &["pane", "get", &pane],
-        None,
-        Some(Duration::from_secs(5)),
-    )
-    .ok()
-    .and_then(|o| serde_json::from_str::<Value>(&o).ok())
-    .and_then(|v| {
-        v.pointer("/result/pane/agent_session/value")
-            .and_then(Value::as_str)
-            .map(String::from)
-    });
-    match (caller, herdr) {
-        (Some(c), Some(h)) if c == h => Ok(r),
-        (None, _) if r.kind == "pi" => Ok(r),
-        (Some(c), Some(h)) => refuse(&format!("session {c} is not the pane's {h}")),
-        (_, None) => refuse("herdr knows no session for this pane"),
-        (None, Some(_)) => refuse("no harness session id"),
+    let info = terminal::get(&pane)?;
+    if info["labels"]["vega.review"].as_str() == Some(&r.review) {
+        Ok(r)
+    } else {
+        refuse("terminal review label differs from state")
     }
 }
 
@@ -163,30 +137,13 @@ pub fn give(pass: bool, findings: &[Finding], r: &Review) -> Result<Vec<String>,
     let text = mail_text(pass, r, findings, start::is_sentinel(&r.author_pane));
     // Keep direct hc delivery until hc offers an atomic idle-or-done guard
     // (vega-0h4c.17); direct hc send proves synchronous delivery.
-    // Select transport by the saved backend.
     let mailed = !r.author_pane.is_empty()
-        && match r.backend {
-            Backend::Hc => vega_herdr::hc_on(
-                None,
-                &["send", &r.author_pane, &text],
-                Some(Duration::from_secs(15)),
-            )
-            .is_ok(),
-            Backend::Herdr => run(
-                &tool("vega"),
-                &[
-                    "post",
-                    "send",
-                    "--from-tool",
-                    "vega-gate",
-                    &r.author_pane,
-                    &text,
-                ],
-                None,
-                Some(Duration::from_secs(15)),
-            )
-            .is_ok_and(|o| o.ok),
-        };
+        && vega_herdr::hc_on(
+            None,
+            &["send", &r.author_pane, &text],
+            Some(Duration::from_secs(15)),
+        )
+        .is_ok();
     start::cleanup_detached(r);
     // A replacing start may now close this finished pane immediately: all
     // verdict side effects, including author mail, are complete.
@@ -243,8 +200,8 @@ mod tests {
 
     fn review() -> Review {
         Review {
-            backend: Backend::Herdr,
-            pane: "w1:p3".into(),
+            backend: Backend::Hc,
+            pane: "t3".into(),
             repo: "/r".into(),
             branch: "gate-fixes".into(),
             target: "origin/main".into(),
@@ -253,7 +210,7 @@ mod tests {
             keys: vec![],
             beads: vec![],
             review: "rv".into(),
-            author_pane: "w1:p2".into(),
+            author_pane: "t2".into(),
             clone: "/c".into(),
             work: "/w".into(),
             kind: "codex".into(),

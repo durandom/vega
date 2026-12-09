@@ -322,34 +322,16 @@ impl Store {
 }
 
 /// Show an existing note without creating another note. A refused toast is not a send.
-pub fn toast(title: &str, body: &str) -> Result<(), crate::Failure> {
-    let v = crate::herdr_on(
-        None,
-        &[
-            "notification",
-            "show",
-            title,
-            "--body",
-            body,
-            "--sound",
-            "request",
-        ],
-        std::time::Duration::from_secs(5),
-    )?;
-    let result = &v["result"];
-    if result["shown"] != true {
-        let reason = result["reason"].as_str().unwrap_or("toast was not shown");
-        return Err(crate::Failure::new(
-            "channel_unavailable",
-            format!("toast: {reason}"),
-            "retry when a herdr client is available",
-        ));
-    }
-    Ok(())
+/// hc and herdr-app offer no toast from outside a mod, so this channel is unavailable.
+pub fn toast(_title: &str, _body: &str) -> Result<(), crate::Failure> {
+    Err(crate::Failure::new(
+        "channel_unavailable",
+        "toast: the multiplexer has no toast command",
+        "use another channel; the note stays in the inbox",
+    ))
 }
 
-/// A notification for the human: herdr's toast (one slot, gone when the
-/// next arrives) plus a note in this host's store for the inbox's list.
+/// A notification for the human: a note in this host's store for the inbox's list.
 /// Host-level: the vega UAC's badge counts it (see `notify_project`).
 pub fn notify(kind: &str, pane: Option<&str>, title: &str, body: &str) {
     notify_project(kind, pane, None, None, title, body)
@@ -365,15 +347,6 @@ pub fn notify_project(
     title: &str,
     body: &str,
 ) {
-    let _ = crate::herdr(&[
-        "notification",
-        "show",
-        title,
-        "--body",
-        body,
-        "--sound",
-        "request",
-    ]);
     if let Some(store) = Store::local() {
         let note = Note {
             host: crate::state::post_host(),

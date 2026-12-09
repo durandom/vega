@@ -28,9 +28,8 @@ pub struct Supervisor {
     hooks: HookShadow,
     /// Took a prompt since it was last free.
     busy: HashSet<String>,
-    /// Panes herdr knows; meaningful once `synced`.
+    /// Terminals hc knows; meaningful once `hc_synced`.
     live: HashSet<String>,
-    synced: bool,
     hc_synced: bool,
     notified: HashMap<String, Attentions>,
     /// Went free after a prompt without a report, since when: silent once
@@ -128,19 +127,11 @@ impl Supervisor {
         lines
     }
 
-    /// Full picture: every live pane.
-    pub fn snapshot<'a>(&mut self, panes: impl IntoIterator<Item = &'a String>) {
-        self.snapshot_backend(panes, false);
-    }
-
-    pub fn snapshot_backend<'a>(&mut self, panes: impl IntoIterator<Item = &'a String>, hc: bool) {
-        self.live.retain(|p| crate::terminals::is_hc(p) != hc);
+    /// Full picture: every live hc terminal.
+    pub fn snapshot_backend<'a>(&mut self, panes: impl IntoIterator<Item = &'a String>) {
+        self.live.retain(|p| !crate::terminals::is_hc(p));
         self.live.extend(panes.into_iter().cloned());
-        if hc {
-            self.hc_synced = true;
-        } else {
-            self.synced = true;
-        }
+        self.hc_synced = true;
     }
 
     pub fn gone(&mut self, pane: &str) {
@@ -150,14 +141,10 @@ impl Supervisor {
         self.suspects.remove(pane);
     }
 
-    /// `None` until the first snapshot: absence proves nothing.
+    /// `None` until the first snapshot: absence proves nothing. An old
+    /// pane id stays unknown.
     pub fn alive(&self, pane: &str) -> Option<bool> {
-        (if crate::terminals::is_hc(pane) {
-            self.hc_synced
-        } else {
-            self.synced
-        })
-        .then(|| self.live.contains(pane))
+        (crate::terminals::is_hc(pane) && self.hc_synced).then(|| self.live.contains(pane))
     }
 
     /// A child's status; `reported`: it has a done report or a reply to its
@@ -521,15 +508,13 @@ mod tests {
     }
 
     #[test]
-    fn liveness_is_known_independently_for_each_backend() {
+    fn liveness_is_known_after_an_hc_snapshot_and_never_for_old_pane_ids() {
         let mut s = super::Supervisor::default();
-        s.snapshot([&"w1:p1".to_string()]);
         assert_eq!(s.alive("t7"), None);
-        s.snapshot_backend([&"t7".to_string()], true);
-        s.snapshot(std::iter::empty());
+        s.snapshot_backend([&"t7".to_string()]);
         assert_eq!(s.alive("t7"), Some(true));
-        assert_eq!(s.alive("w1:p1"), Some(false));
-        s.snapshot_backend(std::iter::empty(), true);
+        assert_eq!(s.alive("w1:p1"), None);
+        s.snapshot_backend(std::iter::empty());
         assert_eq!(s.alive("t7"), Some(false));
     }
 
@@ -725,11 +710,11 @@ mod tests {
     #[test]
     fn alive_is_unknown_until_synced() {
         let mut s = Supervisor::default();
-        assert_eq!(s.alive("c"), None);
-        s.snapshot(&["c".to_string()]);
-        assert_eq!(s.alive("c"), Some(true));
-        s.gone("c");
-        assert_eq!(s.alive("c"), Some(false));
+        assert_eq!(s.alive("t1"), None);
+        s.snapshot_backend(&["t1".to_string()]);
+        assert_eq!(s.alive("t1"), Some(true));
+        s.gone("t1");
+        assert_eq!(s.alive("t1"), Some(false));
     }
 
     #[test]

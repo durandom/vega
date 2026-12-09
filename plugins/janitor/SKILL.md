@@ -24,8 +24,8 @@ vega janitor scan             # re-walk the roots after cloning somewhere new
 - `find` and `list` also show other hosts' checkouts (`host` column, `other hosts as of`): vegad
   carries them through the registry; `--paths`, `report` and `skills` stay on this host.
 - Rows show branch (`merged`/`gone` against the default branch), dirty file count, ahead/behind
-  its upstream as of the last fetch, last touched, remote (`owner/repo` for GitHub), the herdr
-  pane working in it and, in `find`, tools installed from it (uv, cargo).
+  its upstream as of the last fetch, last touched, remote (`owner/repo` for GitHub) and,
+  in `find`, tools installed from it (uv, cargo).
 - `find` takes the best tier of: exact name or `owner/repo`, substring, fuzzy. Clones first. No
   hit: it re-walks the roots once, then exits 1 with `not_found`.
 - Each call refreshes checkouts whose git state moved; new ones are found daily or by `scan`.
@@ -34,7 +34,7 @@ vega janitor scan             # re-walk the roots after cloning somewhere new
 - `search` ranks this host's clones by README words (offline), fused with meaning after `embed`;
   endpoint away: words only, said on stderr.
 - Before cloning a repo, run `vega janitor find <name>`: it may already be checked out.
-- Never delete a checkout an agent works in (the `pane` column) or one that is dirty or ahead.
+- Never delete a checkout an agent works in (check `vega mux`; `pane` is empty) or one that is dirty or ahead.
 
 `embed` requires `VEGA_JANITOR_EMBED_ENDPOINT` or the first line of
 `$XDG_CONFIG_HOME/vega/janitor-embed.url` (normally `~/.config/vega/janitor-embed.url`),

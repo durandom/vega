@@ -1,56 +1,12 @@
-//! `vega mux spawn --worktree`: get a git worktree for a branch and open it as
-//! a herdr worktree workspace (nested under the repo in the sidebar).
+//! `vega mux spawn --worktree`: get a git worktree for a branch.
 //!
-//! Worktrunk (`wt`) owns the layout and the lifecycle hooks (bootstrap), like
-//! the herdr worktrunk plugin: `wt switch`, then `herdr worktree open`. vega
-//! reimplements neither. Without `wt`, `herdr worktree create` is the fallback,
-//! but only for repos without any worktrunk config: such a config states a
-//! layout or hooks that herdr cannot honor, so vega fails instead.
+//! Worktrunk (`wt`) owns the layout and the lifecycle hooks (bootstrap):
+//! `wt switch`. vega reimplements neither; without `wt` the spawn fails.
 
-use std::env;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
-use vega_herdr::{collapse_home, herdr, str_of, Failure};
-
-/// A worktree workspace, ready for `herdr agent start`.
-pub struct Opened {
-    pub path: String,
-    pub branch: String,
-    pub workspace: String,
-    pub pane: String,
-    /// The tab the pane is in; its label carries the task.
-    pub tab: String,
-    /// `created from main via wt`, `reused via herdr`, …
-    pub how: String,
-}
-
-#[derive(Debug, PartialEq)]
-enum Backend {
-    Wt,
-    Herdr,
-}
-
-pub fn open(repo: &str, branch: &str, base: Option<&str>) -> Result<Opened, Failure> {
-    let top = git(repo, &["rev-parse", "--show-toplevel"]).ok_or_else(|| {
-        Failure::new(
-            "not_a_repo",
-            format!("{} is not inside a git repository", collapse_home(repo)),
-            "pass --cwd <dir of the repo> to branch from",
-        )
-    })?;
-    let backend = backend(
-        wt_installed(),
-        Path::new(&top).join(".config/wt.toml").exists(),
-        user_config().exists(),
-    )?;
-    let (path, how) = match backend {
-        Backend::Wt => wt_switch(&top, branch, base)?,
-        Backend::Herdr => return herdr_create(&top, branch, base),
-    };
-    open_workspace(&path, branch, how)
-}
+use vega_herdr::{collapse_home, str_of, Failure};
 
 /// hc needs only the worktree path; herdr-app owns its visual space.
 pub fn hc_worktree(
@@ -68,19 +24,6 @@ pub fn hc_worktree(
     wt_switch(repo, branch, base)
 }
 
-/// wt when installed; else herdr, unless a worktrunk config asks for wt.
-fn backend(wt: bool, project_config: bool, user_config: bool) -> Result<Backend, Failure> {
-    match (wt, project_config || user_config) {
-        (true, _) => Ok(Backend::Wt),
-        (false, false) => Ok(Backend::Herdr),
-        (false, true) => Err(Failure::new(
-            "wt_not_found",
-            "this repo has a worktrunk config (layout or hooks), but `wt` is not on PATH",
-            "install worktrunk (https://worktrunk.dev), then spawn again",
-        )),
-    }
-}
-
 fn wt_installed() -> bool {
     Command::new("wt")
         .arg("--version")
@@ -88,14 +31,6 @@ fn wt_installed() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
-}
-
-/// `~/.config/worktrunk/config.toml`, where `wt config show` finds it.
-fn user_config() -> PathBuf {
-    let base = env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"));
-    base.join("worktrunk/config.toml")
 }
 
 /// `wt switch` the branch into a worktree; hooks run as configured. An existing
@@ -188,109 +123,6 @@ fn branch_exists(repo: &str, branch: &str) -> bool {
     .is_some_and(|s| !s.is_empty())
 }
 
-/// Opens the worktree at `path` as a herdr worktree workspace under the repo's
-/// root workspace, like the herdr worktrunk plugin. An already open workspace
-/// gets a new tab: its root pane may host an agent or a shell in use.
-fn open_workspace(path: &str, branch: &str, how: String) -> Result<Opened, Failure> {
-    let list = herdr(&["worktree", "list", "--cwd", path, "--json"])?;
-    let source = &list["result"]["source"];
-    let root = str_of(source, "repo_root").to_string();
-    // Without a root workspace herdr would label it after the checkout
-    // directory (`repo.git` for a bare repo); create it with the repo's name.
-    if source["source_workspace_id"].as_str().is_none() {
-        let label = str_of(source, "repo_name").trim_end_matches(".git");
-        herdr(&[
-            "workspace",
-            "create",
-            "--cwd",
-            &root,
-            "--label",
-            label,
-            "--no-focus",
-        ])?;
-    }
-    let v = herdr(&[
-        "worktree",
-        "open",
-        "--cwd",
-        &root,
-        "--path",
-        path,
-        "--label",
-        branch,
-        "--no-focus",
-        "--json",
-    ])?;
-    let r = &v["result"];
-    let workspace = str_of(&r["workspace"], "workspace_id").to_string();
-    let (pane, tab) = if r["already_open"].as_bool() == Some(true) {
-        let t = herdr(&[
-            "tab",
-            "create",
-            "--workspace",
-            &workspace,
-            "--cwd",
-            path,
-            "--no-focus",
-        ])?;
-        let p = &t["result"]["root_pane"];
-        (
-            str_of(p, "pane_id").to_string(),
-            str_of(p, "tab_id").to_string(),
-        )
-    } else {
-        let p = &r["root_pane"];
-        (
-            str_of(p, "pane_id").to_string(),
-            str_of(p, "tab_id").to_string(),
-        )
-    };
-    Ok(Opened {
-        path: path.to_string(),
-        branch: branch.to_string(),
-        workspace,
-        pane,
-        tab,
-        how,
-    })
-}
-
-/// Without wt: herdr creates the worktree (its own layout,
-/// `~/.herdr/worktrees/<repo>/<branch>`) and the workspace in one call. A
-/// worktree herdr already has for the branch is reused.
-fn herdr_create(repo: &str, branch: &str, base: Option<&str>) -> Result<Opened, Failure> {
-    let list = herdr(&["worktree", "list", "--cwd", repo, "--json"])?;
-    let existing = list["result"]["worktrees"]
-        .as_array()
-        .and_then(|ws| ws.iter().find(|w| w["branch"] == branch))
-        .map(|w| str_of(w, "path").to_string());
-    if let Some(path) = existing {
-        let how = match base {
-            Some(_) => "reused via herdr; --base ignored, the branch exists",
-            None => "reused via herdr",
-        };
-        return open_workspace(&path, branch, how.into());
-    }
-    let mut args = vec![
-        "worktree", "create", "--cwd", repo, "--branch", branch, "--label", branch,
-    ];
-    if let Some(b) = base {
-        args.extend(["--base", b]);
-    }
-    args.extend(["--no-focus", "--json"]);
-    let v = herdr(&args)?;
-    let r = &v["result"];
-    let p = &r["root_pane"];
-    Ok(Opened {
-        path: str_of(&r["worktree"], "path").to_string(),
-        branch: branch.to_string(),
-        workspace: str_of(&r["workspace"], "workspace_id").to_string(),
-        pane: str_of(p, "pane_id").to_string(),
-        tab: str_of(p, "tab_id").to_string(),
-        how: format!("created from {} via herdr (no wt)", base.unwrap_or("HEAD")),
-    })
-}
-
 /// `git -C <dir> <args>`, trimmed stdout on success.
 fn git(dir: &str, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -328,21 +160,6 @@ fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn backend_prefers_wt_and_refuses_herdr_for_a_wt_repo() {
-        assert_eq!(backend(true, false, false).unwrap(), Backend::Wt);
-        assert_eq!(backend(true, true, true).unwrap(), Backend::Wt);
-        assert_eq!(backend(false, false, false).unwrap(), Backend::Herdr);
-        assert_eq!(
-            backend(false, true, false).unwrap_err().code,
-            "wt_not_found"
-        );
-        assert_eq!(
-            backend(false, false, true).unwrap_err().code,
-            "wt_not_found"
-        );
-    }
 
     #[test]
     fn wt_failure_keeps_error_lines_and_drops_noise() {

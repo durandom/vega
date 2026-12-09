@@ -29,7 +29,7 @@ fn quiet_attention_uses_durable_evidence_and_item_identity() {
     }
     let mut sup = Supervisor::default();
     let mut d = Delivery::default();
-    for pane in ["t2", "w1:p2"] {
+    for pane in ["t2", "t3"] {
         st::save_parent_on(None, pane, "child", "t1");
         st::save_mode(None, pane, "child", st::Mode::Headless);
         st::save_silence(None, pane, &st::Silence::default());
@@ -37,13 +37,12 @@ fn quiet_attention_uses_durable_evidence_and_item_identity() {
         sup.observe(pane, "idle", false);
     }
     d.status("t1", "idle");
-    sup.snapshot([&"w1:p2".to_string()]);
-    sup.snapshot_backend([&"t2".to_string(), &"t1".to_string()], true);
+    sup.snapshot_backend([&"t2".to_string(), &"t3".to_string(), &"t1".to_string()]);
     let initial = due_wakes(&mut sup, &d, None).remove("t1").unwrap().1;
     assert_eq!(initial.len(), 2);
     sup.woke("t1", &initial);
     assert!(due_wakes(&mut sup, &d, None).is_empty());
-    for pane in ["t2", "w1:p2"] {
+    for pane in ["t2", "t3"] {
         for outcome in [st::Outcome::Succeeded, st::Outcome::Failed] {
             st::save_done(
                 None,
@@ -72,7 +71,7 @@ fn quiet_attention_uses_durable_evidence_and_item_identity() {
             .any(|(p, _)| p == pane));
         vega_ci_watch::store::remove_watch(&target, pane);
         let review = vega_gate::state::Review::from_json(&serde_json::json!({
-            "pane":"t99", "author_pane":pane, "repo":"/r", "clone":"/c", "started_at":vega_ci_watch::unix_now(), "timeout_secs":60
+            "backend":"hc", "pane":"t99", "author_pane":pane, "repo":"/r", "clone":"/c", "started_at":vega_ci_watch::unix_now(), "timeout_secs":60
         })).unwrap();
         review.save().unwrap();
         assert!(!attentions(&sup, &d, None)["t1"]
@@ -131,12 +130,12 @@ fn quiet_attention_uses_durable_evidence_and_item_identity() {
     sup.gone("t2");
     let set = attentions(&sup, &d, None).remove("t1").unwrap().0;
     assert_eq!(set.len(), 1);
-    assert_eq!(set.iter().next().unwrap().0, "w1:p2");
+    assert_eq!(set.iter().next().unwrap().0, "t3");
     // An equally-sized set with a different item is a new actionable wake.
     sup.woke("t1", &set);
     st::save_done(
         None,
-        "w1:p2",
+        "t3",
         &st::Done {
             outcome: st::Outcome::Succeeded,
             summary: "done".into(),

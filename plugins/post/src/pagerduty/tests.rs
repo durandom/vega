@@ -591,17 +591,17 @@ fn board_notes_are_durable_scoped_and_resolve_on_handoff_or_absence() {
 }
 
 #[test]
-fn agent_project_discovery_uses_local_workspace_common_dirs() {
+fn agent_project_discovery_uses_the_cwd_then_the_repo_key() {
     let agents = json!({"result":{"agents":[
-        {"workspace_id":"w1","repo_key":"/ignored-agent-metadata","cwd":"/not/the/repo"},
-        {"repo_key":"/local/orrery/.git","workspace_id":"w2"},
-        {"workspace_id":"w3","cwd":"/nonexistent-pd-test-directory"}
+        {"repo_key":"/ignored-agent-metadata","cwd":"/the/repo"},
+        {"repo_key":"/local/orrery/.git"},
+        {"cwd":"/nonexistent-pd-test-directory"},
+        {}
     ]}});
-    let spaces = json!({"result":{"workspaces":[{"workspace_id":"w1","worktree":{"repo_key":"/local/orrery/.git"}}]}});
     assert_eq!(
-        agent_projects(&agents, &spaces),
+        agent_projects(&agents),
         vec![
-            "/local/orrery/.git",
+            "/the/repo",
             "/local/orrery/.git",
             "/nonexistent-pd-test-directory"
         ]
@@ -734,7 +734,7 @@ fn non_repository_pane_cwd_does_not_report_an_ownership_problem() {
     let dir = tempdir().unwrap();
     let cwd = dir.path().to_str().unwrap();
     let agents = json!({"result":{"agents":[{"cwd":cwd}]}});
-    let locations = agent_projects(&agents, &json!({}));
+    let locations = agent_projects(&agents);
     assert_eq!(locations, [cwd]);
     let mut ownership = read_ownership(locations, |p| fs::canonicalize(p));
     assert!(ownership.projects.is_empty());

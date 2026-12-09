@@ -1,20 +1,18 @@
-//! Local discovery and target transport for the two terminal backends.
+//! Local discovery and target transport for hc terminals.
 use serde_json::{json, Value};
 use vega_herdr::{hc::hc_local, Failure};
 
 /// Internal pane spelling. Canonical addresses and bare IDs share an inbox.
 pub fn bare(pane: &str) -> &str {
     if vega_herdr::pane::is_address(pane) {
-        pane.strip_prefix("hc:")
-            .or_else(|| pane.strip_prefix("herdr:"))
-            .unwrap_or(pane)
+        pane.strip_prefix("hc:").unwrap_or(pane)
     } else {
         pane
     }
 }
 
 pub fn is_hc(pane: &str) -> bool {
-    vega_herdr::pane::parse(pane).is_some_and(|p| p.backend == vega_herdr::pane::Backend::Hc)
+    vega_herdr::pane::parse(pane).is_some()
 }
 
 /// Only this core's terminals: remote cwd/identity belongs to its own vegad.
@@ -90,65 +88,27 @@ pub(crate) fn apply_spaces(agents: &mut [Value], doc: &Value) {
     }
 }
 
-/// Keep source failures separate: a failed backend is not an empty backend.
+/// A failed source is not an empty one.
 pub struct Inventory {
-    pub herdr: Result<Vec<Value>, String>,
     pub hc: Result<Vec<Value>, String>,
-    pub workspaces: Vec<Value>,
-    pub workspace_error: Option<String>,
 }
 
 impl Inventory {
     pub fn read() -> Self {
-        let list = |what: &str, key: &str| {
-            vega_herdr::herdr_local(&[what, "list"]).map_err(|e| e.message)?["result"][key]
-                .as_array()
-                .cloned()
-                .ok_or_else(|| format!("invalid herdr {what} snapshot"))
-        };
-        let workspaces = list("workspace", "workspaces");
-        let herdr = list("agent", "agents");
         Self {
-            herdr,
             hc: hc_list().map_err(|e| e.message),
-            workspace_error: workspaces.as_ref().err().cloned(),
-            workspaces: workspaces.unwrap_or_default(),
         }
     }
 
     pub fn agents(&self) -> Vec<Value> {
-        self.herdr
-            .as_ref()
-            .into_iter()
-            .chain(self.hc.as_ref())
-            .flatten()
-            .cloned()
-            .collect()
+        self.hc.clone().unwrap_or_default()
     }
 
     /// Do not renew stale agents as fresh, or delete them, on a source outage.
-    /// An unavailable backend with no previously published agents can coexist
-    /// with the other backend (in particular an hc-only host without herdr).
-    pub fn checked(&self, host: &str, view: &vega_registry::View) -> Result<Vec<Value>, String> {
-        if self.herdr.is_ok() {
-            if let Some(why) = &self.workspace_error {
-                return Err(format!("herdr snapshot unavailable: {why}"));
-            }
-        }
-        if self.herdr.is_err() && self.hc.is_err() {
-            return Err("neither terminal backend answered".into());
-        }
-        for (backend, source) in [("herdr", &self.herdr), ("hc", &self.hc)] {
-            if let Err(why) = source {
-                let prefix = format!("{}.agent.", vega_registry::token(host));
-                if view.entries.iter().any(|(k, v)| {
-                    k.starts_with(&prefix) && v["backend"].as_str().unwrap_or("herdr") == backend
-                }) {
-                    return Err(format!("{backend} snapshot unavailable: {why}"));
-                }
-            }
-        }
-        Ok(self.agents())
+    pub fn checked(&self) -> Result<Vec<Value>, String> {
+        self.hc
+            .clone()
+            .map_err(|why| format!("hc snapshot unavailable: {why}"))
     }
 }
 
@@ -240,22 +200,13 @@ fn send_guard(status: &str, queued: bool, unknown_ok: bool) -> Option<&'static [
 }
 
 pub fn prompt(pane: &str, text: &str) -> Result<(), Failure> {
-    if is_hc(pane) {
-        send_hc(pane, text, true)
-    } else {
-        let pane = bare(pane);
-        vega_herdr::herdr_local(&["agent", "prompt", pane, text])?;
-        vega_herdr::prompt::confirm_taken(pane, text)
-    }
+    send_hc(pane, text, true)
 }
 
 /// The qualified hc machine name is the registry host by convention.
 /// No SSH target, hostname heuristic, or persistent alias mapping participates.
 pub fn machine_host(pane: &str) -> Option<String> {
-    let p = vega_herdr::pane::parse(pane)?;
-    (p.backend == vega_herdr::pane::Backend::Hc)
-        .then_some(p.machine)
-        .flatten()
+    vega_herdr::pane::parse(pane)?.machine
 }
 
 pub fn mail_target(
@@ -356,31 +307,18 @@ mod tests {
     }
 
     #[test]
-    fn failed_backend_cannot_delete_or_renew_its_registry_entries() {
-        let i = Inventory {
-            herdr: Err("down".into()),
-            hc: Ok(vec![]),
-            workspaces: vec![],
-            workspace_error: None,
-        };
-        let mut v = vega_registry::View::default();
-        assert!(i.checked("host", &v).is_ok());
-        v.entries.insert(
-            vega_registry::agent_key("host", "w1:p1"),
-            json!({"pane":"w1:p1"}),
-        );
-        assert!(i.checked("host", &v).is_err());
-        let i = Inventory {
-            herdr: Ok(vec![]),
+    fn a_failed_snapshot_cannot_delete_or_renew_registry_entries() {
+        let down = Inventory {
             hc: Err("down".into()),
-            workspaces: vec![],
-            workspace_error: None,
         };
-        assert!(i.checked("host", &v).is_ok());
-        v.entries.insert(
-            vega_registry::agent_key("host", "t1"),
-            json!({"pane":"t1","backend":"hc"}),
+        assert_eq!(
+            down.checked().unwrap_err(),
+            "hc snapshot unavailable: down"
         );
-        assert!(i.checked("host", &v).is_err());
+        assert!(down.agents().is_empty());
+        let up = Inventory {
+            hc: Ok(vec![json!({"pane_id":"t1","backend":"hc"})]),
+        };
+        assert_eq!(up.checked().unwrap().len(), 1);
     }
 }

@@ -1,27 +1,23 @@
-//! hc transport and ancestry-verified identity, alongside the unchanged TUI path.
+//! hc transport and ancestry-verified identity.
 use crate::{Failure, BOUNDED, DAEMON_CALL_TIMEOUT};
 use serde_json::Value;
 use std::{env, process::Command, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Terminal {
-    Herdr(String),
     Hc(String),
 }
 
 impl Terminal {
     pub fn pane(&self) -> &str {
         match self {
-            Self::Herdr(pane) | Self::Hc(pane) => pane,
+            Self::Hc(pane) => pane,
         }
     }
 
-    /// Local agent metadata, in the existing TUI agent shape.
+    /// Local agent metadata, in vega's agent shape.
     pub fn agent(&self) -> Result<Value, Failure> {
         match self {
-            Self::Herdr(pane) => {
-                Ok(crate::herdr_local(&["agent", "get", pane])?["result"]["agent"].clone())
-            }
             Self::Hc(pane) => {
                 let info = hc_local(&["get", pane])?;
                 let kind = match info["status"]["app"].as_str().unwrap_or("") {
@@ -40,9 +36,6 @@ impl Terminal {
     /// An adoption in vega overrides the native hc parent link.
     pub fn parent(&self, agent: &Value) -> Option<crate::state::Parent> {
         crate::state::parent_of(self.pane(), crate::agent_name(agent)).or_else(|| {
-            if !matches!(self, Self::Hc(_)) {
-                return None;
-            }
             let parent = agent["parent"].as_str().filter(|p| !p.is_empty())?;
             let address = crate::pane::parse(parent)?;
             Some(crate::state::Parent {
@@ -53,12 +46,9 @@ impl Terminal {
     }
 }
 
-/// Select the most specific environment first; stale TUI context never falls
-/// through to an enclosing hc terminal. No environment means no terminal.
+/// The hc terminal that hosts this process, verified by process ancestry.
+/// No environment means no terminal.
 pub fn own_terminal() -> Result<Terminal, Failure> {
-    if env::var_os("HERDR_PANE_ID").is_some_and(|v| !v.is_empty()) {
-        return crate::me().map(|m| Terminal::Herdr(m.pane));
-    }
     let missing = || {
         Failure::new(
             "not_in_terminal",
@@ -247,15 +237,10 @@ pub fn terminal_list() -> Result<Value, Failure> {
     Ok(result)
 }
 
-/// hc owns the fleet. Before migration starts, retain the TUI inventory.
-/// Errors are not an empty fleet: never deploy against a stale fallback.
+/// hc owns the fleet. Errors are not an empty fleet: never deploy against a
+/// stale fallback.
 pub fn machines() -> Result<Value, Failure> {
-    let v = match hc_local(&["machine", "ls"]) {
-        Err(f) if f.code == "hc_not_found" => {
-            return crate::herdr_local(&["machine", "list", "--json"])
-        }
-        v => v?,
-    };
+    let v = hc_local(&["machine", "ls"])?;
     let rows = v["machines"].as_array().ok_or_else(|| {
         Failure::new(
             "hc_bad_output",
@@ -263,9 +248,6 @@ pub fn machines() -> Result<Value, Failure> {
             "check hc --version",
         )
     })?;
-    if rows.is_empty() {
-        return crate::herdr_local(&["machine", "list", "--json"]);
-    }
     let paused = crate::paused::list();
     Ok(Value::Array(rows.iter().map(|m| {
         let off = m["name"].as_str().is_some_and(|n| paused.iter().any(|p| p == n));

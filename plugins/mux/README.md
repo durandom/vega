@@ -1,20 +1,19 @@
 # vega mux
 
-Lets coding agents work with each other through herdr TUI panes or hc terminals, on this machine or on saved remote machines. An agent
+Lets coding agents work with each other through hc terminals, on this machine or on saved remote machines. An agent
 lists the others, reads what they said, messages them, answers their dialogs and spawns new agents, also in their
 own git worktree. It is how the UAC runs its sentinels.
 
-`spawn` selects the caller's ancestry-verified terminal world (`--backend herdr|hc`
-can override it). hc launches use `--outlive-parent`, the shared harness defaults and
+`spawn` starts hc terminals (`--backend hc` is still accepted). Launches use
+`--outlive-parent`, the shared harness defaults and
 repo trust, a separate API environment map, and the caller's `herdr.space` label.
 Remote launches run the target's `vega-mux prepare` helper to inherit its existing
 repository trust and hook approvals; matching vega versions are needed on both ends. `--worktree` uses
 worktrunk and `herdr-app do space.new`, then selects the space shown before, so the new space
 opens in the background (if `herdr-app ls` or the reselect fails, spawn warns on stderr and the new space
-stays shown); explicit `--at split|workspace` is TUI-only.
-Target commands accept `hc:t7` or `hc:machine/t7` independently of the caller's world.
-`--machine` lookup uses `hc machine ls`, falling back to `herdr machine list` when hc
-is absent or its fleet is empty. hc remote spawn refuses corporate-to-private control.
+stays shown); explicit `--at split|workspace` is refused.
+Target commands accept a name, `t7`, `hc:t7` or `hc:machine/t7`.
+`--machine` lookup uses `hc machine ls`. Remote spawn refuses corporate-to-private control.
 
 `mode --machine <host> <pane> [headed|headless]` executes on the pane host through
 hc, so its local mode query, question hooks and `vega review start` share the same
@@ -37,8 +36,7 @@ inspect `vega post log --pane <pane>` on the owning host for broker read status.
 
 Commands: `vega mux`, `show`, `transcript`, `send`, `dialog`, `answer`, `spawn`, `close`, `reopen`, and for the Slayer `next`
 (the agent that has waited longest, on any host). There is no default vega key binding for `next`;
-hc targets focus through `herdr-app do agent.focus`. In the TUI, use herdr's goto
-overlay (`prefix+g`, then `d`) to list done agents across machines and switch to one.
+targets focus through `herdr-app do agent.focus`.
 
 `spawn --bead <id>` derives the tier from a `tier:flagship|balanced|budget` label,
 then from type: decision/research -> flagship, task/bug/feature/epic -> balanced,
@@ -77,10 +75,10 @@ bar for the user, and the parent gets a copy by mail with the reply command
 bar at any time.
 
 `vega mux reopen <name|pane>` respawns a closed Claude or Codex agent in a new
-TUI workspace or hc tab using its recorded cwd, parent, mode and session. The cwd can be a
+hc tab using its recorded cwd, parent, mode and session. The cwd can be a
 worktree or a plain directory; keep it after closing if you want to reopen.
-Spawn saves a durable backend record and captures herdr's session ID when available;
-hc captures the child's harness session env on an ancestry-verified vega call.
+Spawn saves a durable record; the child's harness session env is captured on an
+ancestry-verified vega call. A record of the removed herdr TUI backend is never reopened.
 Close preserves that ID before dropping supervision records. Missing session IDs,
 removed directories, running names and unsupported kinds return structured errors.
 Reopen is local only and preserves extra harness args, but does not store or replay
@@ -100,12 +98,9 @@ preserving the rest of `shell_environment_policy`; an `include_only` allowlist m
 still retain `SSH_AUTH_SOCK`. No socket path is hardcoded. Manually started Codex
 panes are unchanged and need their own environment policy configuration.
 
-TUI Codex spawns also set the herdr pane identity vega tools read (`vega ci watch`, the gate,
-`vega orchestration`): `-c shell_environment_policy.set.HERDR_PANE_ID="<new pane>"` and, on a
-local spawn with `HERDR_SOCKET_PATH` set, `...set.HERDR_SOCKET_PATH`. `--env HERDR_PANE_ID=...`
-and explicit Codex `-c` arguments win the same way. hc Codex spawns inherit the child
-terminal environment so tool shells retain the new `HC_*` identity, rather than
-copying the parent's terminal ID; explicit trailing config overrides still win.
+Codex spawns inherit the child terminal environment so tool shells retain the new
+`HC_*` identity, rather than copying the parent's terminal ID; explicit trailing
+config overrides still win.
 
 Codex spawns default to `FORCE_COLOR=1` (basic ANSI colours), so the composer uses
 terminal defaults and stays readable after a live light/dark appearance switch. Codex caches

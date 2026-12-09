@@ -559,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_herdr_snapshot_preserves_live_registry_and_lineage() {
+    fn failed_hc_snapshot_preserves_live_registry_and_lineage() {
         use std::os::unix::fs::PermissionsExt;
         const FIXTURE: &str = "VEGA_HISTORY_SNAPSHOT_FIXTURE";
         if std::env::var_os(FIXTURE).is_none() {
@@ -567,7 +567,7 @@ mod tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "history::tests::failed_herdr_snapshot_preserves_live_registry_and_lineage",
+                    "history::tests::failed_hc_snapshot_preserves_live_registry_and_lineage",
                     "--nocapture",
                 ])
                 .env(FIXTURE, "1")
@@ -586,7 +586,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(
-                stdout.contains("registry: off (herdr snapshot unavailable: fixture snapshot failure); local state only"),
+                stdout.contains("registry: off (hc snapshot unavailable: hc returned no valid RPC reply); local state only"),
                 "{stdout}"
             );
             return;
@@ -594,9 +594,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let herdr = bin.join("herdr");
-        std::fs::write(&herdr, include_str!("../tests/fixtures/history-herdr.sh")).unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A core that answers no valid RPC reply: the snapshot fails.
         let hc = bin.join("hc");
         std::fs::write(&hc, "#!/bin/sh\necho '{\"terminals\":[]}'\n").unwrap();
         std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -645,16 +643,15 @@ mod tests {
             }).await.unwrap();
             let client = connect(&url, &host_seed, "_INBOX_proteus").await;
             let kv = vega_registry::bucket(&client).await.unwrap();
-            let key = vega_registry::agent_key("proteus", "w1:p1");
-            let value = json!({"schema":2,"pane":"w1:p1","name":"worker","kind":"codex","status":"working"});
+            let key = vega_registry::agent_key("proteus", "t1");
+            let value = json!({"schema":2,"pane":"t1","backend":"hc","name":"worker","kind":"codex","status":"working"});
             kv.put(&key, value.to_string().into()).await.unwrap();
             let desired = BTreeMap::from([(key.clone(), value.clone())]);
             let spool = outbox::root().unwrap();
             let mut history = Lineage::default();
             history.reconcile(&spool, "proteus", desired.clone()).unwrap();
             let before = outbox::pending(&spool).unwrap();
-            for failed in ["agent", "workspace"] {
-                std::env::set_var("VEGA_SNAPSHOT_FAIL", failed);
+            {
                 let mut registry = crate::Registry {
                     kv: Some(kv.clone()), last: desired.clone(),
                     janitor_next: Some(std::time::Instant::now() + Duration::from_secs(3600)),
@@ -666,10 +663,10 @@ mod tests {
                         history.reconcile(&spool, "proteus", values).unwrap();
                     }
                 }
-                assert_eq!(registry.state, "registry: off", "failed {failed} snapshot must stop reconciliation");
+                assert_eq!(registry.state, "registry: off", "a failed snapshot must stop reconciliation");
                 let saved = kv.get(&key).await.unwrap().expect("live agent must not be deleted");
                 assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), value);
-                assert_eq!(outbox::pending(&spool).unwrap(), before, "failed {failed} snapshot emitted lifecycle events");
+                assert_eq!(outbox::pending(&spool).unwrap(), before, "a failed snapshot emitted lifecycle events");
                 for path in outbox::pending(&spool).unwrap() {
                     let event: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                     assert_ne!(event["kind"], "lineage.end");

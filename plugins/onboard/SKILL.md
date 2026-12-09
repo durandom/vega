@@ -1,6 +1,6 @@
 ---
 name: vega-onboard
-description: Onboards a host to vega and shows what changed after an upgrade. Lists the required and optional infra (mise, cargo, herdr, an agent; NATS, tailnet, Dolt, gh and more) with the next step per gap, applies the default agent config without replacing the user's own files, and lists the changelog entries since this host's last look. Use when vega was just installed or upgraded on a host, or when a vega feature does not work there.
+description: Onboards a host to vega and shows what changed after an upgrade. Lists the required and optional infra (mise, cargo, an agent; NATS, tailnet, Dolt, gh and more) with the next step per gap, applies the default agent config without replacing the user's own files, and lists the changelog entries since this host's last look. Use when vega was just installed or upgraded on a host, or when a vega feature does not work there.
 ---
 
 # vega onboard: set up a host, catch up after an upgrade
@@ -21,7 +21,7 @@ vega onboard changes [--all]   # changelog entries since last seen (or all)
 - `vega post relay install` once per host, also without a broker: vegad then runs in local mode
   (sidebar, attention, upgrade proposals typed into the vega session; cross-host mail off).
 - `apply`: hooks and skills always (they only add vega's entries); whole files (CLAUDE.md,
-  AGENTS.md, output styles, herdr's config.toml, dcg.config and dcg.packs) and settings keys
+  AGENTS.md, output styles, dcg.config and dcg.packs) and settings keys
   only where the user has none. Missing dcg config/packs are written; differing ones are kept.
   A `kept` unit is the user's own: `vega config diff <unit>` shows the default, `vega config apply
   <unit>` takes it.

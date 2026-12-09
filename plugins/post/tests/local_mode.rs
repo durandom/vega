@@ -1,7 +1,7 @@
 #![cfg(all(unix, not(feature = "client-only")))]
 //! vegad without a broker (docs/design/vegad.md, Local mode): it stays up,
 //! keeps the upstream check running and types the upgrade proposal into the
-//! vega session itself. Temp HOME, a fake herdr, a closed broker port.
+//! vega session itself. Temp HOME, a fake hc, a closed broker port.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -18,17 +18,6 @@ impl Drop for Relay {
         let _ = self.0.wait();
     }
 }
-
-const FAKE_HERDR: &str = r#"#!/bin/sh
-case "$1 $2" in
-  "api schema") echo '{"error":{"code":"unknown","message":"no socket api"}}'; exit 1 ;;
-  "agent list") echo '{"result":{"agents":[{"pane_id":"w1:p1","agent_status":"idle","agent":"claude"}]}}' ;;
-  "pane list") printf '{"result":{"panes":[{"pane_id":"w1:p1","workspace_id":"w1","cwd":"%s","agent":"claude"}]}}\n' "$FAKE_CHECKOUT" ;;
-  "agent prompt") printf '%s %s\n' "$3" "$4" >> "$FAKE_LOG/prompts"; echo '{"result":{}}' ;;
-  "pane read") printf 'done\n────────\n❯ \n────────\n  status\n' ;;
-  *) echo '{"result":{}}' ;;
-esac
-"#;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -64,7 +53,7 @@ fn wait_for(what: &str, within: Duration, mut f: impl FnMut() -> Option<String>)
     }
 }
 
-fn env(cmd: &mut Command, home: &Path, bin: &Path, checkout: &Path) {
+fn env(cmd: &mut Command, home: &Path, bin: &Path) {
     let git_dir = Command::new("sh")
         .args(["-c", "dirname \"$(command -v git)\""])
         .output()
@@ -78,8 +67,7 @@ fn env(cmd: &mut Command, home: &Path, bin: &Path, checkout: &Path) {
         // A configured broker nobody listens on: refused at once.
         .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
         .env("VEGA_POST_HOST", "testhost")
-        .env("FAKE_LOG", home)
-        .env("FAKE_CHECKOUT", checkout);
+        .env("FAKE_PID", std::process::id().to_string());
 }
 
 #[test]
@@ -88,9 +76,24 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
     let home = tmp.path().to_path_buf();
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let herdr = bin.join("herdr");
-    fs::write(&herdr, FAKE_HERDR).unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    let hc = bin.join("hc");
+    fs::write(
+        &hc,
+        format!("#!{}\n{}", py.trim(), include_str!("fixtures/hc-mail.py")),
+    )
+    .unwrap();
+    fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
+    // The terminal shows Claude's empty input box.
+    fs::write(
+        home.join("hc-screen"),
+        "done\n────────\n❯ \n────────\n  status\n",
+    )
+    .unwrap();
 
     // The checkout: installed at A, its upstream at B (one commit ahead).
     let checkout: PathBuf = home.join("src/vega");
@@ -101,6 +104,12 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
     git(&checkout, &["commit", "-q", "--allow-empty", "-m", "b"]);
     let b = git(&checkout, &["rev-parse", "HEAD"]);
 
+    // One claude terminal, in the checkout.
+    fs::write(
+        home.join("hc.json"),
+        serde_json::json!({"terminals":[{"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":"t1","state":"live","name":"t1","cwd":checkout,"turn":0,"status":{"app":"claude-code","state":"idle"}}]}).to_string(),
+    )
+    .unwrap();
     let state = home.join("state/vega");
     fs::create_dir_all(&state).unwrap();
     // Local mode is available after the one-time identity cutover completed.
@@ -141,7 +150,7 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
     let mut cmd = Command::new(exe);
     let out = fs::File::create(home.join("relay.log")).unwrap();
     cmd.arg("relay").stdout(out).stderr(Stdio::null());
-    env(&mut cmd, &home, &bin, &checkout);
+    env(&mut cmd, &home, &bin);
     let mut relay = Relay(cmd.spawn().unwrap());
 
     let prompts = home.join("prompts");
@@ -172,7 +181,7 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
                 return None;
             }
             assert_eq!(local.len(), 1);
-            assert_eq!(local[0]["data"]["pane"], "w1:p1");
+            assert_eq!(local[0]["data"]["pane"], "t1");
             assert!(local[0]["data"]["body"]
                 .as_str()
                 .unwrap()
@@ -180,12 +189,24 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
             Some("captured".into())
         },
     );
-    let line = typed
+    let sent: Vec<serde_json::Value> = typed
         .lines()
-        .find(|l| l.contains("vega upgrade available"))
-        .unwrap();
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let sent: Vec<_> = sent
+        .iter()
+        .filter(|v| {
+            v["text"]
+                .as_str()
+                .unwrap()
+                .contains("vega upgrade available")
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "{typed}");
+    assert_eq!(sent[0]["pane"], "t1", "{typed}");
+    let line = sent[0]["text"].as_str().unwrap();
     assert!(
-        line.starts_with("w1:p1 [tool vega-upgrade] vega upgrade available: 1 commit"),
+        line.starts_with("[tool vega-upgrade] vega upgrade available: 1 commit"),
         "{line}"
     );
     assert!(line.contains("Ask the user"), "{line}");
@@ -196,7 +217,7 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
 
     let mut st = Command::new(exe);
     st.args(["relay", "status"]);
-    env(&mut st, &home, &bin, &checkout);
+    env(&mut st, &home, &bin);
     let out = String::from_utf8_lossy(&st.output().unwrap().stdout).into_owned();
     assert!(out.contains("vegad: running"), "{out}");
     assert!(
@@ -212,7 +233,7 @@ fn without_a_broker_vegad_stays_up_and_types_the_upgrade_proposal() {
     // Sample output with `--nocapture`.
     eprintln!("{out}---\n{log}---\n{typed}");
     assert!(
-        log.contains("local: tool vega-upgrade mail typed into w1:p1"),
+        log.contains("local: tool vega-upgrade mail typed into t1"),
         "{log}"
     );
 }

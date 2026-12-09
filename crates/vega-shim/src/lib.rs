@@ -192,43 +192,31 @@ pub fn path_without_shims(tool: &str, self_path: &Path) -> OsString {
     env::join_paths(dirs).expect("PATH entries must be joinable")
 }
 
-/// The agent session (P3): the harness's session id, else the herdr pane.
+/// The agent session (P3): the harness's session id, else the terminal.
 pub fn session_id() -> Option<String> {
     [
         "CLAUDE_CODE_SESSION_ID",
         "CODEX_THREAD_ID",
-        "HERDR_PANE_ID",
         "HC_TERMINAL_ID",
     ]
     .iter()
     .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
-/// The herdr pane this call runs in, else the session marked with its
+/// The terminal this call runs in, else the session marked with its
 /// harness (`codex:<thread id>`, `claude:<session id>`); `unknown` without
-/// both. Only a pane id passes [`is_pane`].
+/// both. Only a terminal address passes [`is_pane`].
 pub fn pane_key() -> String {
     let var = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
-    var("HERDR_PANE_ID")
-        .or_else(|| var("HC_TERMINAL_ID"))
+    var("HC_TERMINAL_ID")
         .or_else(|| var("CODEX_THREAD_ID").map(|t| format!("codex:{t}")))
         .or_else(|| var("CLAUDE_CODE_SESSION_ID").map(|t| format!("claude:{t}")))
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Recognize bare or backend-qualified herdr/hc addresses. Session keys
+/// Recognize bare or `hc:`-qualified terminal addresses. Session keys
 /// (`codex:01a1-…`, a bare UUID) and `unknown` are not terminal addresses.
 pub fn is_pane(key: &str) -> bool {
-    let id = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric());
-    let herdr = |s: &str| {
-        let Some((w, p)) = s.split_once(':') else {
-            return false;
-        };
-        w.strip_prefix('w').is_some_and(id) && p.strip_prefix('p').is_some_and(id)
-    };
-    if let Some(p) = key.strip_prefix("herdr:") {
-        return herdr(p);
-    }
     let p = key.strip_prefix("hc:").unwrap_or(key);
     let hc = |s: &str| {
         s.strip_prefix('t').is_some_and(|n| {
@@ -243,14 +231,7 @@ pub fn is_pane(key: &str) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     };
-    if hc(p) || p.split_once('/').is_some_and(|(m, t)| label(m) && hc(t)) {
-        return true;
-    }
-    !key.starts_with("hc:")
-        && (herdr(key)
-            || key
-                .split_once(':')
-                .is_some_and(|(m, p)| label(m) && herdr(p)))
+    hc(p) || p.split_once('/').is_some_and(|(m, t)| label(m) && hc(t))
 }
 
 /// True the first time `key` is seen in `session` (P4: each hint once per
@@ -388,16 +369,7 @@ mod tests {
 
     #[test]
     fn terminal_address_grammar() {
-        for good in [
-            "w1:p2",
-            "herdr:w1:p2",
-            "io:w1:p2",
-            "t7",
-            "hc:t7",
-            "hc:io/t1b",
-            "io/t7",
-            "hc:io/t7",
-        ] {
+        for good in ["t7", "hc:t7", "hc:io/t1b", "io/t7", "hc:io/t7"] {
             assert!(is_pane(good), "{good}");
         }
         for bad in [
@@ -405,6 +377,9 @@ mod tests {
             "codex:123",
             "hc:t",
             "herdr:t7",
+            "herdr:w1:p2",
+            "w1:p2",
+            "io:w1:p2",
             "hc:w1:p2",
             "../t7",
             "io/t7/x",
@@ -439,11 +414,12 @@ mod tests {
 
     #[test]
     fn only_pane_ids_are_panes() {
-        assert!(is_pane("w3V:p1"));
+        assert!(is_pane("t3"));
         for k in [
             "codex:01a12009-494e",
             "01a12009-494e-7831",
             "unknown",
+            "w3V:p1",
             "w3V:",
             ":p1",
         ] {

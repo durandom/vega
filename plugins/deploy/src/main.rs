@@ -1,7 +1,7 @@
 //! `vega deploy`: build and install vega on other machines.
 //!
-//! hc owns the machine inventory, with a herdr fallback while hc is absent or
-//! empty. Only SSH transports are deployed; command transports are skipped.
+//! hc owns the machine inventory.
+//! Only SSH transports are deployed; command transports are skipped.
 //! vega builds on the target, so every architecture
 //! works without cross-compiling: ssh in, fetch and fast-forward a pushed branch
 //! (`main` unless `--from-branch` selects another), run
@@ -10,7 +10,7 @@
 //! committed and pushed code gets deployed.
 //!
 //! Replies from other machines go through the broker (`vega post`), so the
-//! target needs no ssh access or herdr profile back to this machine. The
+//! target needs no ssh access back to this machine. The
 //! status shows whether its vegad (`vega post relay`) runs the installed binary.
 
 mod overrides;
@@ -368,7 +368,7 @@ fn status() -> Result<ExitCode, Failure> {
     println!("this: {host}");
     if list.is_empty() {
         println!("machines: 0 machines saved");
-        println!("help: inspect `hc machine ls` (legacy fallback: `herdr machine list`)");
+        println!("help: inspect `hc machine ls`");
         return Ok(ExitCode::SUCCESS);
     }
     println!("machines[{}]{{name,arch,commit,vega,relay}}:", list.len());

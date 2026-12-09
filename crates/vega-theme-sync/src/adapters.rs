@@ -1,5 +1,5 @@
 //! One adapter per tool, ported from dotfiles `bin/theme-sync` (claude,
-//! delta, pi, openusage, gh-dash) plus codex and herdr. Each reads and
+//! delta, pi, openusage, gh-dash) plus codex. Each reads and
 //! writes only its own key and writes only on a change, so `apply` is
 //! idempotent. A missing config file means the tool is not set up on this
 //! host: skipped, never created.
@@ -14,15 +14,7 @@ use toml_edit::{value, DocumentMut};
 use crate::prefs::Prefs;
 use crate::{files, Env, Mode};
 
-pub const TOOLS: [&str; 7] = [
-    "claude",
-    "codex",
-    "pi",
-    "delta",
-    "openusage",
-    "gh-dash",
-    "herdr",
-];
+pub const TOOLS: [&str; 6] = ["claude", "codex", "pi", "delta", "openusage", "gh-dash"];
 
 /// What a tool's setting means now.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,8 +35,6 @@ pub struct Status {
     /// The raw setting, e.g. `Bluloco Dark`; empty when unset.
     pub value: String,
     pub current: Current,
-    /// Who owns the file when vega must not write it.
-    pub read_only: Option<&'static str>,
 }
 
 impl Status {
@@ -61,14 +51,9 @@ impl Status {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Unchanged,
-    Set {
-        from: String,
-        to: String,
-    },
+    Set { from: String, to: String },
     Native,
     Skipped(String),
-    /// Drift vega leaves to the file's owner: the fix.
-    ReadOnly(String),
     Failed(String),
 }
 
@@ -84,7 +69,6 @@ impl Outcome {
             }
             Outcome::Native => "native auto".into(),
             Outcome::Skipped(r) => format!("skipped: {r}"),
-            Outcome::ReadOnly(r) => format!("read-only: {r}"),
             Outcome::Failed(e) => format!("failed: {e}"),
         }
     }
@@ -120,14 +104,12 @@ pub fn status(env: &Env, prefs: &Prefs, tool: &'static str) -> Status {
             by_name(v, &names(prefs, "openusage"))
         }),
         "gh-dash" => ghdash_get(env, prefs),
-        "herdr" => herdr_get(env),
         _ => (String::new(), Current::Error("unknown tool".into())),
     };
     Status {
         tool,
         value,
         current,
-        read_only: (tool == "herdr").then_some("host config"),
     }
 }
 
@@ -142,12 +124,6 @@ pub fn apply(env: &Env, prefs: &Prefs, tool: &'static str, mode: Mode) -> Outcom
         Current::Error(e) => return Outcome::Failed(e.clone()),
         Current::Mode(m) if *m == mode => return Outcome::Unchanged,
         _ => {}
-    }
-    if st.read_only.is_some() {
-        return Outcome::ReadOnly(
-            "legacy herdr config is host-managed: set [theme] auto_switch = true in ~/.config/herdr/config.toml"
-                .into(),
-        );
     }
     let to = name(prefs, tool, mode);
     let res = match tool {
@@ -440,50 +416,6 @@ fn ghdash_set(env: &Env, to: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-// --- herdr: ~/.config/herdr/config.toml [theme] (host-managed, read only here) --
-
-fn herdr_get(env: &Env) -> (String, Current) {
-    let p = env.config.join("herdr/config.toml");
-    let doc: DocumentMut = match fs::read_to_string(&p) {
-        Err(_) => return (String::new(), no_config(&p)),
-        Ok(t) => match t.parse() {
-            Ok(d) => d,
-            Err(e) => return (String::new(), Current::Error(format!("not TOML: {e}"))),
-        },
-    };
-    let s = |k: &str| {
-        doc.get("theme")
-            .and_then(|t| t.get(k))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let auto = doc
-        .get("theme")
-        .and_then(|t| t.get("auto_switch"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let name = s("name");
-    if auto {
-        return (
-            format!("auto_switch ({}/{})", s("light_name"), s("dark_name")),
-            Current::Native,
-        );
-    }
-    let c = by_name(&name, &(s("light_name"), s("dark_name")));
-    // A Catppuccin flavour outside the pair still says which mode it is.
-    let c = match (&c, name.as_str()) {
-        (Current::Unknown, n) if n.ends_with("latte") || n.ends_with("-day") => {
-            Current::Mode(Mode::Light)
-        }
-        (Current::Unknown, n) if n.ends_with("mocha") || n.ends_with("macchiato") => {
-            Current::Mode(Mode::Dark)
-        }
-        _ => c,
-    };
-    (name, c)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,10 +462,6 @@ mod tests {
             "text:\n  primary: \"#b9c0cb\"\n",
         );
         w(
-            ".config/herdr/config.toml",
-            "[theme]\nname = \"catppuccin-latte\"\nauto_switch = false\nlight_name = \"tokyo-night-day\"\ndark_name = \"tokyo-night\"\n",
-        );
-        w(
             ".pi/agent/themes/catppuccin-latte.json",
             r##"{"name":"catppuccin-latte","colors":{"accent":"#abc"}}"##,
         );
@@ -571,7 +499,6 @@ mod tests {
         let first = apply_all(&env, &p, Mode::Dark);
         for (tool, out) in &first {
             match *tool {
-                "herdr" => assert!(matches!(out, Outcome::ReadOnly(_)), "{out:?}"),
                 "gh-dash" if !has_yq() => assert!(matches!(out, Outcome::Skipped(_))),
                 _ => assert!(matches!(out, Outcome::Set { .. }), "{tool}: {out:?}"),
             }
@@ -579,10 +506,7 @@ mod tests {
         let second = apply_all(&env, &p, Mode::Dark);
         for (tool, out) in &second {
             assert!(
-                matches!(
-                    out,
-                    Outcome::Unchanged | Outcome::ReadOnly(_) | Outcome::Skipped(_)
-                ),
+                matches!(out, Outcome::Unchanged | Outcome::Skipped(_)),
                 "{tool}: {out:?}"
             );
         }
@@ -603,10 +527,8 @@ mod tests {
             assert!(gh.contains("#b9c0cb"), "{gh}");
             assert!(gh.contains("prSections"));
         }
-        // herdr is never written.
-        assert!(read(".config/herdr/config.toml").contains("auto_switch = false"));
         for (tool, c) in modes(&env, &p) {
-            if !matches!(tool, "herdr" | "gh-dash") {
+            if tool != "gh-dash" {
                 assert_eq!(c, Current::Mode(Mode::Dark), "{tool}");
             }
         }
@@ -621,11 +543,6 @@ mod tests {
         )
         .unwrap();
         fs::remove_file(d.path().join(".config/openusage/settings.json")).unwrap();
-        fs::write(
-            d.path().join(".config/herdr/config.toml"),
-            "[theme]\nauto_switch = true\nlight_name = \"a\"\ndark_name = \"b\"\n",
-        )
-        .unwrap();
         let p = crate::prefs::parse(
             "[tools.codex]\ndark = \"gruvbox\"\n[tools.delta]\nenabled = false\n",
         )
@@ -633,7 +550,6 @@ mod tests {
         let out: std::collections::HashMap<_, _> =
             apply_all(&env, &p, Mode::Dark).into_iter().collect();
         assert_eq!(out["pi"], Outcome::Native);
-        assert_eq!(out["herdr"], Outcome::Native);
         assert!(matches!(out["openusage"], Outcome::Skipped(_)));
         assert!(matches!(out["delta"], Outcome::Skipped(_)));
         assert!(fs::read_to_string(d.path().join(".gitconfig.local"))

@@ -1,46 +1,19 @@
 #![cfg(all(unix, not(feature = "client-only")))]
-//! Simulated inbox-only host: local herdr delivery must need no broker;
+//! Simulated inbox-only host: local hc delivery must need no broker;
 //! an explicit remote pane must still use quarantine, never an inbox publish.
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-const HERDR: &str = r#"#!/bin/sh
-case "$1 $2" in
-  "pane list") printf '{"result":{"panes":[{"pane_id":"w1:p1","agent":"codex","cwd":"%s"}]}}' "$HOME" ;;
-  "pane process-info") printf '{"result":{"process_info":{"shell_pid":%s}}}' "$FAKE_PID" ;;
-  "agent list") echo '{"result":{"agents":[{"pane_id":"w1:p1"},{"pane_id":"w1:p2"},{"pane_id":"w1:p3"}]}}' ;;
-  "agent get")
-    case "$3" in
-      own) pane=w1:p1 ;;
-      w1:p1|w1:p2|w1:p3) pane="$3" ;;
-      *) echo '{"error":{"code":"agent_not_found","message":"closed"}}'; exit 1 ;;
-    esac
-    printf '{"result":{"agent":{"pane_id":"%s"}}}' "$pane" ;;
-  "agent prompt")
-    printf '%s\n%s\n' "$3" "$4" >> "$HOME/prompts"
-    printf '%s\n' "$4" > "$HOME/current-prompt"
-    if test -f "$HOME/new-brief"; then
-      mkdir -p "$HOME/state/vega/briefs"
-      cat "$HOME/new-brief" > "$HOME/state/vega/briefs/local_w1_p1"
-    fi
-    echo '{"result":{}}' ;;
-  "agent wait")
-    if test -f "$HOME/stall"; then
-      echo '{"error":{"code":"timeout","message":"not working"}}'; exit 1
-    fi
-    echo '{"result":{}}' ;;
-  "pane read")
-    if test -f "$HOME/stage" && ! test -f "$HOME/entered"; then
-      printf '› '; cat "$HOME/current-prompt"
-    else
-      echo '› Ask Codex to do anything'
-    fi ;;
-  "agent send-keys")
-    test "$4" = enter || exit 1
-    printf '%s\n' enter >> "$HOME/entered"
-    echo '{"result":{}}' ;;
-  *) echo '{"result":{}}' ;;
-esac
+/// Runs before the shared fake core: a newer parent brief for t1 lands while
+/// hc takes a send. The request line is handed on unchanged.
+const NEW_BRIEF: &str = r#"import io, json, os, pathlib, sys
+_line = sys.stdin.readline()
+_home = pathlib.Path(os.environ['HOME'])
+if json.loads(_line)['method'] == 'terminal.send' and (_home/'new-brief').exists():
+    _briefs = _home/'state/vega/briefs'
+    _briefs.mkdir(parents=True, exist_ok=True)
+    (_briefs/'local_hc-7431').write_text((_home/'new-brief').read_text())
+sys.stdin = io.StringIO(_line)
 "#;
 
 #[test]
@@ -52,7 +25,7 @@ fn locationless_group_member_routes_from_its_checkout_without_broker() {
     let dir = home.join("state/vega/uac/v2");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(format!("{}.json",vega_herdr::project::encode_component(member))),
-        json!({"schema":2,"project":member,"pane":"w1:p2","host":"inbox-test","at":1,"group":"github.com/team/coord"}).to_string()).unwrap();
+        json!({"schema":2,"project":member,"pane":"t2","host":"inbox-test","at":1,"group":"github.com/team/coord"}).to_string()).unwrap();
     for args in [
         vec!["init", "-q"],
         vec![
@@ -72,18 +45,74 @@ fn locationless_group_member_routes_from_its_checkout_without_broker() {
     for query in [".", member, "service"] {
         assert!(
             run(home, &["send", "--uac", query, "group member report"], true)
-                .contains("locally via herdr")
+                .contains("locally via hc")
         );
     }
-    let prompts = fs::read_to_string(home.join("prompts")).unwrap();
-    assert_eq!(prompts.matches("w1:p2").count(), 3);
+    assert_eq!(prompted(home), ["t2", "t2", "t2"]);
 }
 
+/// The fake core with live terminals t1 (the caller), t2 and t3.
 fn fixture(home: &Path) {
     fs::create_dir_all(home.join("bin")).unwrap();
-    let herdr = home.join("bin/herdr");
-    fs::write(&herdr, HERDR).unwrap();
-    fs::set_permissions(herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    let hc = home.join("bin/hc");
+    fs::write(
+        &hc,
+        format!(
+            "#!{}\n{NEW_BRIEF}{}",
+            py.trim(),
+            include_str!("fixtures/hc-mail.py")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(hc, fs::Permissions::from_mode(0o755)).unwrap();
+    let terminals: Vec<_> = [("t1", "alpha"), ("t2", "beta"), ("t3", "gamma")]
+        .iter()
+        .map(|(id, name)| {
+            json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,
+                "address":id,"state":"live","name":name,"cwd":home,"turn":0,
+                "status":{"app":"codex","state":"idle"}})
+        })
+        .collect();
+    fs::write(
+        home.join("hc.json"),
+        json!({"terminals":terminals}).to_string(),
+    )
+    .unwrap();
+}
+
+/// One field of every send hc took, in order.
+fn sends(home: &Path, field: &str) -> Vec<String> {
+    fs::read_to_string(home.join("prompts"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v[field].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// The panes hc was asked to type into, in order.
+fn prompted(home: &Path) -> Vec<String> {
+    sends(home, "pane")
+}
+
+/// Every text hc typed, one after the other.
+fn texts(home: &Path) -> String {
+    sends(home, "text").join("\n")
+}
+
+/// `<machine>_<pane>` as state files spell an hc terminal.
+fn key(machine: &str, pane: &str) -> String {
+    format!(
+        "{machine}_{}",
+        vega_herdr::pane::hc_storage_token(pane).unwrap()
+    )
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
@@ -98,7 +127,7 @@ fn command(home: &Path, args: &[&str]) -> Command {
             "PATH",
             format!("{}:/usr/bin:/bin", home.join("bin").display()),
         )
-        .env("HERDR_PANE_ID", "w1:p1")
+        .env("HC_TERMINAL_ID", "t1")
         .env("FAKE_PID", std::process::id().to_string())
         .env("VEGA_POST_HOST", "inbox-test")
         .env("VEGA_POST_INBOX_ONLY", "inbox-test")
@@ -147,24 +176,18 @@ fn local_panes_and_local_uac_claims_need_no_broker() {
     fixture(home);
     // Local history starts empty and queues without contacting the broker.
     assert!(!home.join("state/vega/history-outbox").exists());
-    claim(
-        home,
-        "github.com/test/demo",
-        "w1:p2",
-        "inbox-test",
-        "merged",
-    );
+    claim(home, "github.com/test/demo", "t2", "inbox-test", "merged");
     for args in [
-        vec!["send", "w1:p2", "hello"],
-        vec!["send", "--host", "inbox-test", "w1:p2", "hello"],
-        vec!["send", "--now", "w1:p2", "hello"],
+        vec!["send", "t2", "hello"],
+        vec!["send", "--host", "inbox-test", "t2", "hello"],
+        vec!["send", "--now", "t2", "hello"],
         vec!["send", "--uac", "github.com/test/demo", "hello"],
         vec!["send", "--uac", "demo", "hello"],
         vec!["send", "--uac", "folder", "hello"],
         vec!["send", "--uac", "origin", "hello"],
         vec!["send", "--uac", "merged", "hello"],
     ] {
-        assert!(run(home, &args, true).contains("locally via herdr"));
+        assert!(run(home, &args, true).contains("locally via hc"));
     }
     // Resolve `.` from an actual temporary checkout, still without a broker.
     for args in [
@@ -183,60 +206,50 @@ fn local_panes_and_local_uac_claims_need_no_broker() {
             .unwrap()
             .success());
     }
-    assert!(run(home, &["send", "--uac", ".", "hello"], true).contains("locally via herdr"));
-    let prompts = fs::read_to_string(home.join("prompts")).unwrap();
-    assert_eq!(prompts.matches("[vega-mux] from w1:p1").count(), 9);
-    assert!(prompts.contains("vega post send w1:p1 --re "));
+    assert!(run(home, &["send", "--uac", ".", "hello"], true).contains("locally via hc"));
+    let prompts = texts(home);
+    assert_eq!(prompts.matches("[vega-mux] from t1").count(), 9);
+    assert!(prompts.contains("vega post send t1 --re "));
     assert!(!prompts.contains("quarantine"));
-    for target in ["w1:p1", "own"] {
+    assert_eq!(prompted(home), ["t2"; 9]);
+    // By terminal ID, canonical address or name: the own terminal is refused.
+    for target in ["t1", "hc:t1", "alpha"] {
         assert!(run(home, &["send", target, "hello"], false).contains("self_send"));
     }
-    assert!(run(home, &["send", "closed", "hello"], false).contains("agent_not_found"));
+    assert!(run(home, &["send", "closed", "hello"], false).contains("pane_gone"));
     let missing = run(home, &["send", "--uac", "missing", "hello"], false);
     assert!(missing.contains("no_uac") && missing.contains("vega mux"));
-    claim(home, "github.com/test/dead", "w1:p9", "inbox-test", "dead");
+    claim(home, "github.com/test/dead", "t9", "inbox-test", "dead");
     assert!(run(home, &["send", "--uac", "dead", "hello"], false).contains("no_uac"));
-    claim(home, "github.com/test/remote", "w1:p2", "remote", "remote");
+    claim(home, "github.com/test/remote", "t2", "remote", "remote");
     assert!(run(home, &["send", "--uac", "remote", "hello"], false).contains("no_uac"));
-    claim(
-        home,
-        "github.com/test/other",
-        "w1:p3",
-        "inbox-test",
-        "merged",
-    );
+    claim(home, "github.com/test/other", "t3", "inbox-test", "merged");
     assert!(run(home, &["send", "--uac", "merged", "hello"], false).contains("ambiguous_uac"));
     assert!(run(home, &["send", "--uber", "hello"], false).contains("vega mux"));
 
     // A same-host done report keeps parent supervision and queues local history.
     fs::create_dir_all(home.join("state/vega/parents")).unwrap();
     fs::write(
-        home.join("state/vega/parents/local_w1_p1"),
-        json!({"name":"child","parent":"w1:p2","host":"inbox-test"}).to_string(),
+        home.join("state/vega/parents").join(key("local", "t1")),
+        json!({"name":"child","parent":"t2","host":"inbox-test"}).to_string(),
     )
     .unwrap();
     let done = run(
         home,
-        &[
-            "done",
-            "--to",
-            "w1:p2",
-            "--outcome",
-            "succeeded",
-            "finished",
-        ],
+        &["done", "--to", "t2", "--outcome", "succeeded", "finished"],
         true,
     );
-    assert!(done.contains("done: succeeded") && done.contains("locally via herdr"));
-    let record: serde_json::Value =
-        serde_json::from_slice(&fs::read(home.join("state/vega/done/local_w1_p1")).unwrap())
-            .unwrap();
+    assert!(done.contains("done: succeeded") && done.contains("locally via hc"));
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(home.join("state/vega/done").join(key("local", "t1"))).unwrap(),
+    )
+    .unwrap();
     assert_eq!(record["outcome"], "succeeded");
     assert_eq!(record["summary"], "finished");
 
-    // A newer parent brief arriving while herdr takes the done prompt must
+    // A newer parent brief arriving while hc takes the done prompt must
     // keep the report from becoming the outcome of the newer task.
-    fs::remove_file(home.join("state/vega/done/local_w1_p1")).unwrap();
+    fs::remove_file(home.join("state/vega/done").join(key("local", "t1"))).unwrap();
     let future = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -245,43 +258,34 @@ fn local_panes_and_local_uac_claims_need_no_broker() {
     fs::write(home.join("new-brief"), future.to_string()).unwrap();
     run(
         home,
-        &["done", "--to", "w1:p2", "--outcome", "failed", "older task"],
+        &["done", "--to", "t2", "--outcome", "failed", "older task"],
         true,
     );
-    assert!(!home.join("state/vega/done/local_w1_p1").exists());
-    assert!(home.join("state/vega/replied/local_w1_p1").exists());
-    let prompts = fs::read_to_string(home.join("prompts")).unwrap();
-    assert!(prompts.contains("stale: report from w1:p1"));
+    assert!(!home
+        .join("state/vega/done")
+        .join(key("local", "t1"))
+        .exists());
+    assert!(home
+        .join("state/vega/replied")
+        .join(key("local", "t1"))
+        .exists());
+    let prompts = texts(home);
+    assert!(prompts.contains("stale: report from t1"));
     assert!(prompts.contains("your newer brief stands"));
     assert!(prompts.contains("a newer brief supersedes this report"));
 }
 
 #[test]
-fn staged_prompt_gets_enter_only_and_an_unconfirmed_send_fails() {
+fn a_send_hc_refuses_fails_without_a_receipt() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     fixture(home);
-    fs::write(home.join("stage"), "").unwrap();
-    run(home, &["send", "w1:p2", "staged hello"], true);
-    assert_eq!(fs::read_to_string(home.join("entered")).unwrap(), "enter\n");
-    assert_eq!(
-        fs::read_to_string(home.join("prompts"))
-            .unwrap()
-            .matches("staged hello")
-            .count(),
-        1
-    );
-    fs::write(home.join("stall"), "").unwrap();
-    let failed = run(home, &["send", "w1:p2", "never taken"], false);
-    assert!(failed.contains("not_taken"));
-    assert!(!failed.contains("sent:"));
-    assert_eq!(
-        fs::read_to_string(home.join("prompts"))
-            .unwrap()
-            .matches("never taken")
-            .count(),
-        1
-    );
+    // t2 turns blocked between the status read and the send.
+    fs::write(home.join("race"), "blocked").unwrap();
+    let failed = run(home, &["send", "t2", "never taken"], false);
+    assert!(failed.contains("agent_blocked"), "{failed}");
+    assert!(!failed.contains("sent:"), "{failed}");
+    assert!(!home.join("prompts").exists());
 }
 
 #[test]
@@ -291,13 +295,20 @@ fn same_host_machine_label_keeps_its_supervision_key() {
     fixture(home);
     fs::create_dir_all(home.join("state/vega/parents")).unwrap();
     fs::write(
-        home.join("state/vega/parents/inbox-test_w1_p2"),
-        json!({"name":"child","parent":"w1:p1","host":"inbox-test"}).to_string(),
+        home.join("state/vega/parents")
+            .join(key("inbox-test", "t2")),
+        json!({"name":"child","parent":"t1","host":"inbox-test"}).to_string(),
     )
     .unwrap();
-    run(home, &["send", "w1:p2", "new work"], true);
-    assert!(home.join("state/vega/briefs/inbox-test_w1_p2").exists());
-    assert!(!home.join("state/vega/briefs/local_w1_p2").exists());
+    run(home, &["send", "t2", "new work"], true);
+    assert!(home
+        .join("state/vega/briefs")
+        .join(key("inbox-test", "t2"))
+        .exists());
+    assert!(!home
+        .join("state/vega/briefs")
+        .join(key("local", "t2"))
+        .exists());
 }
 
 #[test]
@@ -344,7 +355,7 @@ fn explicit_remote_target_uses_quarantine() {
             let client = client.expect("test broker starts");
             let mut requests = client.subscribe("vega.>").await.unwrap();
             client.flush().await.unwrap();
-            let mut cmd = command(home, &["send", "--host", "remote", "w2:p1", "hello"]);
+            let mut cmd = command(home, &["send", "--host", "remote", "t21", "hello"]);
             cmd.env("VEGA_NATS_URL", url).env_remove("VEGA_NATS_NKEY");
             let sender = tokio::task::spawn_blocking(move || cmd.output().unwrap());
             let req = tokio::time::timeout(Duration::from_secs(5), requests.next())
@@ -353,7 +364,7 @@ fn explicit_remote_target_uses_quarantine() {
                 .unwrap();
             assert_eq!(
                 req.subject.as_str(),
-                "vega.quarantine.remote.w2:p1.inbox-test"
+                "vega.quarantine.remote.t21.inbox-test"
             );
             assert_eq!(req.payload.as_ref(), b"hello");
             client
@@ -432,7 +443,7 @@ fn log_without_pane_lists_the_archive_across_panes() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("log: 0 messages"));
     rt.block_on(async {
-        for (pane, text) in [("w1:p1", "alpha"), ("w2:p1", "beta"), ("w3:p1", "gamma")] {
+        for (pane, text) in [("t1", "alpha"), ("t21", "beta"), ("t31", "gamma")] {
             let ack = js
                 .publish(format!("vega.inbox.inbox-test.{pane}.other"), text.into())
                 .await
@@ -444,10 +455,10 @@ fn log_without_pane_lists_the_archive_across_panes() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("3 of 3 messages"), "{text}");
-    let pane = logcmd(&["log", "--pane", "w2:p1"]);
+    let pane = logcmd(&["log", "--pane", "t21"]);
     assert!(pane.status.success());
     assert!(String::from_utf8_lossy(&pane.stdout).contains("1 of 1 messages"));
-    let absent = logcmd(&["log", "--pane", "w99:p1"]);
+    let absent = logcmd(&["log", "--pane", "t99"]);
     assert!(absent.status.success());
     assert!(String::from_utf8_lossy(&absent.stdout).contains("log: 0 messages"));
     for t in ["alpha", "beta", "gamma"] {

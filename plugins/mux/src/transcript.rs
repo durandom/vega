@@ -1,5 +1,5 @@
 //! `vega mux transcript`: an agent's session log instead of its screen.
-//! herdr names the session (`agent_session`); `vega-transcript` reads it.
+//! The spawn record names the session (`agent_session`); `vega-transcript` reads it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -35,7 +35,7 @@ pub fn run(target: &str, view: View, full: bool, session: Option<&str>) -> ExitC
                 cell(&collapse_home(&path.display().to_string()))
             );
             if by_cwd {
-                println!("note: herdr names no session yet; this is the cwd's only log and may be an older session");
+                println!("note: no session is recorded yet; this is the cwd's only log and may be an older session");
             }
             for line in render(&pane, &entries, view, full, utc_offset()) {
                 println!("{line}");
@@ -100,7 +100,7 @@ fn load(target: &str, session: Option<&str>) -> Result<Loaded, (Failure, Vec<Pat
             Failure::new(
                 "session_ambiguous",
                 format!(
-                    "herdr names no session for {pane} and its cwd has {} {} logs",
+                    "no session is recorded for {pane} and its cwd has {} {} logs",
                     candidates.len(),
                     kind.as_str()
                 ),

@@ -384,7 +384,6 @@ fn layout_resolves_local_clones_and_forks_before_id_membership() {
     }
     let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let mut panes = Vec::new();
-    let mut workspaces = Vec::new();
     for (name, url) in [
         ("a", "https://github.com/team/repo.git"),
         ("b", "git@github.com:team/repo.git"),
@@ -394,20 +393,10 @@ fn layout_resolves_local_clones_and_forks_before_id_membership() {
         std::fs::create_dir(&path).unwrap();
         git(&path, &["init", "-q"]);
         git(&path, &["remote", "add", "origin", url]);
-        panes.push(json!({"pane_id":name,"workspace_id":name,"cwd":path,"terminal_title":"shell"}));
-        workspaces.push(json!({"workspace_id":name,"worktree":{"repo_key":path.join(".git"),"checkout_path":path}}));
+        panes.push(json!({"pane_id":name,"cwd":path,"terminal_title":"shell"}));
     }
-    let layout = crate::Layout {
-        panes,
-        workspaces,
-        tabs: Vec::new(),
-    }
-    .resolve_projects();
+    let layout = crate::Layout { panes }.resolve_projects();
     assert!(layout.in_project("github.com/team/repo", "a"));
     assert!(layout.in_project("github.com/team/repo", "b"));
     assert!(!layout.in_project("github.com/team/repo", "fork"));
-    assert_eq!(
-        layout.project_workspaces("github.com/team/repo"),
-        vec!["a", "b"]
-    );
 }

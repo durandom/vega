@@ -9,4 +9,4 @@ Use `vega mux spawn <name> --machine <host> --kind codex|claude --cwd 'G:/src/re
 on a Unix coordinator. It selects policy/model and launches direct argv through hc.
 This target supplies `prepare` and internal `record-spawn`; see `--help`.
 Native harness .exe files must be on the target hc PATH. Worktrees and local
-app/TUI commands are unsupported. Trust/permission dialogs stay with the user.
+app commands are unsupported. Trust/permission dialogs stay with the user.

@@ -73,9 +73,9 @@ pub fn toolbox_argv<'a>(
     out
 }
 
-/// Agent args added by `spawn`, per herdr kind. Spawned agents run without
+/// Agent args added by `spawn`, per agent kind. Spawned agents run without
 /// approval prompts; codex also needs `--no-daemon`, because its shared daemon
-/// keeps the `HERDR_*` env of the pane it first started in, and skips its
+/// keeps the terminal env (`HC_*`) of the terminal it first started in, and skips its
 /// startup update check, whose "Update available" screen blocks the start.
 pub fn default_args(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -629,7 +629,7 @@ mod tests {
     fn toolbox_argv_prefixes_launcher_and_carries_env() {
         let argv = super::toolbox_argv(
             "/h/hc-toolbox-shell",
-            [("A", "b c"), ("HERDR_PANE_ID", "")],
+            [("A", "b c"), ("EMPTY", "")],
             vec!["claude".into(), "--x".into()],
         );
         assert_eq!(
@@ -638,7 +638,7 @@ mod tests {
                 "/h/hc-toolbox-shell",
                 "env",
                 "A=b c",
-                "HERDR_PANE_ID=",
+                "EMPTY=",
                 "claude",
                 "--x"
             ]

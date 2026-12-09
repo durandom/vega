@@ -3,7 +3,7 @@ name = "vega-deploy"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Build and install vega on herdr machines"
+description = "Build and install vega on hc machines"
 publish = false
 
 [dependencies]

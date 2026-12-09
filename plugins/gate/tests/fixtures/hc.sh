@@ -1,5 +1,5 @@
 exec /usr/bin/python3 -c '
-import json,os,sys
+import json,os,sys,time
 from pathlib import Path
 root=Path(os.environ["FAKE_LOG"])
 r=json.loads(sys.stdin.readline()) if sys.argv[1:]==["connect"] else None
@@ -11,6 +11,9 @@ def emit(v):
 def number(name,default):
  f=root/name
  return int(f.read_text()) if f.exists() else default
+def fail(message,kind):
+ print(json.dumps({"jsonrpc":"2.0","id":r["id"],"error":{"code":-32000,"message":message,"data":{"kind":kind}}}))
+ sys.exit()
 def terminal(addr):
  return {"address":addr,"state":"live","argv":[],"cwd":"/nonexistent","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{}}
 a=[op]
@@ -28,12 +31,16 @@ if op=="get":
  if n==number("hc-get-fail-at",-1):
   print(json.dumps({"jsonrpc":"2.0","id":r["id"],"error":{"code":-32000,"message":"author lookup failed","data":{"kind":"not_found"}}}))
   sys.exit()
+ if n==number("revoke-at",-1): Path((root/"revoke-state").read_text()).unlink()
  f=root/("hc-"+p["terminal"]+".json")
  if f.exists(): emit(json.loads(f.read_text()));sys.exit()
  t=terminal(p["terminal"])
  t.update(pid=2 if (root/"hc-stale").exists() else os.getppid(),status={"app":"claude-code","state":"working"},foreground={"pid":1,"name":"claude","argv":["claude"],"cwd":"/nonexistent"},labels={"herdr.space":"space-1","vega.review":(root/"hc-review").read_text() if (root/"hc-review").exists() else "none"})
  emit(t)
 elif op=="run":
+ kind=next((k for k in ["codex","claude","pi","agy"] if k in p["argv"]),"")
+ if (root/"old-pane-alive").exists(): fail("name taken","conflict")
+ if (root/("spawn-fail-"+kind)).exists(): fail("command not found: "+kind,"spawn_failed")
  n=number("hc-n",10)+1; (root/"hc-n").write_text(str(n));emit(terminal("t"+str(n)))
 elif op=="rm":
  n=number("hc-rm-busy",0)
@@ -42,8 +49,16 @@ elif op=="rm":
   if r: print(json.dumps({"jsonrpc":"2.0","id":r["id"],"error":{"code":-32000,"message":"still running","data":{"kind":"live"}}}))
   sys.exit(6)
  emit({"removed":p["terminal"]})
-elif op=="send": emit({"turn":0})
+elif op=="send":
+ if (root/"block-mail").exists():
+  (root/"mail-entered").touch()
+  for _ in range(500):
+   if (root/"release-mail").exists(): break
+   time.sleep(0.01)
+  else: sys.exit(1)
+ emit({"turn":0})
 elif op=="kill":
+ (root/"old-pane-alive").unlink(missing_ok=True)
  t=terminal(p["terminal"]);t["state"]="finished";emit(t)
 else: raise AssertionError(op)
 ' "$@"

@@ -1,6 +1,6 @@
-//! Shared by the vega plugins that talk to herdr: the `error{code,message,hint}`
-//! contract, running herdr (locally or on a `--machine`), and finding the pane
-//! that hosts this process.
+//! Shared by the vega plugins that talk to the multiplexer (hc): the
+//! `error{code,message,hint}` contract, the hc transport (locally or on a
+//! `--machine`), and finding the terminal that hosts this process.
 
 pub mod asks;
 pub mod badges;
@@ -26,14 +26,12 @@ pub mod pane;
 pub mod pane_state;
 pub mod paused;
 pub mod project;
-pub mod prompt;
 pub mod remote_mode;
 pub mod resets;
 pub mod resume;
 pub mod routes;
 pub mod service_config;
 #[cfg(unix)]
-pub mod socket;
 pub mod state;
 pub mod theme;
 pub mod vegad_env;
@@ -50,12 +48,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// The herdr machine that `--machine` targets; `None` is this machine.
+/// The machine that `--machine` targets; `None` is this machine.
 static MACHINE: OnceLock<Option<String>> = OnceLock::new();
 
 static BOUNDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The limit of a daemon's herdr call. The unit tests take a second: their fake herdr
+/// The limit of a daemon's hc call. The unit tests take a second: their fake hc
 /// stalls on purpose.
 const DAEMON_CALL_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(1)
@@ -63,8 +61,8 @@ const DAEMON_CALL_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
-/// Enable before starting daemon workers: every herdr subprocess, including
-/// calls in shared helpers, must yield control even when herdr stops answering.
+/// Enable before starting daemon workers: every hc subprocess, including
+/// calls in shared helpers, must yield control even when hc stops answering.
 pub fn bound_daemon_calls() {
     BOUNDED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -146,133 +144,6 @@ pub fn local_time(unix: Option<i64>) -> Option<String> {
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !s.is_empty()).then_some(s)
     })
-}
-
-/// Runs `herdr <args>` on the target machine (`--machine`, else this one) and
-/// returns its JSON result, or maps its error JSON.
-pub fn herdr(args: &[&str]) -> Result<Value, Failure> {
-    parse_json(&run_herdr(args, true)?)
-}
-
-/// Like `herdr`, but always on this machine: finding our own pane.
-pub fn herdr_local(args: &[&str]) -> Result<Value, Failure> {
-    parse_json(&run_herdr(args, false)?)
-}
-
-/// `herdr <args>` on the target machine, stdout as text (e.g. `agent read`).
-pub fn herdr_text(args: &[&str]) -> Result<String, Failure> {
-    run_herdr(args, true)
-}
-
-/// Like `herdr`, but on an explicit machine (`None`: this one) and bounded by
-/// `timeout`: views that ask several machines must not hang on one.
-pub fn herdr_on(machine: Option<&str>, args: &[&str], timeout: Duration) -> Result<Value, Failure> {
-    parse_json(&run_herdr_on(machine, args, Some(timeout))?)
-}
-
-fn parse_json(stdout: &str) -> Result<Value, Failure> {
-    serde_json::from_str(stdout.trim()).map_err(|_| {
-        Failure::new(
-            "herdr_bad_output",
-            "herdr returned non-JSON output",
-            "check `herdr --version`",
-        )
-    })
-}
-
-/// Runs herdr and maps failures. Successful commands print JSON or plain text;
-/// failures are JSON on either stream.
-fn run_herdr(args: &[&str], on_target: bool) -> Result<String, Failure> {
-    run_herdr_on(if on_target { machine() } else { None }, args, None)
-}
-
-fn run_herdr_on(
-    target: Option<&str>,
-    args: &[&str],
-    timeout: Option<Duration>,
-) -> Result<String, Failure> {
-    let timeout = timeout.or_else(|| {
-        BOUNDED
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .then_some(DAEMON_CALL_TIMEOUT)
-    });
-    let mut full: Vec<&str> = Vec::new();
-    if let Some(m) = target {
-        full.extend(["--machine", m]);
-    }
-    full.extend(args);
-    let mut cmd = Command::new("herdr");
-    cmd.args(&full);
-    let not_found = |e: std::io::Error| {
-        Failure::new(
-            "herdr_not_found",
-            e.to_string(),
-            "install herdr or put it on PATH",
-        )
-    };
-    let out = match timeout {
-        None => cmd.output().map_err(not_found)?,
-        Some(t) => output_within(&mut cmd, t)
-            .map_err(not_found)?
-            .ok_or_else(|| {
-                if BOUNDED.load(std::sync::atomic::Ordering::Relaxed) {
-                    eprintln!(
-                        "herdr timeout: {} ({}s); daemon continues",
-                        args.iter().take(2).copied().collect::<Vec<_>>().join(" "),
-                        t.as_secs()
-                    );
-                }
-                Failure::new(
-                    "herdr_timeout",
-                    format!(
-                        "herdr {} did not answer within {}s",
-                        args.iter().take(2).copied().collect::<Vec<_>>().join(" "),
-                        t.as_secs()
-                    ),
-                    "check that the machine is up and reachable over ssh",
-                )
-            })?,
-    };
-
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let error: Option<Value> = [stdout.trim(), stderr.trim()]
-        .iter()
-        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
-        .find_map(|v| v.get("error").cloned());
-
-    if let Some(err) = error {
-        let code = err["code"].as_str().unwrap_or("herdr_error");
-        return Err(Failure::new(
-            code,
-            err["message"].as_str().unwrap_or(""),
-            hint_for(code),
-        ));
-    }
-    if !out.status.success() {
-        // An agent sandbox (e.g. Codex) denies connecting to the herdr socket.
-        if stderr.contains("PermissionDenied") || stderr.contains("Operation not permitted") {
-            let socket = env::var("HERDR_SOCKET_PATH")
-                .ok()
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "herdr socket".into());
-            return Err(Failure::new(
-                "socket_denied",
-                format!(
-                    "a sandbox blocks the connection to {}",
-                    collapse_home(&socket)
-                ),
-                "re-run this command with escalated permissions, outside the agent sandbox",
-            ));
-        }
-        let first = stderr.lines().next().unwrap_or("").trim();
-        return Err(Failure::new(
-            "herdr_failed",
-            format!("herdr failed: {first}"),
-            "run `vega mux` to check the current state",
-        ));
-    }
-    Ok(stdout)
 }
 
 /// Runs `cmd` and returns its output, or `None` if it outlives `timeout`
@@ -455,17 +326,7 @@ pub(crate) fn rpc_line_within(
     })
 }
 
-fn hint_for(code: &str) -> &'static str {
-    match code {
-        "agent_not_found" => {
-            "run `vega mux` to list agents; the target pane must host a running agent"
-        }
-        "agent_blocked" => "the target waits at an approval dialog; ask the human or retry later",
-        _ => "run `vega mux` to check the current state",
-    }
-}
-
-/// The herdr pane that hosts this process.
+/// The terminal that hosts this process.
 pub struct Me {
     pub pane: String,
     pub workspace: String,
@@ -476,128 +337,9 @@ pub struct Me {
     pub cwd: String,
 }
 
-/// Finds the pane whose shell or foreground process is an ancestor of this
-/// process. `HERDR_PANE_ID` is only tried first: it can be stale, e.g. in
-/// commands run by a long-lived daemon that started in another pane.
-pub fn me() -> Result<Me, Failure> {
-    let list = herdr_local(&["pane", "list"])?;
-    let panes = list["result"]["panes"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let hint = env::var("HERDR_PANE_ID").unwrap_or_default();
-    // `lineage` is computed only for a pane without an agent: it costs a
-    // full process table.
-    let me_of = |p: &Value, info: &Value, lineage: Option<&[u32]>| -> Result<Me, Failure> {
-        let program = match p["agent"].as_str() {
-            Some(a) => a.to_string(),
-            None => match lineage {
-                Some(l) => pane_program(info, l),
-                None => pane_program(info, &ancestors(&process_table()?, std::process::id())),
-            },
-        };
-        Ok(Me {
-            pane: str_of(p, "pane_id").to_string(),
-            workspace: str_of(p, "workspace_id").to_string(),
-            agent: p["agent"].as_str().unwrap_or("unknown").to_string(),
-            program,
-            cwd: collapse_home(p["cwd"].as_str().unwrap_or("?")),
-        })
-    };
-
-    // Fast path: verify the hinted pane by walking up our parents one cheap
-    // `ps -p` at a time. A full process table costs ~70 ms on macOS.
-    if let Some(p) = panes.iter().find(|p| p["pane_id"] == hint.as_str()) {
-        if let Ok(v) = herdr_local(&["pane", "process-info", "--pane", &hint]) {
-            let pids = pane_pids(&v["result"]["process_info"]);
-            #[cfg(unix)]
-            let first = Some(std::os::unix::process::parent_id());
-            #[cfg(windows)]
-            let first = parent_of(std::process::id());
-            if reaches(std::process::id(), &pids, |pid| {
-                if pid == std::process::id() {
-                    first
-                } else {
-                    parent_of(pid)
-                }
-            }) {
-                return me_of(p, &v["result"]["process_info"], None);
-            }
-        }
-    }
-
-    let lineage = ancestors(&process_table()?, std::process::id());
-    for p in &panes {
-        let id = str_of(p, "pane_id");
-        let Ok(v) = herdr_local(&["pane", "process-info", "--pane", id]) else {
-            continue; // the pane closed meanwhile
-        };
-        if hosts(&v["result"]["process_info"], &lineage) {
-            return me_of(p, &v["result"]["process_info"], Some(&lineage));
-        }
-    }
-    if let Some((p, info)) = container_pane(&panes, &lineage) {
-        return me_of(&p, &info, Some(&lineage));
-    }
-    let message = if hint.is_empty() {
-        "no herdr pane hosts this process".to_string()
-    } else {
-        format!("no herdr pane hosts this process (HERDR_PANE_ID={hint} is stale)")
-    };
-    Err(Failure::new(
-        "not_in_herdr",
-        message,
-        "run this from an agent inside a herdr pane; codex must run with --no-daemon (`vega mux spawn` does this); in a toolbox/podman container the pane is matched by the `podman exec` that started it",
-    ))
-}
-
 /// Clock ticks (10 ms each on Linux) within which `podman exec` forks its
 /// conmon.
 const EXEC_START_WINDOW: u64 = 100;
-
-/// The pane that hosts us when a container boundary splits the process tree:
-/// `podman exec` (e.g. via `toolbox enter`) runs in the pane, but the exec'd
-/// process descends from `conmon`, a child of init. The two are linked by the
-/// container name and by their start times. Linux only; `None` when not in a
-/// container, or when the match is not unique.
-fn container_pane(panes: &[Value], lineage: &[u32]) -> Option<(Value, Value)> {
-    let names = comm_names(lineage.iter());
-    let conmon = names.iter().find(|(_, n)| n == "conmon")?.0;
-    let container = conmon_container(&proc_cmdline(conmon)?)?;
-    let conmon_start = proc_start(conmon)?;
-    let mut found: Vec<(u64, Value, Value)> = Vec::new();
-    for p in panes {
-        let Ok(v) = herdr_local(&["pane", "process-info", "--pane", str_of(p, "pane_id")]) else {
-            continue; // the pane closed meanwhile
-        };
-        let info = v["result"]["process_info"].clone();
-        for fp in info["foreground_processes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let argv: Vec<&str> = fp["argv"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            if !is_exec_of(&argv, &container) {
-                continue;
-            }
-            if let Some(start) = fp["pid"].as_u64().and_then(|p| proc_start(p as u32)) {
-                found.push((start.abs_diff(conmon_start), p.clone(), info.clone()));
-                break;
-            }
-        }
-    }
-    let near: Vec<_> = found
-        .into_iter()
-        .filter(|(d, ..)| *d <= EXEC_START_WINDOW)
-        .collect();
-    match <[_; 1]>::try_from(near) {
-        Ok([(_, p, info)]) => Some((p, info)),
-        _ => None,
-    }
-}
 
 /// True if this process runs in a container entered by a `podman exec` (e.g.
 /// `toolbox run`) whose client descends from one of `pids`. The exec'd tree
@@ -676,40 +418,6 @@ fn start_ticks(stat: &str) -> Option<u64> {
         .ok()
 }
 
-/// The program this process runs under in a pane without a detected agent.
-/// `lineage` is our pid and its ancestors, nearest first.
-fn pane_program(info: &Value, lineage: &[u32]) -> String {
-    let shell = info["shell_pid"].as_u64().map(|p| p as u32);
-    let below = match shell.and_then(|s| lineage.iter().position(|&p| p == s)) {
-        Some(i) => &lineage[..i],
-        None => &[][..],
-    };
-    let names = comm_names(below.iter().chain(shell.as_ref()));
-    let name_of = |pid: &u32| {
-        names
-            .iter()
-            .find(|(p, _)| p == pid)
-            .map(|(_, n)| n.as_str())
-    };
-    let chain: Vec<&str> = below.iter().rev().filter_map(name_of).collect();
-    let shell_name = shell.as_ref().and_then(name_of).unwrap_or("unknown");
-    program_name(&chain, shell_name)
-}
-
-/// The first program below the shell that is not vega itself, else the
-/// shell. `chain` is outermost first, as from `ps -o comm=`.
-fn program_name(chain: &[&str], shell: &str) -> String {
-    let base = |c: &str| {
-        let b = c.rsplit('/').next().unwrap_or(c);
-        b.trim_start_matches('-').to_string()
-    };
-    chain
-        .iter()
-        .map(|c| base(c))
-        .find(|n| !n.is_empty() && !n.starts_with("vega"))
-        .unwrap_or_else(|| base(shell))
-}
-
 /// `pid -> command name` for the given pids, from one `ps` call.
 #[cfg(unix)]
 fn comm_names<'a>(pids: impl Iterator<Item = &'a u32>) -> Vec<(u32, String)> {
@@ -730,23 +438,6 @@ fn comm_names<'a>(pids: impl Iterator<Item = &'a u32>) -> Vec<(u32, String)> {
             Some((pid.parse().ok()?, comm.trim().to_string()))
         })
         .collect()
-}
-
-/// The pane's shell and foreground pids.
-fn pane_pids(info: &Value) -> Vec<u32> {
-    let mut pids: Vec<u32> = info["foreground_processes"]
-        .as_array()
-        .map(|ps| {
-            ps.iter()
-                .filter_map(|p| p["pid"].as_u64())
-                .map(|p| p as u32)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(shell) = info["shell_pid"].as_u64() {
-        pids.push(shell as u32);
-    }
-    pids
 }
 
 /// True if `pid` or one of its ancestors is in `targets`. Stops at init, on a
@@ -803,15 +494,6 @@ fn ancestors(table: &[(u32, u32)], pid: u32) -> Vec<u32> {
         cur = ppid;
     }
     lineage
-}
-
-/// True if the pane's shell or one of its foreground processes is in `lineage`.
-fn hosts(info: &Value, lineage: &[u32]) -> bool {
-    let in_lineage = |v: &Value| v.as_u64().is_some_and(|p| lineage.contains(&(p as u32)));
-    in_lineage(&info["shell_pid"])
-        || info["foreground_processes"]
-            .as_array()
-            .is_some_and(|ps| ps.iter().any(|p| in_lineage(&p["pid"])))
 }
 
 pub fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -904,7 +586,7 @@ pub fn status_counts(agents: &[&Value]) -> String {
     }
 }
 
-/// The herdr agent name set by `vega mux spawn`, or `-`.
+/// The agent name set by `vega mux spawn`, or `-`.
 pub fn agent_name(a: &Value) -> &str {
     match a["name"].as_str() {
         Some(n) if !n.is_empty() => n,
@@ -922,9 +604,9 @@ pub fn me_line(pane: &str, program: &str, name: &str, cwd: &str) -> String {
     format!("{pane} ({program}{name}, {})", cell(cwd))
 }
 
-/// Sets the herdr machine for all later herdr calls; call once at startup.
+/// Sets the machine for all later multiplexer calls; call once at startup.
 /// This machine's own host name means local: `vega uac` prints it as the
-/// machine of local agents, and herdr knows no machine by that label.
+/// machine of local agents, and hc knows no machine by that label.
 pub fn set_machine(m: Option<String>) {
     let m = m.filter(|l| !l.eq_ignore_ascii_case(&local_host()));
     let _ = MACHINE.set(m);
@@ -1003,57 +685,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn daemon_herdr_calls_time_out_and_next_call_can_succeed() {
-        const CHILD: &str = "VEGA_HERDR_DEADLINE_TEST";
-        if env::var_os(CHILD).is_some() {
-            bound_daemon_calls();
-            let start = Instant::now();
-            assert_eq!(
-                herdr_local(&["agent", "prompt"]).unwrap_err().code,
-                "herdr_timeout"
-            );
-            assert!(start.elapsed() < Duration::from_secs(4));
-            assert_eq!(herdr_text(&["pane", "read"]).unwrap(), "ok");
-            return;
-        }
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("herdr");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\nif [ \"$1\" = agent ]; then sleep 30; else printf ok; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let result = output_within(
-            Command::new(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tests::daemon_herdr_calls_time_out_and_next_call_can_succeed",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        dir.path().display(),
-                        env::var("PATH").unwrap_or_default()
-                    ),
-                ),
-            Duration::from_secs(12),
-        )
-        .unwrap()
-        .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-    }
-
-    #[test]
     fn in_project_compares_ids_and_never_interprets_locations() {
         let a = json!({"schema": 2, "project": "github.com/team/repo", "repo_key": "/one/.git"});
         let b = json!({"schema": 2, "project": "github.com/team/repo", "cwd": "/different/clone"});
@@ -1114,14 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn pane_hosts_process_via_shell_or_foreground_agent() {
-        let info = json!({"shell_pid": 30, "foreground_processes": [{"pid": 40}]});
-        assert!(hosts(&info, &[50, 40]));
-        assert!(hosts(&info, &[50, 30]));
-        // A daemon outside the pane: no pid of the pane is an ancestor.
-        assert!(!hosts(&info, &[50, 60, 70]));
-    }
-    #[test]
     fn reaches_walks_parents_until_a_pane_pid() {
         let table = [(50, 40), (40, 30), (30, 1)];
         let parent = |pid| table.iter().find(|(p, _)| *p == pid).map(|(_, pp)| *pp);
@@ -1129,24 +752,6 @@ mod tests {
         assert!(reaches(50, &[50], parent));
         assert!(!reaches(50, &[99], parent));
         assert!(!reaches(7, &[99], |_| Some(7))); // cycle
-    }
-
-    #[test]
-    fn pane_pids_has_shell_and_foreground() {
-        let info = json!({"shell_pid": 30, "foreground_processes": [{"pid": 40}]});
-        assert_eq!(pane_pids(&info), vec![40, 30]);
-    }
-
-    #[test]
-    fn program_name_skips_vega_and_falls_back_to_the_shell() {
-        // `vega mux` typed into a shell.
-        assert_eq!(program_name(&["vega", "/x/vega-mux"], "-zsh"), "zsh");
-        // An agent herdr does not detect, running vega via its shell tool.
-        assert_eq!(
-            program_name(&["opencode", "/bin/zsh", "vega"], "-zsh"),
-            "opencode"
-        );
-        assert_eq!(program_name(&[], "/bin/bash"), "bash");
     }
 
     #[test]

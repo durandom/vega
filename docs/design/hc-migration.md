@@ -7,8 +7,13 @@ Status: migration record (vega-0h4c.2, epic vega-0h4c). The call-site inventory 
 
 vega stops driving the herdr TUI and runs on herdr-core (`hc`: terminals, agents, labels, send/read/wait,
 remote machines) and herdr-app (the GUI on hc, `~/.config/herdr-app/`). The state before UI/config
-retirement is tagged `herdr-tui-final`. The legacy backend remains for active puck panes;
-its config is host-managed. Vega owns agent and herdr-app config ([config](config.md)).
+retirement is tagged `herdr-tui-final`. Vega owns agent and herdr-app config ([config](config.md)).
+
+Status (2026-12-09, vega-105f.1): the legacy herdr TUI backend is removed. No host runs a herdr TUI server;
+vega has no `herdr` CLI call path, no `HERDR_PANE_ID` world, no `w1:p2` / `herdr:` addresses and no TUI
+fallback. Stored rows from that time (`backend = "herdr"`, `w1:p2` ids) are read as stale. Passages below
+that describe the TUI path or a fallback to it are history. The next step, one multiplexer interface with hc
+as its first implementation, is in [mux-decoupling](mux-decoupling.md).
 
 ## Decisions
 
@@ -78,13 +83,12 @@ by a command inside a shell terminal survives that command (the shell is the roo
 
 ## World detection
 
-- `HERDR_PANE_ID` set: TUI world (it is the more specific one: a TUI server started inside an hc terminal
-  hands `HC_*` to every TUI pane).
-- Else `HC_TERMINAL_ID` set (with `HC_TERMINAL_SOCKET`, `HC_SCOPE`): hc world.
-- Either is verified against the process ancestry (herdr: the existing `me()` check; hc: the pids of
-  `terminal.get {terminal: $HC_TERMINAL_ID}`), so a stale variable never claims a terminal.
-- Neither: no terminal. Gate's fail-open message becomes "no terminal" instead of "no herdr".
-- Long-lived daemons (vegad) strip `HC_*` as they strip `HERDR_*` today.
+- Until vega-105f.1, `HERDR_PANE_ID` selected the TUI world first. That world is gone; the variable is ignored.
+- `HC_TERMINAL_ID` set (with `HC_TERMINAL_SOCKET`, `HC_SCOPE`): hc world.
+- It is verified against the process ancestry (the pids of `terminal.get {terminal: $HC_TERMINAL_ID}`),
+  so a stale variable never claims a terminal.
+- Not set: no terminal. Gate's fail-open message becomes "no terminal" instead of "no herdr".
+- Long-lived daemons (vegad) strip `HC_*`.
 
 One helper in `crates/vega-herdr`, `own_terminal()`, returns `Herdr(w1:p2)` or `Hc(t7)`; every `me()` caller
 that only needs its own identity moves to it.
@@ -153,7 +157,9 @@ dirs for a real core (never the user's core).
    attention (vega-0h4c.23, GitHub #8); 5b the UI, see [herdr-app UI](herdr-app-ui.md).
 6. **Retire the TUI UI/config** (vega-0h4c.4): dashboard and path-menu plugin crates,
    manifests, link/install steps and the `herdr` config unit are removed. The mux
-   herdr backend, shared crate, shim and legacy vegad hook stay for active panes on puck.
+   herdr backend, shared crate, shim and legacy vegad hook stayed for active panes on puck.
+7. **Remove the TUI backend** (vega-105f.1): the mux herdr backend, the `herdr` shim, the legacy vegad
+   startup hook, the TUI watcher and every TUI fallback are deleted. The shared crate keeps its name.
 
 Hosts move after slice 4 on proteus (vega-0h4c.3): ganymede, deimos, io, puck. Running TUI agents do not move live;
 each restarts in herdr-app from a handoff with resume.
@@ -413,4 +419,4 @@ results are parsed and schema-validated, then discarded. Separately,
 `cleanup_detached` in `plugins/gate/src/start.rs` launches a shell that invokes
 `hc kill` / `hc rm` directly with stdout/stderr redirected to `/dev/null`;
 it consumes only exit codes. There are no remaining hc CLI JSON reads.
-The independent herdr TUI transport and its output shapes remain unchanged.
+The herdr TUI transport was removed by vega-105f.1.

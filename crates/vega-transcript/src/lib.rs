@@ -22,8 +22,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// From a herdr agent kind (`agent list`'s `agent`, or `agent_session.source`
-    /// without its `herdr:` prefix).
+    /// From an agent kind as hc reports it (`status.app`); a stored `herdr:`
+    /// prefix is ignored.
     pub fn from_herdr(kind: &str) -> Option<Kind> {
         match kind.trim_start_matches("herdr:") {
             "claude" | "claude-code" => Some(Kind::Claude),

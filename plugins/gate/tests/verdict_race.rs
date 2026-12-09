@@ -10,7 +10,7 @@ use vega_gate::{config, segments, start, state, verdict};
 fn setup(tmp: &Path) -> (std::path::PathBuf, config::Config, state::Review) {
     std::env::set_var("XDG_STATE_HOME", tmp.join("state"));
     std::env::set_var("XDG_CACHE_HOME", tmp.join("cache"));
-    std::env::set_var("HERDR_PANE_ID", "w1:p1");
+    std::env::set_var("HC_TERMINAL_ID", "t1");
     // Unknown capacity, as in cli.rs: the real token-burn takes over a second
     // per start and reads the developer's own usage.
     std::env::set_var("VEGA_TOKEN_BURN", "/nonexistent/token-burn");
@@ -39,14 +39,14 @@ fn verdict_first(pass: bool) {
     let lookup = start::lookup(&work, &plan).unwrap();
     assert_eq!(lookup.reviews, vec![r.clone()]);
     assert!(!lookup.missing.is_empty());
-    // The verdict wins before start can acquire the lock. Its tab still owns
-    // the name: the fake spawn fails with name_taken until herdr closes it.
+    // The verdict wins before start can acquire the lock. Its terminal is still
+    // open: the fake spawn fails until hc kills it.
     fs::write(tmp.path().join("old-pane-alive"), "occupied").unwrap();
     verdict::give(pass, &[], &r).unwrap();
     let result = start::start_from(&work, &plan, &cfg, "feature", lookup).unwrap();
     assert!(matches!(result, start::Outcome::Running(_)), "{result:?}");
     assert!(!tmp.path().join("old-pane-alive").exists());
-    assert!(common::log(tmp.path(), "herdr").contains("pane close w9:p5"));
+    assert!(common::log(tmp.path(), "hc").contains(&format!("kill {}", r.pane)));
     let bd = common::log(tmp.path(), "bd");
     assert!(bd.contains(if pass { "verdict=pass" } else { "verdict=fail" }));
     assert!(!bd.contains("superseded"), "{bd}");
@@ -66,7 +66,7 @@ fn storage_error_retains_the_original_reviewer() {
     assert!(error.contains("injected storage failure"), "{error}");
     assert_eq!(state::load(&r.pane), Some(r.clone()));
     assert_eq!(common::git(&r.clone, &["rev-parse", "HEAD"]), r.head);
-    assert!(!common::log(tmp.path(), "herdr").contains("pane close"));
+    assert!(!common::log(tmp.path(), "hc").contains("kill "));
     // Once storage recovers, the original exact-head reviewer can still
     // submit its verdict; it was not orphaned by the failed replacement.
     fs::remove_file(tmp.path().join("fail-supersede")).unwrap();

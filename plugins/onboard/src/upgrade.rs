@@ -290,14 +290,9 @@ impl Check {
         }
         m
     }
-
-    /// The `$upgrade` workspace token while no session got the mail.
-    pub fn token(&self) -> String {
-        format!("vega \u{2193}{}", self.behind)
-    }
 }
 
-/// An agent pane on this host, from `herdr pane list`.
+/// An agent pane on this host, from the terminal inventory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pane {
     pub id: String,
@@ -306,7 +301,7 @@ pub struct Pane {
     pub agent: bool,
 }
 
-/// The panes of a `herdr pane list` reply.
+/// The panes of a `{"result":{"panes":[..]}}` inventory.
 pub fn panes(list: &Value) -> Vec<Pane> {
     list["result"]["panes"]
         .as_array()
@@ -358,18 +353,6 @@ pub fn uac_panes(
         .filter(|(key, _, _)| key == project.id.as_str())
         .map(|(_, pane, _)| pane.clone())
         .collect())
-}
-
-/// The workspaces holding a pane in the checkout, for the `$upgrade` token.
-pub fn workspaces(panes: &[Pane], checkout: &Path) -> Vec<String> {
-    let mut w: Vec<String> = panes
-        .iter()
-        .filter(|p| !p.workspace.is_empty() && inside(checkout, &p.cwd))
-        .map(|p| p.workspace.clone())
-        .collect();
-    w.sort();
-    w.dedup();
-    w
 }
 
 /// Why `vega upgrade` stops before changing anything.

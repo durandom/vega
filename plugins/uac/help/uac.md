@@ -7,10 +7,8 @@ status, unread_mail, parent, mode, claimed bead, tier and model. Agents whose pa
 is your pane are your sentinels. Registry-off mode omits remote membership;
 remote paths are metadata and never opened locally.
 
-Runs from hc terminals and herdr TUI panes. Local inventory includes both worlds.
-Targets `hc:t7` and `herdr:w1:p2` select the backend; names follow a saved spawn
-record or the caller's world. Claim refuses takeover if the old UAC's backend
-cannot be checked. Remote names require --machine; qualified hc targets use a
+Runs from hc terminals. Targets are a terminal ID (`t7`, `hc:t7`) or a name.
+Remote names require --machine; qualified hc targets use a
 terminal ID (`hc:<machine>/t7`). Their paths stay remote.
 
 unread_mail: relay age, pending without a valid age, unknown without metadata.

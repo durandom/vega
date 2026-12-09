@@ -1,8 +1,8 @@
 #![cfg(all(unix, not(feature = "client-only")))]
 //! A broker that goes away while vegad runs (docs/design/vegad.md, Broker
 //! outage, vega-lhc.205): a local nats-server, killed mid-run and started
-//! again on the same port. vegad keeps labelling herdr's panes, logs the
-//! outage once, notes it for the human and reconnects. Temp HOME, fake herdr.
+//! again on the same port. vegad keeps labelling hc's terminals, logs the
+//! outage once, notes it for the human and reconnects. Temp HOME, fake hc.
 //!
 //! vegad runs with its loop cadences at 1/SPEEDUP (`VEGA_POST_TEST_SPEEDUP`,
 //! src/pace.rs): the loss, the probe backoff, the sidebar renewal and the
@@ -24,11 +24,10 @@ const PROBE_GAP: Duration = Duration::from_secs(60 / SPEEDUP);
 /// One bounded broker step: the probe's connect, the setup (`outage::CALL`,
 /// not sped up).
 const BROKER_CALL: Duration = vega_registry::BROKER_WAIT;
-/// Two local-mode reports of an unchanged row. The sidebar sends one again
-/// after 60 s (`RENEW_AFTER`) on a 5 s tick (`TICK`, sidebar.rs). A row sent
-/// just before the switch needs that twice; one that changes at the first local
-/// refresh, up to one `REGISTRY_EVERY` (15 s, main.rs) in, needs it once.
-const RENEWAL: Duration = Duration::from_secs((2 * (60 + 5) + 15) / SPEEDUP);
+/// A changed row reaching hc: the next metadata refresh, up to one
+/// `REGISTRY_EVERY` (15 s, main.rs) away, then the sidebar's 5 s tick (`TICK`,
+/// sidebar.rs). hc labels are sent when they change, never renewed.
+const RELABEL: Duration = Duration::from_secs((15 + 5) / SPEEDUP);
 /// The retry of a bounce the broker could not check (`CI_RETRY`, main.rs).
 const BOUNCE_RETRY: Duration = Duration::from_secs(30 / SPEEDUP);
 /// Headroom for a machine busy with a full check, and vegad's 1 s loop tick.
@@ -50,27 +49,9 @@ impl Drop for Proc {
     }
 }
 
-/// Two claude panes; w1:p1 closes once `$FAKE_LOG/p1-closed` exists. Reports for
-/// w1:p2 made while vegad's state says local also go to `local-reports`.
-const FAKE_HERDR: &str = r#"#!/bin/sh
-echo "$*" >> "$FAKE_LOG/herdr-calls"
-case "$*" in "pane report-metadata w1:p2"*)
-  case "$(cat "$FAKE_LOG/state/vega/post-relay-testhost.broker" 2>/dev/null)" in
-    local*) echo "$*" >> "$FAKE_LOG/local-reports" ;;
-  esac ;;
-esac
-p1='{"pane_id":"w1:p1","workspace_id":"w1","cwd":"/","agent":"claude","agent_status":"idle"},'
-[ -e "$FAKE_LOG/p1-closed" ] && p1=''
-p2='{"pane_id":"w1:p2","workspace_id":"w1","cwd":"/","agent":"claude","agent_status":"working"}'
-case "$1 $2" in
-  "api schema") echo '{"error":{"code":"unknown","message":"no socket api"}}'; exit 1 ;;
-  "agent list") echo "{\"result\":{\"agents\":[$p1$p2]}}" ;;
-  "pane list") echo "{\"result\":{\"panes\":[$p1$p2]}}" ;;
-  "pane process-info") echo "{\"result\":{\"process_info\":{\"shell_pid\":${FAKE_SENDER_PID:-0}}}}" ;;
-  "workspace list") echo '{"result":{"workspaces":[{"workspace_id":"w1","label":"ws"}]}}' ;;
-  *) echo '{"result":{}}' ;;
-esac
-"#;
+/// Two claude terminals; t1 closes once `$HOME/t1-closed` exists. Labels for
+/// t2 sent while vegad's state says local also go to `local-reports`.
+const FAKE_HC: &str = include_str!("fixtures/hc-outage.py");
 
 fn broker(conf: &Path) -> Proc {
     Proc(
@@ -105,10 +86,15 @@ fn local_reports(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether a report repeats the one before it: a renewal of an unchanged row,
-/// not a first report or a changed one.
-fn renewed(reports: &[String]) -> bool {
-    reports.windows(2).any(|pair| pair[0] == pair[1])
+/// The role t2 gets during the outage; vegad passes a foreign role on.
+const ROLE: &str = "gate-reviewer";
+
+/// Whether a `terminal.label` request is vegad's row for t2 with that role.
+fn relabelled(report: &str) -> bool {
+    let p: serde_json::Value = serde_json::from_str(report).unwrap();
+    p["terminal"] == "t2"
+        && p["labels"]["vega.role"] == ROLE
+        && p["labels"]["vega.host"].is_string()
 }
 
 #[test]
@@ -118,9 +104,12 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
     let home = home.as_path();
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("herdr"), FAKE_HERDR).unwrap();
-    fs::set_permissions(bin.join("herdr"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(bin.join("hc"), "#!/bin/sh\nexit 1\n").unwrap();
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8(py.stdout).unwrap();
+    fs::write(bin.join("hc"), format!("#!{}\n{FAKE_HC}", py.trim())).unwrap();
     fs::set_permissions(bin.join("hc"), fs::Permissions::from_mode(0o755)).unwrap();
     let state = home.join("state/vega");
     // Startup past the one-time identity cutover.
@@ -195,7 +184,8 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
             .env("VEGA_NATS_URL", &url)
             .env("VEGA_POST_HOST", "testhost")
             .env("VEGA_POST_TEST_SPEEDUP", SPEEDUP.to_string())
-            .env("FAKE_LOG", home)
+            // The test hosts every terminal's process, the sender's too.
+            .env("FAKE_PID", std::process::id().to_string())
             .current_dir(home);
         c
     };
@@ -216,16 +206,14 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
         || log().contains("relay: testhost watching"),
     );
     assert_eq!(broker_state().trim(), "connected");
-    // w1:p2 mails w1:p1, which closes unread during the outage.
-    let sent = cmd(&["send", "w1:p1", "hello"])
-        .env("HERDR_PANE_ID", "w1:p2")
-        // The test hosts `send` in w1:p2.
-        .env("FAKE_SENDER_PID", std::process::id().to_string())
+    // t2 mails t1, which closes unread during the outage.
+    let sent = cmd(&["send", "t1", "hello"])
+        .env("HC_TERMINAL_ID", "t2")
         .output()
         .unwrap();
     assert!(sent.status.success(), "{sent:?}");
     wait_for(&log_file, "the mail", Duration::from_secs(20), || {
-        log().contains("seen: w1:p2 -> w1:p1")
+        log().contains("seen: t2 -> t1")
     });
 
     // Accepted HDD pauses must not turn into a setup failure or outage.
@@ -271,12 +259,12 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
     let outage = notes();
     assert_eq!(outage.len(), 1, "{outage:?}");
     assert!(outage[0]["resolved"].is_null(), "{outage:?}");
-    fs::write(home.join("p1-closed"), "").unwrap();
+    fs::write(home.join("t1-closed"), "").unwrap();
     wait_for(
         &log_file,
         "the closed pane",
         Duration::from_secs(20),
-        || log().contains("bounce: w1:p1 closed with unread mail; bounced once the broker is back"),
+        || log().contains("bounce: t1 closed with unread mail; bounced once the broker is back"),
     );
 
     // A broker that accepts the connection but not the setup (no JetStream)
@@ -300,17 +288,23 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
     let _ = half.0.kill();
     let _ = half.0.wait();
 
-    // The sidebar keeps its labels without the broker: the unchanged row is
-    // renewed, with both reports made in local mode.
+    // The sidebar keeps labelling without the broker: a role t2 gets only
+    // now, in local mode, reaches hc as `hc label t2 vega.role=...`.
+    assert!(
+        !local_reports(home).iter().any(|r| relabelled(r)),
+        "{:?}",
+        local_reports(home)
+    );
+    fs::write(home.join("t2-role"), ROLE).unwrap();
     wait_for(
         &log_file,
-        "a metadata renewal without the broker",
-        RENEWAL + LOAD,
-        || renewed(&local_reports(home)),
+        "a label change without the broker",
+        RELABEL + LOAD,
+        || local_reports(home).iter().any(|r| relabelled(r)),
     );
     assert!(
         broker_state().starts_with("local"),
-        "renewed in local mode: {}",
+        "labelled in local mode: {}",
         broker_state()
     );
     assert!(
@@ -340,16 +334,6 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
         &log_file,
         "the bounce",
         BOUNCE_RETRY + BROKER_CALL + LOAD,
-        || log().contains("bounce: w1:p1 unread, mailed w1:p2 on testhost"),
+        || log().contains("bounce: t1 unread, mailed t2 on testhost"),
     );
-}
-
-#[test]
-fn only_a_repeated_report_counts_as_a_renewal() {
-    let r = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
-    assert!(!renewed(&r(&[])));
-    assert!(!renewed(&r(&["a"])), "a first report");
-    assert!(!renewed(&r(&["a", "b"])), "a changed row");
-    assert!(renewed(&r(&["a", "a"])));
-    assert!(renewed(&r(&["a", "b", "b"])), "changed, then renewed");
 }

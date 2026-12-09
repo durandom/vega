@@ -1,8 +1,8 @@
 //! Inbox-only hosts may talk to their own panes without broker rights.
-//! Local v2 UAC claims and herdr are the only discovery sources here.
+//! Local v2 UAC claims and hc are the only discovery sources here.
 use crate::{h, reach, st, terminals, Failure, HeaderMap, Outcome, To};
 use serde_json::Value;
-use vega_herdr::{herdr_local, Me};
+use vega_herdr::Me;
 
 const LOCAL_HINT: &str = "run `vega mux` to list local agents; send locally with vega post send <pane> \"<text>\"; for another host copy its explicit pane and --host from the reply command (quarantine)";
 
@@ -88,20 +88,22 @@ pub fn deliver(
             return Err(Failure::new("pane_gone", "terminal finished", LOCAL_HINT));
         }
         serde_json::json!({"pane_id":t["address"]})
-    } else if vega_herdr::pane::is_pane_id(target) {
-        herdr_local(&["agent", "get", target])?["result"]["agent"].clone()
     } else {
-        let tui = herdr_local(&["agent", "get", target]);
-        let hc = terminals::hc_list().unwrap_or_default();
+        let hc = terminals::hc_list()?;
         let matching: Vec<_> = hc.iter().filter(|a| a["name"] == target).collect();
-        match (tui, matching.as_slice()) {
-            (Ok(t), []) => t["result"]["agent"].clone(),
-            (Err(_), [a]) => (*a).clone(),
-            (Err(e), []) => return Err(e),
+        match matching.as_slice() {
+            [a] => (*a).clone(),
+            [] => {
+                return Err(Failure::new(
+                    "pane_gone",
+                    format!("{target} is no local hc terminal or agent name"),
+                    LOCAL_HINT,
+                ))
+            }
             _ => {
                 return Err(Failure::new(
                     "ambiguous_agent",
-                    "name occurs in both backends",
+                    format!("several local agents are named {target}"),
                     "use an explicit terminal ID",
                 ))
             }
@@ -162,7 +164,7 @@ pub fn deliver(
         serde_json::json!({"pane":pane,"from_pane":me.pane,"body":text,"thread":hv(h::THREAD),"hop":hv(h::HOP)}),
     );
     let stale_after = done.and_then(|_| stale());
-    // A brief can arrive while herdr is submitting the report. Its first
+    // A brief can arrive while hc is submitting the report. Its first
     // prompt already carries the sent time and supersession rule; follow it
     // with a concrete correction before acknowledging delivery to the sender.
     if let Some(at) = stale_after.filter(|_| stale_before.is_none()) {
@@ -197,11 +199,7 @@ pub fn deliver(
             st::save_brief(child.machine.as_deref(), pane);
         }
     }
-    let backend = if terminals::is_hc(pane) {
-        "hc"
-    } else {
-        "herdr"
-    };
+    let backend = "hc";
     if let Some(outcome) = done {
         println!("done: {} to {pane} locally via {backend}", outcome.as_str());
         println!("help: your parent decides what comes next; end your turn now");

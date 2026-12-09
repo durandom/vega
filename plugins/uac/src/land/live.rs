@@ -1,6 +1,6 @@
 //! Integrations keep their existing owners: gate, bd, mux and Worktrunk.
 use super::*;
-use vega_herdr::{agent_name, herdr, lanes, me, state as st};
+use vega_herdr::{agent_name, lanes, state as st};
 
 pub(super) struct Live;
 fn pane_absent_in(inventory: &Value, pane: &str) -> Result<bool> {
@@ -9,8 +9,14 @@ fn pane_absent_in(inventory: &Value, pane: &str) -> Result<bool> {
         .ok_or_else(|| Fault::new("pane inventory unavailable; retain pane/worktree"))?;
     Ok(!panes.iter().any(|p| p["pane_id"] == pane))
 }
+/// The removed herdr TUI supplied the live inventory; hc has none here yet, so cleanup fails closed.
+pub(super) fn no_inventory() -> Result<Value> {
+    Err(Fault::new(
+        "vega uac land and prune have no hc terminal inventory yet; land or clean up by hand",
+    ))
+}
 fn pane_absent(pane: &str) -> Result<bool> {
-    let inventory = herdr(&["pane", "list"]).map_err(|e| error(e.message))?;
+    let inventory = no_inventory()?;
     pane_absent_in(&inventory, pane)
 }
 fn report_summary(done: Option<st::Done>) -> Result<String> {
@@ -30,7 +36,7 @@ fn error(e: impl std::fmt::Display) -> Fault {
     Fault::new(e.to_string())
 }
 pub(super) fn agents() -> Result<Vec<Value>> {
-    herdr(&["agent", "list"]).map_err(|e| error(e.message))?["result"]["agents"]
+    no_inventory()?["result"]["agents"]
         .as_array()
         .cloned()
         .ok_or_else(|| Fault::new("agent inventory unavailable"))
@@ -226,7 +232,7 @@ pub(super) fn occupants(
         .collect()
 }
 fn unoccupied(s: &Sentinel, skip: Option<&str>, workspace: Option<&str>) -> Result<()> {
-    let inventory = herdr(&["pane", "list"]).map_err(|e| error(e.message))?;
+    let inventory = no_inventory()?;
     let panes = inventory["result"]["panes"]
         .as_array()
         .ok_or_else(|| Fault::new("pane inventory unavailable; retain worktree"))?;
@@ -253,7 +259,7 @@ impl Services for Live {
     fn authority(&mut self, dir: &Path, target: &str) -> Result<()> {
         checkout_authority(dir, target)?;
         let key = lanes::project_key(dir).map_err(|e| error(e.message))?;
-        let caller = me().map_err(|e| error(e.message))?;
+        let caller = crate::terminal::identity().map_err(|e| error(e.message))?;
         if !st::project_uac_of(&key).is_some_and(|(p, h)| p == caller.pane && h == st::post_host())
         {
             return Err(Fault::new("only this project's registered UAC may land"));
@@ -273,7 +279,9 @@ impl Services for Live {
             }
             let inventory = agents()?;
             if let Some(a) = inventory.iter().find(|a| a["pane_id"] == s.pane) {
-                let parent = me().map_err(|e| error(e.message))?.pane;
+                let parent = crate::terminal::identity()
+                    .map_err(|e| error(e.message))?
+                    .pane;
                 if !r.keep || !verified(s, a, &parent) {
                     return Err(Fault::new(
                         "pane exists or changed after completed landing; retain and inspect",
@@ -307,7 +315,9 @@ impl Services for Live {
         let actor = lanes::actor(dir).ok_or_else(|| Fault::new("UAC actor unavailable"))?;
         let owner = b["assignee"].as_str().unwrap_or("");
         if let Some(s) = &r.sentinel {
-            let parent = me().map_err(|e| error(e.message))?.pane;
+            let parent = crate::terminal::identity()
+                .map_err(|e| error(e.message))?
+                .pane;
             if !agents()?.iter().any(|a| verified(s, a, &parent))
                 || (!owner.is_empty() && owner != actor && owner != s.actor)
             {
@@ -332,7 +342,9 @@ impl Services for Live {
         let b = bead(dir, id)?;
         ready(dir, &b)?;
         let actor = lanes::actor(dir).ok_or_else(|| Fault::new("UAC actor unavailable"))?;
-        let parent = me().map_err(|e| error(e.message))?.pane;
+        let parent = crate::terminal::identity()
+            .map_err(|e| error(e.message))?
+            .pane;
         let wt = worktree(dir, branch)?;
         let mut matches = Vec::new();
         for a in agents()? {
@@ -460,7 +472,9 @@ impl Services for Live {
                 .as_ref()
                 .filter(|s| s.actor == owner)
                 .ok_or_else(|| Fault::new("another owner holds bead; retain it"))?;
-            let parent = me().map_err(|e| error(e.message))?.pane;
+            let parent = crate::terminal::identity()
+                .map_err(|e| error(e.message))?
+                .pane;
             if !agents()?.iter().any(|a| verified(s, a, &parent)) {
                 return Err(Fault::new(
                     "sentinel no longer completed or identity changed; do not reclaim",
@@ -534,7 +548,9 @@ impl Services for Live {
             return Ok(());
         };
         validate_tree(dir, r, s)?;
-        let parent = me().map_err(|e| error(e.message))?.pane;
+        let parent = crate::terminal::identity()
+            .map_err(|e| error(e.message))?
+            .pane;
         if !verified(s, a, &parent) {
             return Err(Fault::new(
                 "sentinel pane identity/completion changed; retain",

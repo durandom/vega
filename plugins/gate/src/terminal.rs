@@ -1,21 +1,13 @@
 //! Gate terminal identity; stale context is an error, not absence.
+use vega_herdr::own_terminal;
 use vega_herdr::pane::Backend;
-use vega_herdr::{own_terminal, Terminal};
 
 pub fn own() -> Result<Option<(Backend, String)>, String> {
-    if !["HERDR_PANE_ID", "HC_TERMINAL_ID"]
-        .iter()
-        .any(|k| std::env::var(k).is_ok_and(|s| !s.is_empty()))
-    {
+    if !std::env::var("HC_TERMINAL_ID").is_ok_and(|s| !s.is_empty()) {
         return Ok(None);
     }
     own_terminal()
-        .map(|t| {
-            Some(match t {
-                Terminal::Herdr(p) => (Backend::Herdr, p),
-                Terminal::Hc(p) => (Backend::Hc, p),
-            })
-        })
+        .map(|t| Some((Backend::Hc, t.pane().to_string())))
         .map_err(|e| e.message)
 }
 

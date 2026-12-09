@@ -234,7 +234,7 @@ pub enum Action {
     Drop,
 }
 
-/// `status`: the pane's herdr status, `None` when it is gone or no longer
+/// `status`: the pane's hc status, `None` when it is gone or no longer
 /// Claude. `screen`: read only for an idle or done pane; `None` when
 /// it cannot be read. `held`: vegad stashed a draft there.
 pub fn decide(status: Option<&str>, held: bool, screen: impl FnOnce() -> Option<String>) -> Action {
@@ -247,7 +247,7 @@ pub fn decide(status: Option<&str>, held: bool, screen: impl FnOnce() -> Option<
     let Some(s) = screen() else {
         return Action::Wait;
     };
-    // A dialog on screen (also one herdr does not call blocked), or text in
+    // A dialog on screen (also one hc does not call blocked), or text in
     // the input: the slash command would answer or join it.
     if vega_herdr::dialog::classify(&s, "claude", "unknown").is_some() {
         return Action::Wait;
@@ -284,7 +284,7 @@ pub fn send_checked(
     }
 }
 
-/// `(pane, status)` of this host's Claude agents in `herdr agent list`.
+/// `(pane, status)` of this host's Claude agents in the local inventory.
 pub fn claude_panes(agents: &[serde_json::Value]) -> HashMap<String, String> {
     agents
         .iter()

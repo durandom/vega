@@ -53,7 +53,7 @@ fn host_resolution_uses_process_then_pinned_file_then_hostname() {
 }
 
 #[test]
-fn home_names_an_unconfigured_broker_before_reporting_missing_herdr() {
+fn home_names_an_unconfigured_broker_before_reporting_a_missing_hc() {
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vega-post"))
         .env_clear()

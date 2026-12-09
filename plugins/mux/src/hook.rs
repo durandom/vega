@@ -90,13 +90,12 @@ pub fn state() {
     }
     let _ = capture_state(input.as_bytes(), || {
         let me = own_terminal().ok()?;
-        if let vega_herdr::Terminal::Hc(id) = &me {
-            if let Some(record) = vega_herdr::pane_state::from_input(&input, 0)
-                .filter(|r| r.event != "SessionEnd")
-            {
-                if let Ok(t) = vega_herdr::hc::hc_local(&["get", id]) {
-                    let _ = vega_herdr::resume::record_verified(&t, Some(record.session_id));
-                }
+        let vega_herdr::Terminal::Hc(id) = &me;
+        if let Some(record) =
+            vega_herdr::pane_state::from_input(&input, 0).filter(|r| r.event != "SessionEnd")
+        {
+            if let Ok(t) = vega_herdr::hc::hc_local(&["get", id]) {
+                let _ = vega_herdr::resume::record_verified(&t, Some(record.session_id));
             }
         }
         vega_herdr::pane_state::path(me.pane())

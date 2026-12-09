@@ -2,7 +2,7 @@
 //! cycle of crates/vega-bd-sync every few seconds over the projects `vega bd
 //! init` provisioned on this host. bd pull and push block for seconds, so
 //! they run here, never on the relay loop. A project that stops (conflict,
-//! rejected push) raises an attention: a herdr notification for the human,
+//! rejected push) raises an attention: a note for the human,
 //! and mail to the project's UAC when one is registered on this host. The
 //! notification's note counts on that project's UAC badge until a later
 //! sync succeeds, then it resolves (vega_herdr::notes).

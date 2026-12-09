@@ -1,7 +1,7 @@
 # vega
 
 Agent tooling for a small estate of machines: the `vega` CLI, its plugins, shims and skills. vega runs coding agents
-(Claude Code, Codex, Pi) in [herdr](https://github.com/herdrdev/herdr) panes, lets them message each other, and
+(Claude Code, Codex, Pi) in herdr-core (`hc`) terminals shown by herdr-app, lets them message each other, and
 keeps their tools, themes and config in sync across hosts.
 
 ## Concepts
@@ -14,7 +14,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 
 | Plugin | Purpose |
 | --- | --- |
-| [`mux`](plugins/mux/) | Agent messaging and lifecycle over herdr TUI and hc |
+| [`mux`](plugins/mux/) | Agent messaging and lifecycle over hc terminals |
 | [`service`](plugins/service/) | PID-bound titles, descriptions and URLs for listening ports and the Services panel |
 | [`notify`](plugins/notify/) | Raise and settle blocking operator asks; probe desktop delivery |
 | [`post`](plugins/post/) | Agent mail over a NATS JetStream broker; `vegad`, the per-host daemon |
@@ -26,7 +26,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 | [`ci`](plugins/ci/) | GitHub CI watch; the verdict arrives by mail |
 | [`bd`](plugins/bd/) | Beads sync: a project's bd database on a configured Dolt remote |
 | [`deploy`](plugins/deploy/) | Build and install vega on saved SSH machines |
-| [`theme`](plugins/theme/) | OS dark/light mode to every TUI; renders herdr's config |
+| [`theme`](plugins/theme/) | OS dark/light mode to every terminal tool |
 | [`secrets`](plugins/secrets/) | Secrets for tools and agents: inventory, env injection, rekey |
 | [`janitor`](plugins/janitor/) | Map of every git checkout on a machine (read-only) |
 | [`orchestration`](plugins/orchestration/) | Project waits, question evidence and supervised coordination |
@@ -34,7 +34,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 | [`capacity`](plugins/capacity/) | Subscription capacity from token-burn: every window, the resets ledger, token-burn's health |
 | [`lanista`](plugins/lanista/) | Install, configure and use lanista, the LLM model catalog |
 | [`skills`](plugins/skills/) | Index and loader for the plugins' agent guides |
-| [`config`](plugins/config/) | The agents', herdr's and dcg's config from one source; the infra model (`vega config infra`) |
+| [`config`](plugins/config/) | The agents', herdr-app's and dcg's config from one source; the infra model (`vega config infra`) |
 | [`onboard`](plugins/onboard/) | First run and upgrades: required and optional infra, defaults, changes since the last look |
 
 [Shims](shims/) sit in front of known CLIs in agent sessions only (`shims/activate.sh`). They keep the original stdout and exit
@@ -46,15 +46,13 @@ codes and only add commands and `stderr` hints, with denials documented in each 
 | [`git`](shims/git/) | Gates agent pushes in repos with `.vega/gate.toml`; other calls pass through |
 | [`gh`](shims/gh/) | Passthrough; denies the watch loops, hints at `vega ci`, counts calls per pane |
 | [`agent-browser`](shims/agent-browser/) | Named calls pass through with an owner record; unnamed calls are refused (name your session) |
-| [`herdr`](shims/herdr/) | Passes every call through to the real herdr |
 | [`tea`](shims/tea/) | Passthrough; hints at `vega ci`, counts calls per pane |
 
 Every CLI follows AXI (agent-ergonomic output, TOON on stdout) with the deviations in
 [docs/design/agent-tooling-principles.md](docs/design/agent-tooling-principles.md).
 
 `vega mux spawn` forwards the caller's `SSH_AUTH_SOCK`. For Codex it also sets the
-socket and the herdr pane identity (`HERDR_PANE_ID`, `HERDR_SOCKET_PATH`) in the tool shell
-environment policy, including with project `inherit = "core"`.
+socket in the tool shell environment policy, including with project `inherit = "core"`.
 `--env SSH_AUTH_SOCK=...` and explicit Codex config arguments override the default;
 with the toolbox launcher on a local host, `--env` values show in the process list and spawn warns once;
 see [spawn help](plugins/mux/help/spawn.md) for policy filters and remote paths.
@@ -64,7 +62,7 @@ see [spawn help](plugins/mux/help/spawn.md) for policy filters and remote paths.
 Requires [mise](https://mise.jdx.dev/installing-mise.html) and a Rust toolchain.
 
 ```sh
-mise run install      # workstation: CLI, shims, skills, herdr plugins, VS Code extension
+mise run install      # workstation: CLI, shims, skills, VS Code extension
 mise run install-cli  # portable CLI part only (also what `vega deploy` runs on remote hosts)
 ```
 
@@ -72,7 +70,7 @@ Then `vega` with no arguments shows the home view, and `vega skills` lists the a
 
 ## Onboarding with an agent
 
-The repo is public; cloning needs no GitHub account. Only `mise`, `cargo`, `git`, `herdr` and one coding
+The repo is public; cloning needs no GitHub account. Only `mise`, `cargo`, `git`, `hc` and one coding
 agent are required; the broker, tailnet and Dolt remote of the original setup are optional, and `vega onboard`
 says what each one adds. Paste this into a fresh agent session (Claude Code, Codex or pi):
 
@@ -93,7 +91,7 @@ Set up vega (agent tooling, public repo github.com/durandom/vega).
 
 vega proposes upgrades itself. Once a day vegad checks whether your checkout is behind upstream; when it is,
 the agent running in your vega checkout gets a note with the new changelog entries and asks you whether to
-upgrade (no agent there: your herdr workspace shows `vega ↓N`). On your yes it runs `vega upgrade`: pull,
+upgrade. On your yes it runs `vega upgrade`: pull,
 install, the changes since your last look, the migrations, and `vega onboard apply` on your OK. You can run
 `vega upgrade` yourself any time.
 

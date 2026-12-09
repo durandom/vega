@@ -22,14 +22,7 @@ pub fn save(
 ) -> Result<(), Failure> {
     let request = Request {
         schema: 1,
-        target: format!(
-            "{}:{pane}",
-            if vega_herdr::pane::is_hc_id(pane) {
-                "hc"
-            } else {
-                "herdr"
-            }
-        ),
+        target: format!("hc:{pane}"),
         name: name.into(),
         parent: st::Parent {
             pane: parent.into(),

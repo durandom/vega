@@ -29,8 +29,8 @@ use serde_json::Value;
 use vega_herdr::lanes;
 use vega_herdr::state::{self as st, parent_of_on, Attention};
 use vega_herdr::{
-    agent_name, cell, collapse_home, herdr_on, me_line, print_failure, status_counts, status_rank,
-    str_of, Failure, Me,
+    agent_name, cell, collapse_home, me_line, print_failure, status_counts, status_rank, str_of,
+    Failure, Me,
 };
 
 const ROLE: &str = include_str!("../../../docs/design/uac-role.md");
@@ -43,10 +43,6 @@ fn skill() -> &'static str {
 
 /// `vega uac rules`: generic coordinator rules, loaded on demand from the guide.
 const RULES: &str = include_str!("../../../docs/design/uac-rules.md");
-
-/// herdr answers locally in milliseconds; over ssh a healthy machine needs
-/// about a second. A machine slower than this is reported as unreachable.
-const MACHINE_TIMEOUT: Duration = Duration::from_secs(8);
 
 const HELP: &str = include_str!("../help/uac.md");
 
@@ -228,28 +224,9 @@ struct Snapshot {
     agents: Vec<Value>,
     workspaces: Vec<Value>,
     tabs: Vec<Value>,
-    backends: Vec<&'static str>,
 }
 
-fn snapshot(machine: Option<&str>) -> Result<Snapshot, Failure> {
-    let list = |what: &str, key: &str| -> Result<Vec<Value>, Failure> {
-        Ok(
-            herdr_on(machine, &[what, "list"], MACHINE_TIMEOUT)?["result"][key]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-        )
-    };
-    Ok(Snapshot {
-        machine: machine.map(str::to_string),
-        agents: list("agent", "agents")?,
-        workspaces: list("workspace", "workspaces")?,
-        tabs: list("tab", "tabs")?,
-        backends: vec!["herdr"],
-    })
-}
-
-/// Labels of the enabled machines (hc's fleet, else herdr's); none if the list cannot be read.
+/// Labels of the enabled machines (hc's fleet); none if the list cannot be read.
 fn machines() -> Vec<String> {
     vega_herdr::hc::machines()
         .ok()
@@ -388,21 +365,6 @@ fn home(mode: Mode) -> Result<(), Failure> {
     if let Some(p) = &project {
         match &mode {
             Mode::Claim => {
-                let mut members =
-                    group::members(&project_path(&local.workspaces, &my_ws, &my_cwd))?;
-                members.insert(p.clone());
-                for key in &members {
-                    if uac_record(key).is_some_and(|(pane, host)| {
-                        host == st::post_host()
-                            && !local.backends.contains(&terminal::backend(&pane))
-                    }) {
-                        return Err(Failure::new(
-                            "inventory_unavailable",
-                            "cannot verify the existing UAC's terminal backend",
-                            "restore that backend before claiming the project",
-                        ));
-                    }
-                }
                 return group::claim_all(
                     p,
                     &my_pane,
@@ -615,8 +577,8 @@ fn home(mode: Mode) -> Result<(), Failure> {
         let Some(s) = snapshots.iter().find(|s| s.machine == c.machine) else {
             continue;
         };
-        if !s.backends.contains(&terminal::backend(&c.pane)) {
-            continue; // A failed backend is not proof of an exit.
+        if !vega_herdr::pane::is_hc_id(&c.pane) {
+            continue; // A record from the removed herdr TUI is stale, not an exit.
         }
         let here = s.agents.iter().any(|a| a["pane_id"] == c.pane.as_str());
         // One UAC oversees the project: gone children of any local project
@@ -1038,7 +1000,7 @@ fn claim(
     };
     let record = claim_record(
         prior,
-        serde_json::json!({"schema": 2, "pane": me, "backend": terminal::backend(me), "host": here, "at": unix_now(), "project": key,
+        serde_json::json!({"schema": 2, "pane": me, "backend": "hc", "host": here, "at": unix_now(), "project": key,
         "common_dir": common, "checkout": project.location.checkout, "folder_name": vega_registry::project_folder(&common), "origin_name": origin}),
         tracker.as_deref(),
     );
@@ -1168,17 +1130,6 @@ fn release(key: &str, me: &str) -> Result<(), Failure> {
             if let Some(f) = st::project_file("uac", key) {
                 let _ = std::fs::remove_file(f);
             }
-            // vegad set the VEGA name; names have no TTL in herdr.
-            let _ = vega_herdr::herdr_text(&[
-                "pane",
-                "report-metadata",
-                me,
-                "--source",
-                "vega:vegad",
-                "--clear-display-agent",
-                "--clear-token",
-                "role",
-            ]);
             println!("released: {me} is no longer the UAC of {}", key);
             Ok(())
         }

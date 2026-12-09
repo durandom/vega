@@ -200,7 +200,7 @@ fn inspect_next(host: &str, pane: &str, local_host: &str) -> String {
         format!("vega mux show {pane}")
     } else {
         "vega post log".into()
-    } // Registry host is not a herdr machine label.
+    } // Registry host is not a machine label.
 }
 
 fn mode_record(record: Option<&str>, name: &str) -> Option<state::Mode> {
@@ -297,9 +297,8 @@ pub fn run(parent: Option<&str>) -> Result<(), Failure> {
                 });
             }
         }
-        let machines =
-            vega_herdr::herdr_on(None, &["machine", "list", "--json"], Duration::from_secs(2))
-                .unwrap_or(Value::Null);
+        // No machine map: only machine labels that are registry hosts resolve.
+        let machines = Value::Null;
         let (questions, unknown) = question_rows(view, &panes, &machines, &host, |link| {
             local_link_mode(link, &host)
         });

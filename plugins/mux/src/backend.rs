@@ -1,66 +1,8 @@
 //! Target transport. Explicit addresses and durable records precede caller context.
 use super::*;
 use serde_json::json;
-use std::sync::OnceLock;
-use vega_herdr::hc::{hc_local, own_terminal, Terminal};
-use vega_herdr::pane::{parse, Backend};
-static OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
-pub fn set_override(value: Option<String>) {
-    let _ = OVERRIDE.set(value);
-}
-pub fn spawn_hc() -> Result<bool, Failure> {
-    if let Some(b) = OVERRIDE.get().and_then(|v| v.as_deref()) {
-        return Ok(b == "hc");
-    }
-    caller_hc()
-}
-fn caller_hc() -> Result<bool, Failure> {
-    if env::var_os("HERDR_PANE_ID").is_some_and(|v| !v.is_empty()) {
-        return Ok(false);
-    }
-    if env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty()) {
-        return own_terminal().map(|t| matches!(t, Terminal::Hc(_)));
-    }
-    Ok(false)
-}
-pub fn is_hc_target(target: &str) -> Result<bool, Failure> {
-    if let Some(p) = parse(target) {
-        return Ok(p.backend == Backend::Hc);
-    }
-    if target.starts_with("hc:") {
-        return Ok(true);
-    }
-    if target.starts_with("herdr:") {
-        return Ok(false);
-    }
-    let records: Vec<_> = vega_herdr::state::spawn_records()
-        .into_iter()
-        .filter(|r| r.name == target)
-        .collect();
-    if records.len() == 1 {
-        return Ok(records[0].backend == "hc");
-    }
-    // Prefer the caller's namespace, but names in the other world remain usable.
-    if caller_hc()? {
-        match info(target) {
-            Ok(_) => Ok(true),
-            Err(f) if f.code == "pane_not_found" => {
-                herdr(&["agent", "get", target])?;
-                Ok(false)
-            }
-            Err(f) => Err(f),
-        }
-    } else {
-        match herdr(&["agent", "get", target]) {
-            Ok(_) => Ok(false),
-            Err(f) if f.code == "agent_not_found" => {
-                info(target)?;
-                Ok(true)
-            }
-            Err(f) => Err(f),
-        }
-    }
-}
+use vega_herdr::hc::{hc_local, own_terminal};
+use vega_herdr::pane::parse;
 pub fn address(target: &str) -> String {
     let t = target.strip_prefix("hc:").unwrap_or(target);
     match machine() {
@@ -104,15 +46,7 @@ pub fn normalize(t: &Value) -> Value {
         "agent_session":{"value":session},"completion_seq":t["turn"]})
 }
 pub fn agent(target: &str) -> Result<Value, Failure> {
-    if is_hc_target(target)? {
-        Ok(json!({"result":{"agent":normalize(&info(target)?)}}))
-    } else {
-        herdr(&[
-            "agent",
-            "get",
-            target.strip_prefix("herdr:").unwrap_or(target),
-        ])
-    }
+    Ok(json!({"result":{"agent":normalize(&info(target)?)}}))
 }
 pub fn read(target: &str, lines: u32) -> Result<String, Failure> {
     let v = hc_local(&["read", &address(target), "--lines", &lines.to_string()])?;

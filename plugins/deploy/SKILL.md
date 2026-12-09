@@ -5,7 +5,7 @@ description: Shows which vega commit each saved SSH machine runs and builds and 
 
 # vega deploy: install vega on other machines
 
-`vega deploy` reads the fleet from `hc machine ls` (fallback: `herdr machine list` when hc is absent or empty) and shows SSH machines with their architecture, deployed commit, vega version and vegad (`vega post relay`): `current`, `stale` (runs an older binary) or `stopped`. It changes nothing.
+`vega deploy` reads the fleet from `hc machine ls` and shows SSH machines with their architecture, deployed commit, vega version and vegad (`vega post relay`): `current`, `stale` (runs an older binary) or `stopped`. It changes nothing.
 
 hc `--via` machines appear as unsupported without being contacted. Apply skips
 selected via machines with a stderr warning; an unrelated via machine never blocks

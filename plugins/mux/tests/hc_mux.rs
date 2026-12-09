@@ -12,7 +12,7 @@ impl Fixture {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for (name, text) in [("renice","#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/renice-calls\"\n"),("hc",include_str!("fixtures/hc.py")),("herdr-app",include_str!("fixtures/app.py")),("herdr","#!/bin/sh\necho herdr-called >> \"$HOME/herdr-calls\"\necho '{\"error\":{\"code\":\"agent_not_found\"}}'\nexit 1\n"),("lanista","#!/bin/sh\necho '{\"overlay\":{\"loaded\":false,\"route_count\":0},\"routes\":{}}'\n")] {
+        for (name, text) in [("renice","#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/renice-calls\"\n"),("hc",include_str!("fixtures/hc.py")),("herdr-app",include_str!("fixtures/app.py")),("lanista","#!/bin/sh\necho '{\"overlay\":{\"loaded\":false,\"route_count\":0},\"routes\":{}}'\n")] {
             fs::write(bin.join(name),text).unwrap();fs::set_permissions(bin.join(name),fs::Permissions::from_mode(0o755)).unwrap();
         }
         fs::create_dir_all(d.path().join("config/herdr-app")).unwrap();
@@ -114,8 +114,6 @@ fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
     assert_eq!(p["labels"]["herdr.space"], "s1");
     assert_eq!(p["labels"]["vega.mode"], "headless");
     assert_eq!(p["env"]["SPECIAL"], "a b $literal");
-    assert_eq!(p["env"]["HERDR_PANE_ID"], "");
-    assert_eq!(p["env"]["HERDR_SOCKET_PATH"], "");
     let a = p["argv"].as_array().unwrap();
     assert!(a.iter().any(|v| v == "--no-daemon"));
     assert!(!a.iter().any(|v| v == "env" || v == "nice"));
@@ -156,19 +154,12 @@ fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
         .unwrap()
         .windows(2)
         .any(|w| w[0] == "resume" && w[1] == "session-8"));
-    assert!(!f.root().join("herdr-calls").exists());
 }
 #[test]
-fn explicit_hc_target_from_tui_and_self_close_refusal() {
+fn explicit_hc_target_and_self_close_refusal() {
     let f = Fixture::new();
     f.spawn();
-    success(
-        f.cmd()
-            .env("HERDR_PANE_ID", "w1:p1")
-            .args(["show", "hc:t8"])
-            .output()
-            .unwrap(),
-    );
+    success(f.cmd().args(["show", "hc:t8"]).output().unwrap());
     let o = f.cmd().args(["close", "t7"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stdout).contains("self_close"));
@@ -742,16 +733,14 @@ fn hc_home_filters_space_and_finished_rows_and_reports_empty_state() {
 }
 
 #[test]
-fn hc_home_rejects_machine_scope_for_hc_and_overridden_tui_callers() {
-    for tui in [false, true] {
+fn hc_home_rejects_machine_scope_inside_and_outside_hc() {
+    for outside in [false, true] {
         for all in [false, true] {
             let f = Fixture::new();
             let mut cmd = f.cmd();
             cmd.args(["--machine", "corp"]);
-            if tui {
-                cmd.env_remove("HC_TERMINAL_ID")
-                    .env("HERDR_PANE_ID", "w1:p1")
-                    .args(["--backend", "hc"]);
+            if outside {
+                cmd.env_remove("HC_TERMINAL_ID").args(["--backend", "hc"]);
             }
             if all {
                 cmd.arg("--all");
@@ -775,7 +764,6 @@ fn hc_home_rejects_machine_scope_for_hc_and_overridden_tui_callers() {
                 }),
                 "{calls}"
             );
-            assert!(!f.root().join("herdr-calls").exists());
         }
     }
 }
@@ -892,12 +880,11 @@ fn remote_preparation_failure_never_launches() {
 }
 
 #[test]
-fn empty_tui_identity_still_binds_hc_session_before_dispatch() {
+fn hc_session_is_bound_before_dispatch() {
     let f = Fixture::new();
     f.spawn();
     success(
         f.cmd()
-            .env("HERDR_PANE_ID", "")
             .env("HC_TERMINAL_ID", "t8")
             .env("CODEX_THREAD_ID", "eager-session")
             .args([
@@ -921,13 +908,7 @@ fn empty_tui_identity_still_binds_hc_session_before_dispatch() {
 fn mode_remote(f: &Fixture) -> std::path::PathBuf {
     let remote = f.root().join("remote-home");
     fs::create_dir_all(remote.join("bin")).unwrap();
-    for name in ["hc", "herdr"] {
-        fs::copy(
-            f.root().join("bin").join(name),
-            remote.join("bin").join(name),
-        )
-        .unwrap();
-    }
+    fs::copy(f.root().join("bin/hc"), remote.join("bin/hc")).unwrap();
     fs::write(
         remote.join("terminals.json"),
         serde_json::json!({"t8":{
@@ -1039,35 +1020,6 @@ fn remote_mode_reports_target_write_failures_and_refuses_conflicting_hosts() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("different hosts"));
     assert_eq!(f.calls().iter().filter(|v| v[0] == "exec").count(), 1);
-    assert!(!f.root().join("state/vega/modes").exists());
-}
-
-#[test]
-fn remote_mode_supports_tui_panes_without_remote_file_caches() {
-    let f = Fixture::new();
-    let remote = mode_remote(&f);
-    fs::write(
-        remote.join("bin/herdr"),
-        r#"#!/bin/sh
-[ "$*" = 'agent get w1:p2' ] || exit 2
-printf '%s\n' '{"result":{"agent":{"pane_id":"w1:p2","name":"worker","agent":"codex"}}}'
-"#,
-    )
-    .unwrap();
-    for args in [
-        vec!["mode", "--machine", "remote", "w1:p2", "headed"],
-        vec!["mode", "remote:w1:p2"],
-    ] {
-        let out = success(
-            f.cmd()
-                .env("TEST_MUX_EXE", env!("CARGO_BIN_EXE_vega-mux"))
-                .args(args)
-                .output()
-                .unwrap(),
-        );
-        assert!(out.contains("mode: headed"), "{out}");
-    }
-    assert!(remote.join(".local/state/vega/modes/local_w1_p2").exists());
     assert!(!f.root().join("state/vega/modes").exists());
 }
 
@@ -1297,12 +1249,12 @@ fn remote_spawn_reports_each_target_record_write_failure() {
 }
 
 #[test]
-fn target_spawn_receiver_supports_tui_and_rejects_invalid_requests() {
+fn target_spawn_receiver_rejects_tui_and_invalid_requests() {
     use base64::Engine;
     let f = Fixture::new();
     let record = vega_herdr::state::SpawnRecord {
-        backend: "herdr".into(),
-        pane: "w1:p2".into(),
+        backend: "hc".into(),
+        pane: "t8".into(),
         name: "worker".into(),
         kind: "codex".into(),
         cwd: "/remote/tree".into(),
@@ -1336,12 +1288,15 @@ fn target_spawn_receiver_supports_tui_and_rejects_invalid_requests() {
             .root()
             .join("state/vega")
             .join(kind)
-            .join("local_w1_p2")
+            .join("local_hc-7438")
             .exists());
     }
     for change in [
         serde_json::json!({"schema":2}),
-        serde_json::json!({"record":{"pane":"remote:w1:p2"}}),
+        serde_json::json!({"record":{"pane":"remote/t8"}}),
+        // The removed herdr TUI backend: such a record is never written.
+        serde_json::json!({"record":{"backend":"herdr"}}),
+        serde_json::json!({"record":{"backend":"herdr","pane":"w1:p2"}}),
         serde_json::json!({"record":{"mode":"bogus"}}),
         serde_json::json!({"undelivered":false}),
     ] {
@@ -1372,69 +1327,6 @@ fn target_spawn_receiver_supports_tui_and_rejects_invalid_requests() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-}
-
-#[test]
-fn legacy_remote_tui_spawn_also_confirms_target_records() {
-    for failure in [None, Some("timeout")] {
-        let f = Fixture::new();
-        let remote = mode_remote(&f);
-        let script = r#"#!/usr/bin/python3
-import json, sys
-a=sys.argv[1:]
-if a[:1]==['--machine']: a=a[2:]
-if a[:3]==['agent','get','worker']:
- print(json.dumps({'error':{'code':'agent_not_found','message':'absent','hint':'spawn'}}));sys.exit(1)
-if a[:2]==['pane','list']: result={'panes':[]}
-elif a[:2]==['tab','create']: result={'tab':{'tab_id':'tab1'},'root_pane':{'pane_id':'w1:p2'}}
-elif a[:2]==['agent','start']: result={}
-elif a[:2]==['agent','get']: result={'agent':{'pane_id':'w1:p2','agent_name':'worker','name':'worker','agent':'codex','agent_status':'idle'}}
-else: raise AssertionError(a)
-print(json.dumps({'result':result}))
-"#;
-        for path in [f.root().join("bin/herdr"), remote.join("bin/herdr")] {
-            fs::write(path, script).unwrap();
-        }
-        let mut c = f.cmd();
-        c.env("TEST_MUX_EXE", env!("CARGO_BIN_EXE_vega-mux")).args([
-            "spawn",
-            "worker",
-            "--backend",
-            "herdr",
-            "--kind",
-            "codex",
-            "--machine",
-            "remote",
-            "--cwd",
-            "/remote/repo",
-            "--at",
-            "tab",
-            "--no-parent",
-        ]);
-        if let Some(failure) = failure {
-            c.env("TEST_RECORD_FAILURE", failure);
-        }
-        let out = c.output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        if failure.is_some() {
-            assert!(!out.status.success());
-            assert!(text.contains("remote_spawn_record_failed"), "{text}");
-        } else {
-            assert!(
-                out.status.success(),
-                "{text} {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let mode: Value = serde_json::from_slice(
-                &fs::read(remote.join(".local/state/vega/modes/local_w1_p2")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(mode["mode"], "headless");
-            assert!(!remote
-                .join(".local/state/vega/parents/local_w1_p2")
-                .exists());
-        }
-    }
 }
 
 #[test]
@@ -2161,7 +2053,60 @@ fn spawn_and_reopen_run_the_agent_through_the_toolbox_launcher() {
             a[2..agent].iter().any(|v| v == "SPECIAL=a b $literal"),
             n == 0
         );
-        // An empty value still overrides what the toolbox would inherit.
-        assert!(a[2..agent].iter().any(|v| v == "HERDR_PANE_ID="));
     }
+}
+
+#[test]
+fn stale_tui_records_and_pane_ids_are_never_acted_on() {
+    let f = Fixture::new();
+    let record = vega_herdr::state::SpawnRecord {
+        backend: "herdr".into(),
+        pane: "w1:p2".into(),
+        name: "old".into(),
+        kind: "codex".into(),
+        cwd: f.root().display().to_string(),
+        mode: "headed".into(),
+        session: Some("old-session".into()),
+        ..Default::default()
+    };
+    let spawns = f.root().join("state/vega/spawns");
+    fs::create_dir_all(&spawns).unwrap();
+    fs::write(
+        spawns.join("local_w1_p2"),
+        serde_json::to_string(&record).unwrap(),
+    )
+    .unwrap();
+    for target in ["old", "w1:p2"] {
+        let out = f.cmd().args(["reopen", target]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{text}");
+        assert!(text.contains("spawn_not_found"), "{text}");
+    }
+    // A TUI pane id or name resolves like any unknown hc target.
+    let unknown = f.cmd().args(["show", "nosuch"]).output().unwrap();
+    assert!(!unknown.status.success());
+    let code = |o: &Output| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .nth(1)
+            .and_then(|l| l.trim().split(',').next().map(String::from))
+            .unwrap()
+    };
+    for target in ["w1:p2", "herdr:w1:p2", "old"] {
+        for verb in ["show", "dialog"] {
+            let out = f.cmd().args([verb, target]).output().unwrap();
+            assert!(!out.status.success(), "{verb} {target}");
+            assert_eq!(code(&out), code(&unknown), "{verb} {target}");
+        }
+        // close settles an absent hc terminal; nothing is killed (checked below).
+        f.cmd().args(["close", target]).output().unwrap();
+    }
+    let calls = fs::read_to_string(f.root().join("calls")).unwrap_or_default();
+    assert!(
+        !calls.lines().any(|l| {
+            let c: Value = serde_json::from_str(l).unwrap();
+            ["run", "kill", "rm", "send", "keys"].contains(&c[0].as_str().unwrap_or(""))
+        }),
+        "{calls}"
+    );
 }

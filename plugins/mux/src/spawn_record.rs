@@ -28,11 +28,11 @@ pub fn receive(payload: &str) -> Result<(), Failure> {
     let record: SpawnRecord =
         serde_json::from_value(request["record"].clone()).map_err(|_| invalid())?;
     if (cfg!(any(windows, feature = "target-only"))
-        && (record.backend != "hc" || !matches!(record.kind.as_str(), "codex" | "claude")))
+        && !matches!(record.kind.as_str(), "codex" | "claude"))
         || machine().is_some()
         || request["schema"] != 1
-        || !((record.backend == "hc" && vega_herdr::pane::is_hc_id(&record.pane))
-            || (record.backend == "herdr" && vega_herdr::pane::is_pane_id(&record.pane)))
+        || record.backend != "hc"
+        || !vega_herdr::pane::is_hc_id(&record.pane)
         || !valid_agent_name(&record.name)
         || Mode::parse(&record.mode).is_none()
         || !Path::new(&record.cwd).is_absolute()

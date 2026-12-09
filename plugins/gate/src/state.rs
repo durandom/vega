@@ -43,7 +43,7 @@ pub fn file(pane: &str) -> PathBuf {
 impl Review {
     pub fn to_json(&self) -> Value {
         json!({
-            "backend": match self.backend { vega_herdr::pane::Backend::Herdr => "herdr", vega_herdr::pane::Backend::Hc => "hc" },
+            "backend": "hc",
             "pane": self.pane,
             "repo": self.repo,
             "branch": self.branch,
@@ -77,8 +77,8 @@ impl Review {
                 .unwrap_or_default()
         };
         Some(Review {
+            // A record of the removed herdr TUI (no backend, or "herdr") is stale: never loaded.
             backend: match s("backend").as_deref() {
-                None | Some("herdr") => vega_herdr::pane::Backend::Herdr,
                 Some("hc") => vega_herdr::pane::Backend::Hc,
                 _ => return None,
             },
@@ -187,8 +187,8 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let r = Review {
-            backend: vega_herdr::pane::Backend::Herdr,
-            pane: "w1:p2".into(),
+            backend: vega_herdr::pane::Backend::Hc,
+            pane: "t7".into(),
             repo: "/r".into(),
             branch: "b".into(),
             target: "origin/main".into(),
@@ -197,7 +197,7 @@ mod tests {
             keys: vec!["k1".into()],
             beads: vec!["g-1".into()],
             review: "rv".into(),
-            author_pane: "w1:p1".into(),
+            author_pane: "t1".into(),
             clone: "/c".into(),
             work: "/w".into(),
             kind: "codex".into(),
@@ -207,13 +207,14 @@ mod tests {
             timeout_secs: 60,
         };
         assert_eq!(Review::from_json(&r.to_json()), Some(r.clone()));
+        assert_eq!(r.to_json()["backend"], "hc");
+        // Records of the removed herdr TUI are stale.
         let mut legacy = r.to_json();
+        legacy["pane"] = "w1:p2".into();
+        legacy["backend"] = "herdr".into();
+        assert_eq!(Review::from_json(&legacy), None);
         legacy.as_object_mut().unwrap().remove("backend");
-        assert_eq!(Review::from_json(&legacy), Some(r.clone()));
-        let mut hc = r;
-        hc.backend = vega_herdr::pane::Backend::Hc;
-        hc.pane = "t7".into();
-        assert_eq!(Review::from_json(&hc.to_json()), Some(hc));
+        assert_eq!(Review::from_json(&legacy), None);
         assert_ne!(file("io.a/t7"), file("io_a/t7"));
         assert!(file("w1:p2").ends_with("vega/gate/w1_p2.json"));
     }

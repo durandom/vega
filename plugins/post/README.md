@@ -9,7 +9,7 @@ Agent mail through a NATS broker, also across machines. A message is stored in t
 target pane; vegad, the relay on each host, types a one-line pointer into the pane and the target pulls its mail.
 This keeps long messages out of busy panes and lets agents on different machines talk.
 
-`vega post relay install` pins `vegad.env` and links the optional herdr startup hook; it writes
+`vega post relay install` pins `vegad.env`; it writes
 no login job and removes one from an earlier version (vega-0h4c.42). The herdr-app vega mod
 starts vegad on its host and, through `hc exec`, on connected hc machines. `relay status`
 shows a leftover login job; `vega config infra` flags it. hc machine/SSH retains core ownership.
@@ -31,9 +31,9 @@ verify remote names and must use that explicit form from a reply command.
 `vega config infra --fleet` checks names and reports `hc machine rename <old> <host>`
 for mismatches. No SSH alias or remote identity query participates in routing.
 
-Daemon herdr subprocesses and socket requests have deadlines; timeouts are logged
+Daemon hc calls have deadlines; timeouts are logged
 and pointer mail remains pending for retry. Event-stream silence triggers a fresh
-snapshot after 30 seconds. See [herdr integration](../../docs/design/vegad.md#herdr-integration).
+snapshot after 30 seconds. See [docs/design/vegad.md](../../docs/design/vegad.md).
 
 Registry removals use one-hour TTL purge markers when `KV_VEGA_REGISTRY` has
 `allow_msg_ttl` enabled, falling back to plain delete with one diagnostic otherwise.
@@ -70,7 +70,7 @@ count, so a stalled first read cannot be reported as zero messages.
 
 Commands: `vega post`, `send`, `inbox`, `done`, `ask`, `log`, `notes`, `relay`.
 
-Inbox-only same-host `send`/`done` deliver through herdr; `--uac` resolves local claims only.
+Inbox-only same-host `send`/`done` deliver through hc; `--uac` resolves local claims only.
 Cross-host replies remain human quarantine notes unless the receiving host has a live
 operator pair grant (`vega uac grant <inbox-only-host>:<pane> <host>:<pane> --expires 2h`).
 Granted replies enter that peer's inbox with an inbox-only marker, never Slayer approval;

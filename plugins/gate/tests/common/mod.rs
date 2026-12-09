@@ -172,13 +172,13 @@ pub fn shared_script(dir: &str, name: &str, body: &str) -> PathBuf {
     p
 }
 
-/// Fake bd, vega and herdr writing their argv to `<log>/<tool>.log`, where
+/// Fake bd, vega and hc writing their argv to `<log>/<tool>.log`, where
 /// `<log>` is `dir`, passed as `FAKE_LOG`.
 /// bd list answers `<log>/bd-list.json` (else `[]`); bd create numbers ids;
-/// vega pins `m-<lane>` and spawns fresh panes starting at w9:p5; a
+/// vega pins `m-<lane>`; hc (`fixtures/hc.sh`) starts fresh terminals at t11; a
 /// `<log>/spawn-fail-<kind>` file makes that kind's spawn fail; fake harness binaries
-/// sit in a shared dir (`VEGA_GATE_HARNESS_PATH`); herdr's `pane get` answers
-/// `<log>/herdr-get.json`.
+/// sit in a shared dir (`VEGA_GATE_HARNESS_PATH`); hc's `get` answers
+/// `<log>/hc-<terminal>.json`, else a live terminal.
 pub fn fakes(dir: &Path) -> Vec<(String, PathBuf)> {
     static TOOLS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
     let mut env = vec![("FAKE_LOG".to_string(), dir.to_path_buf())];
@@ -210,29 +210,6 @@ esac
 printf '%s\n' "$*" >> $L/vega.log
 case "$1 $2" in
   "lanista pin") echo "model: m-$3" ;;
-  "post send") if [ -f $L/block-mail ]; then
-    touch $L/mail-entered
-    n=0
-    while [ ! -f $L/release-mail ]; do
-      n=$((n + 1)); [ "$n" -lt 500 ] || exit 1
-      sleep 0.01
-    done
-  fi ;;
-  "mux spawn") if [ -f $L/old-pane-alive ]; then echo "error: name_taken"; exit 1; fi; if [ -f $L/spawn-fail-$5 ]; then printf "error{code,message,hint}:\n  timeout,\"last output: zsh: command not found: $5\",\"check --kind\"\n"; exit 1; fi; n=$(( $(cat $L/spawn-n 2>/dev/null || echo 4) + 1 )); echo $n > $L/spawn-n; echo "spawned: x (codex)"; echo "pane: w9:p$n" ;;
-esac
-"#,
-    );
-    let herdr = shared_script(
-        "gate-fakes",
-        "herdr",
-        r#"L=${FAKE_LOG:?}
-printf '%s\n' "$*" >> $L/herdr.log
-case "$1 $2" in
-  "pane list") printf '{"result":{"panes":[{"pane_id":"%s","agent":"claude","cwd":"/nonexistent"}]}}\n' "$HERDR_PANE_ID" ;;
-  "pane process-info") printf '{"result":{"process_info":{"shell_pid":%s}}}\n' "$PPID" ;;
-  "pane current") echo '{"result":{"pane":{"agent":"claude","agent_session":{"value":"s-author"},"cwd":"/nonexistent"}}}' ;;
-  "pane close") rm -f $L/old-pane-alive ;;
-  "pane get") if [ -f $L/revoke-state ]; then rm -f "$(cat $L/revoke-state)"; fi; cat $L/herdr-get.json 2>/dev/null || exit 1 ;;
 esac
 "#,
     );
@@ -256,7 +233,6 @@ esac
             harness.parent().unwrap().into(),
         ),
         ("VEGA_GATE_VEGA".into(), vega),
-        ("VEGA_GATE_HERDR".into(), herdr),
     ]
 }
 

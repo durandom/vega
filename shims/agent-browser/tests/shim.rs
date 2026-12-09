@@ -66,7 +66,6 @@ fn run(f: &Fix, args: &[&str], env: &[(&str, String)]) -> Output {
         .env_remove("AGENT_BROWSER_HEADED")
         .env_remove("AGENT_BROWSER_CDP")
         .env_remove("VEGA_BROWSER_LEGACY_HEADED")
-        .env_remove("HERDR_PANE_ID")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID")
@@ -130,14 +129,14 @@ fn isolated_headless_and_explicit_headed_calls_keep_their_original_route() {
     let o = run(
         &f,
         &["--session", "vega-shim-test", "get", "url"],
-        &[("HERDR_PANE_ID", "w1:p2".into())],
+        &[("HC_TERMINAL_ID", "t7".into())],
     );
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(out(&o).trim(), "ok");
     // A headless call (no --headed, no env) adds nothing to argv.
     assert_eq!(argv(&f), ["--session vega-shim-test get url"]);
     let rec = &records(&f)["vega-shim-test"];
-    assert_eq!(rec["pane"], "w1:p2");
+    assert_eq!(rec["pane"], "t7");
     assert_eq!(rec["project"], "proj");
     assert!(rec["first_seen"].as_i64().unwrap() > 0);
 

@@ -2,16 +2,15 @@
 //! on any host (docs/design/mux-next.md, vega-lhc.145).
 //!
 //! The queue is vegad's waiting ledger (vega_herdr::waiting): this host's
-//! from its file, the other hosts' from the registry. A pane on another
-//! machine is focused there; herdr cannot switch the Slayer's client, so a
-//! toast names the machine to switch to.
+//! from its file, the other hosts' from the registry. herdr-app focuses the
+//! terminal, also one on a saved machine.
 
 use std::time::Duration;
 
 use serde_json::Value;
-use vega_herdr::pane::{self, Hit};
+use vega_herdr::pane;
 use vega_herdr::waiting::{self, Candidate};
-use vega_herdr::{agent_name, herdr_local, Failure};
+use vega_herdr::{agent_name, Failure};
 
 /// Statuses `--status` accepts.
 pub const STATUSES: [&str; 2] = ["done", "blocked"];
@@ -32,10 +31,7 @@ fn registry_waiting(
 }
 
 pub fn run(statuses: &[String]) -> Result<(), Failure> {
-    let mut agents = herdr_local(&["agent", "list"])
-        .ok()
-        .and_then(|v| v["result"]["agents"].as_array().cloned())
-        .unwrap_or_default();
+    let mut agents: Vec<Value> = Vec::new();
     if let Ok(list) = vega_herdr::hc::terminal_list() {
         agents.extend(
             list["terminals"]
@@ -53,78 +49,40 @@ pub fn run(statuses: &[String]) -> Result<(), Failure> {
     if let Some(w) = warning {
         eprintln!("{w}");
     }
-    let (here, all) = candidates(&waiting::read(), &agents, registry);
+    let (here, mut all) = candidates(&waiting::read(), &agents, registry);
+    // A waiter with a pre-hc pane id is a stale row: never focused.
+    all.retain(|c| pane::parse(&c.pane).is_some());
     let Some(c) = waiting::pick(&all, statuses) else {
         let what = statuses.join(" or ");
-        toast(&format!("No {what} agent"), None);
         println!("none: no {what} agent waits");
         return Ok(());
     };
     let age = age(now_ms().saturating_sub(c.since) / 1000);
-    // herdr's unnamed agents read `-`.
+    // Unnamed agents read `-`.
     let label = match c.name.as_str() {
         "" | "-" => &c.pane,
         n => n,
     };
-    if pane::parse(&c.pane).is_some_and(|p| p.backend == pane::Backend::Hc) {
-        let target = if c.host == here {
-            c.pane.clone()
-        } else {
-            let machines = vega_herdr::hc::machines()?;
-            let m = machine_for(&c.host, &machines).ok_or_else(|| {
-                Failure::new(
-                    "unknown_machine",
-                    "waiting host has no saved machine",
-                    "configure the machine before focusing it",
-                )
-            })?;
-            format!("{m}/{}", c.pane)
-        };
-        crate::hc_spawn::app(&["do", "agent.focus", "--terminal", &target])?;
-        println!(
-            "focused {} ({label}) on {}: {} for {age}",
-            c.pane, c.host, c.status
-        );
-        return Ok(());
-    }
-    if c.host == here {
-        pane::focus(&Hit::Local(c.pane.clone())).map_err(|e| focus_failed(c, &e))?;
-        println!(
-            "focused {} ({label}) on {}: {} for {age}",
-            c.pane, c.host, c.status
-        );
-        return Ok(());
-    }
-    let machines = herdr_local(&["machine", "list", "--json"]).unwrap_or(Value::Null);
-    let Some(machine) = machine_for(&c.host, &machines) else {
-        return Err(Failure::new(
-            "unknown_machine",
-            format!(
-                "{label} ({}) on {} waits, but no herdr machine is {}",
-                c.pane, c.host, c.host
-            ),
-            &format!("add it with `herdr machine add {}`", c.host),
-        ));
+    let target = if c.host == here {
+        c.pane.clone()
+    } else {
+        let machines = vega_herdr::hc::machines()?;
+        let m = machine_for(&c.host, &machines).ok_or_else(|| {
+            Failure::new(
+                "unknown_machine",
+                "waiting host has no saved machine",
+                "configure the machine before focusing it",
+            )
+        })?;
+        format!("{m}/{}", c.pane)
     };
-    let hit = Hit::Remote {
-        machine: machine.clone(),
-        pane: c.pane.clone(),
-    };
-    pane::focus(&hit).map_err(|e| focus_failed(c, &e))?;
-    toast(
-        &format!("next: {label} on {}", c.host),
-        Some(&format!(
-            "{} for {age}; focused there, switch to {machine} with prefix+w",
-            c.status
-        )),
-    );
+    crate::hc_spawn::app(&["do", "agent.focus", "--terminal", &target])?;
     println!(
-        "focused {} ({label}) on {}: {} for {age}; switch the client to machine {machine} (prefix+w)",
+        "focused {} ({label}) on {}: {} for {age}",
         c.pane, c.host, c.status
     );
     Ok(())
 }
-
 /// Merge local waiters with other hosts' registry entries using mail identity.
 fn candidates(
     ledger: &waiting::Ledger,
@@ -138,8 +96,8 @@ fn candidates(
     (here, all)
 }
 
-/// This host's waiting panes that herdr still lists, named as herdr names
-/// them. Without an agent list (herdr away) the ledger stands as it is.
+/// This host's waiting panes that hc still lists, named as hc names
+/// them. Without an agent list (hc away) the ledger stands as it is.
 fn local_candidates(host: &str, ledger: &waiting::Ledger, agents: &[Value]) -> Vec<Candidate> {
     ledger
         .panes
@@ -160,7 +118,7 @@ fn local_candidates(host: &str, ledger: &waiting::Ledger, agents: &[Value]) -> V
         .collect()
 }
 
-/// The herdr machine label of registry host `host`: a label or ssh target
+/// The saved machine label of registry host `host`: a label or ssh target
 /// (without `user@` and `:port`) whose token is the host's.
 fn machine_for(host: &str, machines: &Value) -> Option<String> {
     let same = |s: &str| vega_registry::token(&s.to_lowercase()) == host;
@@ -178,23 +136,6 @@ fn machine_for(host: &str, machines: &Value) -> Option<String> {
             })
         })
         .and_then(label)
-}
-
-fn focus_failed(c: &Candidate, e: &str) -> Failure {
-    Failure::new(
-        "focus_failed",
-        format!("cannot focus {} on {}: {e}", c.pane, c.host),
-        "the pane may have closed; run `vega mux next` again",
-    )
-}
-
-/// A herdr toast on this client; best effort.
-fn toast(title: &str, body: Option<&str>) {
-    let mut args = vec!["notification", "show", title, "--position", "top-right"];
-    if let Some(b) = body {
-        args.extend(["--body", b]);
-    }
-    let _ = vega_herdr::herdr_text(&args);
 }
 
 fn now_ms() -> i64 {
@@ -309,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn local_candidates_follow_herdr_and_carry_names() {
+    fn local_candidates_follow_hc_and_carry_names() {
         let mut l = waiting::Ledger::default();
         l.status("w1:p1", "done", 5);
         l.status("w1:p2", "blocked", 6);
@@ -321,7 +262,7 @@ mod tests {
             ("proteus", "w1:p1", 5)
         );
         assert_eq!(c[0].name, agent_name(&agents[0]));
-        // herdr away: the ledger stands.
+        // hc away: the ledger stands.
         assert_eq!(local_candidates("proteus", &l, &[]).len(), 2);
     }
 

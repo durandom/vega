@@ -305,7 +305,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                     flags.remove("--project").unwrap(),
                 )
             } else {
-                // Resolve only missing context: explicit pane works outside herdr.
+                // Resolve only missing context: explicit pane works outside a terminal.
                 let pane = match flags.remove("--pane") {
                     Some(p) => p,
                     None => vega_herdr::own_terminal()?.pane().to_string(),

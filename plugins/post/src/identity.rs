@@ -1251,9 +1251,8 @@ async fn startup_inner() -> Result<(), String> {
         // Agents/notes have stable pane/source keys and reconcile from migrated
         // local state. Publish and verify them before releasing project workers.
         let inventory = crate::terminals::Inventory::read();
-        let view = vega_registry::read(&c, &kv).await?;
-        let agents = inventory.checked(&host, &view)?;
-        let mut desired = vega_registry::local_entries(&host, &agents, &inventory.workspaces);
+        let agents = inventory.checked()?;
+        let mut desired = vega_registry::local_entries(&host, &agents, &[]);
         // Advertise this owner's verified v2 projection even while ordinary
         // reconciliation is held by other hosts' remaining legacy entries.
         desired.insert(

@@ -1,5 +1,5 @@
 //! The git shim against the real git, on fixture repos with fake bd, vega
-//! and herdr (plugins/gate/tests/common).
+//! and hc (plugins/gate/tests/common).
 
 #[path = "../../../plugins/gate/tests/common/mod.rs"]
 mod common;
@@ -36,7 +36,6 @@ fn cmd(bin: &str, dir: &Path, tmp: &Path, env: &[(&str, &str)], args: &[&str]) -
         .env("XDG_CACHE_HOME", tmp.join("cache"))
         .env("VEGA_TOKEN_BURN", "/nonexistent/token-burn")
         .env("CLAUDE_CODE_SESSION_ID", "test-session")
-        .env_remove("HERDR_PANE_ID")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("VEGA_GATE")
         .env_remove("VEGA_GATE_ROLE")
@@ -118,8 +117,8 @@ fn non_push_calls_are_a_plain_exec() {
         String::from_utf8_lossy(&o.stdout).trim(),
         "ce013625030ba8dba906f756967f9e9ca394464a"
     );
-    // No bd, vega or herdr call, no state or cache written.
-    for t in ["bd", "vega", "herdr"] {
+    // No bd, vega or hc call, no state or cache written.
+    for t in ["bd", "vega", "hc"] {
         assert_eq!(log(tmp.path(), t), "", "{t} called");
     }
     assert!(!tmp.path().join("cache/vega").exists());
@@ -133,13 +132,14 @@ fn a_push_without_a_pass_starts_the_review_and_fails() {
     let o = shim(
         &work,
         tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
+        &[("HC_TERMINAL_ID", "t1")],
         &["push", "-u", "origin", "feat"],
     );
     let e = stderr(&o);
     assert_eq!(o.status.code(), Some(1), "{e}");
+    assert!(e.contains("vega gate: review running in tab gate-"), "{e}");
     assert!(
-        e.contains("vega gate: review running in tab gate-feat (codex m-codex); verdict by mail; then push again"),
+        e.contains(" (codex m-codex); verdict by mail; then push again"),
         "{e}"
     );
     assert!(e.contains("vega gate: not reviewed: direct "), "{e}");
@@ -148,7 +148,7 @@ fn a_push_without_a_pass_starts_the_review_and_fails() {
         "{e}"
     );
     assert_eq!(remote_head(&work, "feat"), None);
-    assert!(log(tmp.path(), "vega").contains("mux spawn gate-feat"));
+    assert!(log(tmp.path(), "hc").contains("run --bg"));
 
     // The same push again finds the review running and spawns no second one.
     fs::write(
@@ -156,21 +156,18 @@ fn a_push_without_a_pass_starts_the_review_and_fails() {
         r#"[{"id":"gate-1","status":"in_progress","metadata":{"verdict":"running"}}]"#,
     )
     .unwrap();
-    fs::write(tmp.path().join("herdr-get.json"), r#"{"result":{}}"#).unwrap();
     let o = shim(
         &work,
         tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
+        &[("HC_TERMINAL_ID", "t1")],
         &["push", "origin", "feat"],
     );
     let e = stderr(&o);
     assert_eq!(o.status.code(), Some(1), "{e}");
-    assert!(
-        e.contains("review running in tab gate-feat (codex m-codex) since"),
-        "{e}"
-    );
+    assert!(e.contains("review running in tab gate-"), "{e}");
+    assert!(e.contains(" (codex m-codex) since"), "{e}");
     assert!(!e.contains("hint:"), "trailer once per session: {e}");
-    assert_eq!(log(tmp.path(), "vega").matches("mux spawn").count(), 1);
+    assert_eq!(log(tmp.path(), "hc").matches("run --bg").count(), 1);
 }
 
 #[test]
@@ -185,7 +182,7 @@ fn a_recorded_pass_lets_the_push_through() {
     let o = shim(
         &work,
         tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
+        &[("HC_TERMINAL_ID", "t1")],
         &["push", "-q", "origin", "feat"],
     );
     assert!(o.status.success(), "{}", stderr(&o));
@@ -197,7 +194,7 @@ fn a_recorded_pass_lets_the_push_through() {
 }
 
 #[test]
-fn skip_and_no_herdr_are_recorded_and_let_through() {
+fn skip_and_no_terminal_are_recorded_and_let_through() {
     let tmp = tempfile::tempdir().unwrap();
     let work = gated(tmp.path());
     let o = shim(
@@ -241,7 +238,7 @@ fn gate_errors_fail_open_with_one_line() {
         tmp.path(),
         &[
             ("VEGA_GATE_BD", broken.to_str().unwrap()),
-            ("HERDR_PANE_ID", "w1:p1"),
+            ("HC_TERMINAL_ID", "t1"),
         ],
         &["push", "-q", "origin", "feat"],
     );
@@ -265,7 +262,7 @@ fn ungated_pushes_touch_no_gate() {
         &["push", "-n", "origin", "feat"],
         &["push", "origin", "--delete", "nothing"],
     ] {
-        let o = shim(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], args);
+        let o = shim(&work, tmp.path(), &[("HC_TERMINAL_ID", "t1")], args);
         assert!(
             !stderr(&o).contains("vega gate:"),
             "{args:?}: {}",
@@ -276,7 +273,7 @@ fn ungated_pushes_touch_no_gate() {
     let o = shim(
         &work,
         tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
+        &[("HC_TERMINAL_ID", "t1")],
         &["push", "-q", "origin", "v1"],
     );
     assert!(o.status.success(), "{}", stderr(&o));
@@ -294,7 +291,7 @@ fn ungated_pushes_touch_no_gate() {
     let o = shim(
         &w2,
         tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
+        &[("HC_TERMINAL_ID", "t1")],
         &["push", "-q"],
     );
     assert!(o.status.success(), "{}", stderr(&o));
@@ -396,7 +393,7 @@ fn compare_hint(tmp: &Path, marker: &str, args: &[&str], expected: Option<&str>)
     } else {
         assert_eq!(via.stderr, real.stderr, "stderr: {marker} {args:?}");
     }
-    for tool in ["bd", "vega", "herdr"] {
+    for tool in ["bd", "vega", "hc"] {
         assert_eq!(log(tmp, tool), "", "{tool} called by hint");
     }
 }

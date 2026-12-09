@@ -37,6 +37,7 @@ for dir in "$tmp/home/.local/bin" "$tmp/home/.local/share/vega/shims/bin"; do
         esac
     done
 done
+touch "$tmp/home/.local/share/vega/shims/bin/herdr"
 mkdir -p "$tmp/home/.config/herdr"
 printf 'host-owned\n' >"$tmp/home/.config/herdr/config.toml"
 HOME="$tmp/home" sh "$repo/scripts/cleanup-retired-tui.sh"
@@ -48,5 +49,6 @@ for dir in "$tmp/home/.local/bin" "$tmp/home/.local/share/vega/shims/bin"; do
     done
     test -f "$dir/vega-mux"
 done
+test ! -e "$tmp/home/.local/share/vega/shims/bin/herdr"
 test "$(cat "$tmp/home/.config/herdr/config.toml")" = host-owned
 echo "install-cli.test: ok"

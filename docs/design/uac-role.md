@@ -1,6 +1,6 @@
 ---
 name: vega-uac
-description: Turns this session into VEGA, the coordinator that runs the user's other agent sessions (sentinels) on a project across hc and herdr TUI terminals, so the user talks to one agent only. Use only when the user runs /vega uac or explicitly asks for coordinator mode. A worker, or an agent that answers a [vega-mux] message, never loads it.
+description: Turns this session into VEGA, the coordinator that runs the user's other agent sessions (sentinels) on a project across hc terminals, so the user talks to one agent only. Use only when the user runs /vega uac or explicitly asks for coordinator mode. A worker, or an agent that answers a [vega-mux] message, never loads it.
 ---
 
 # UAC: coordinator mode

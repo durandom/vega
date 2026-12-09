@@ -90,7 +90,7 @@ use futures_util::StreamExt;
 use supervise::{Attentions, Supervisor};
 use tokio::sync::mpsc;
 use vega_herdr::state::{self as st, Outcome};
-use vega_herdr::{cell, collapse_home, herdr, local_time, print_failure, Failure};
+use vega_herdr::{cell, collapse_home, local_time, print_failure, Failure};
 
 #[derive(Parser)]
 #[command(
@@ -98,7 +98,7 @@ use vega_herdr::{cell, collapse_home, herdr, local_time, print_failure, Failure}
     bin_name = "vega post",
     disable_version_flag = true,
     about = "Agent mail over a NATS JetStream broker (spike)",
-    after_help = "Broker: VEGA_NATS_URL, else ~/.config/vega/nats.url (first line), else unconfigured; local dev: nats://127.0.0.1:4222.\nKey: VEGA_NATS_NKEY (default $XDG_CONFIG_HOME/vega/nats.nk if it exists, else no auth).\n\nExamples:\n  vega post                                   # broker, my pane, unread count\n  vega post send w3V:p2 \"ping\"                 # the target's relay types a pointer\n  vega post send --host ganymede w3V:p2 \"ping\"\n  vega post inbox                             # read and ack my mail\n  vega post log --since 1d                    # archive, newest first\n  vega post relay start                       # vegad, one per machine (started by the herdr-app mod and herdr hook)\n  vega post relay install                     # once per machine: pinned env, optional herdr hook (removes an old login job)"
+    after_help = "Broker: VEGA_NATS_URL, else ~/.config/vega/nats.url (first line), else unconfigured; local dev: nats://127.0.0.1:4222.\nKey: VEGA_NATS_NKEY (default $XDG_CONFIG_HOME/vega/nats.nk if it exists, else no auth).\n\nExamples:\n  vega post                                   # broker, my pane, unread count\n  vega post send t7 \"ping\"                     # the target's relay types a pointer\n  vega post send --host ganymede t7 \"ping\"\n  vega post inbox                             # read and ack my mail\n  vega post log --since 1d                    # archive, newest first\n  vega post relay start                       # vegad, one per machine (started by the herdr-app mod)\n  vega post relay install                     # once per machine: pinned env (removes an old login job)"
 )]
 struct Cli {
     /// Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)
@@ -142,7 +142,7 @@ enum Cmd {
         after_help = include_str!("../help/send.md")
     )]
     Send {
-        /// Target pane id (e.g. w3V:p2), then the message text; with --uac only the text
+        /// Target pane id (e.g. t7), then the message text; with --uac only the text
         #[arg(value_names = ["TARGET", "TEXT"], num_args = 1..=2, required = true)]
         args: Vec<String>,
         /// Machine of the target pane [default: this machine]
@@ -171,7 +171,7 @@ enum Cmd {
     },
     /// Report your task as finished to the agent that spawned you, once per task
     #[command(
-        after_help = "The parent's relay records the outcome and wakes the parent; `vega uac` shows it.\nWithout --to, the parent is the pane recorded by `vega mux spawn` on this machine.\nA later done replaces the earlier one.\n\nExamples:\n  vega post done --outcome succeeded \"login fix on branch fix-login, mise run check green\"\n  vega post done --outcome failed \"tests need a database; none on this host\"\n  vega post done --to w3V:p1 --host proteus --outcome succeeded \"<summary>\""
+        after_help = "The parent's relay records the outcome and wakes the parent; `vega uac` shows it.\nWithout --to, the parent is the pane recorded by `vega mux spawn` on this machine.\nA later done replaces the earlier one.\n\nExamples:\n  vega post done --outcome succeeded \"login fix on branch fix-login, mise run check green\"\n  vega post done --outcome failed \"tests need a database; none on this host\"\n  vega post done --to t7 --host proteus --outcome succeeded \"<summary>\""
     )]
     Done {
         /// succeeded or failed
@@ -203,7 +203,7 @@ enum Cmd {
     },
     /// Ask several agents one question; their answers come back as one pointer
     #[command(
-        after_help = "All targets get the question on one thread. Your relay holds their answers until every target\nanswered or --within passed, then types one pointer; `vega post inbox` shows them all.\nA target is a pane id on this machine, or <pane>@<host> on another.\n\nExamples:\n  vega post ask --to w3V:p2 --to w5S:p1@ganymede \"Task, branch, bead, blockers? One line.\"\n  vega post ask --to w3V:p2 --within 30m \"<question>\"\n  vega post ask --kind uber.brief --within 2m --to w3V:p2 '{\"since\":\"2026-10-26T08:00:00Z\"}'   # the Uber's brief"
+        after_help = "All targets get the question on one thread. Your relay holds their answers until every target\nanswered or --within passed, then types one pointer; `vega post inbox` shows them all.\nA target is a pane id on this machine, or <pane>@<host> on another.\n\nExamples:\n  vega post ask --to t7 --to t3@ganymede \"Task, branch, bead, blockers? One line.\"\n  vega post ask --to t7 --within 30m \"<question>\"\n  vega post ask --kind uber.brief --within 2m --to t7 '{\"since\":\"2026-10-26T08:00:00Z\"}'   # the Uber's brief"
     )]
     Ask {
         /// Target: <pane> on this machine or <pane>@<host>; repeat for each
@@ -238,7 +238,7 @@ enum Cmd {
     },
     /// Show the archive of this machine's mail, newest first, without touching acks
     #[command(
-        after_help = "Examples:\n  vega post log\n  vega post log --pane w3V:p17 --since 2h\n  vega post log --from ganymede --limit 50\n  vega post log --full --limit 1   # one message, untruncated"
+        after_help = "Examples:\n  vega post log\n  vega post log --pane t7 --since 2h\n  vega post log --from ganymede --limit 50\n  vega post log --full --limit 1   # one message, untruncated"
     )]
     Log {
         /// Only mail to this pane on this machine
@@ -262,7 +262,7 @@ enum Cmd {
     },
     /// List the notifications vega showed the human (all hosts), newest first
     #[command(
-        after_help = "vegad keeps each toast it shows (drafts it held or could not restore) as a note: this host's store\n($XDG_STATE_HOME/vega/notes, 7 days, at most 200; open asks exempt), published to the registry as <host>.note.<id>.\nEach UAC pane shows its project's unread count as \u{1f514}<n> (notes without a project, such as quarantine and\ndrafts, on the vega UAC); `vega post notes` lists them and `notes read` marks them read. A note with a cause (bd-sync:<DB>)\nresolves by itself when the cause clears (the project syncs again): read everywhere, still listed.\nread / clear move this host's watermarks per source host; without --upto, to the newest note.\nOpen asks stay visible after clear; use vega notify resolve.\n\nExamples:\n  vega post notes\n  vega post notes read\n  vega post notes clear --upto proteus=1791000000000\n  vega post notes --json --all"
+        after_help = "vegad keeps each attention it raises as a note: this host's store\n($XDG_STATE_HOME/vega/notes, 7 days, at most 200; open asks exempt), published to the registry as <host>.note.<id>.\nEach UAC pane shows its project's unread count as \u{1f514}<n> (notes without a project, such as quarantine and\ndrafts, on the vega UAC); `vega post notes` lists them and `notes read` marks them read. A note with a cause (bd-sync:<DB>)\nresolves by itself when the cause clears (the project syncs again): read everywhere, still listed.\nread / clear move this host's watermarks per source host; without --upto, to the newest note.\nOpen asks stay visible after clear; use vega notify resolve.\n\nExamples:\n  vega post notes\n  vega post notes read\n  vega post notes clear --upto proteus=1791000000000\n  vega post notes --json --all"
     )]
     Notes {
         /// read: mark read (the badge clears); clear: also hide from the list
@@ -281,7 +281,7 @@ enum Cmd {
     /// Watch this machine's inboxes and type a pointer into each target pane
     #[command(
         args_conflicts_with_subcommands = true,
-        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: herdr event stream (socket), else `herdr agent list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe herdr-app mod (locally and on hc machines) and the optional herdr hook start it. It outlives either UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs (the app mod and herdr hook do this)\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay install        # once per machine: optional herdr hook, pinned env\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
+        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: hc event stream, else `terminal.list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe herdr-app mod (locally and on hc machines) starts it. It outlives the UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs (the app mod does this)\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay install        # once per machine: pinned env\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
     )]
     Relay {
         /// Notify pending mail now, whatever the agent status, then exit
@@ -364,19 +364,19 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum RelayAction {
-    /// Start vegad detached unless a relay runs (idempotent; the app mod, herdr hook call it)
+    /// Start vegad detached unless a relay runs (idempotent; the app mod calls it)
     #[command(
-        after_help = "vegad runs in its own session, outlives herdr and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables and agent shims, plus ~/.local/state/vega/vegad.env (`relay install`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
+        after_help = "vegad runs in its own session, outlives the app and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables and agent shims, plus ~/.local/state/vega/vegad.env (`relay install`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
     )]
     Start,
     /// Stop the running relay (SIGTERM to the lock holder)
     Stop,
-    /// Once per machine: optional herdr hook, pinned env and start; drops an old login job (idempotent)
+    /// Once per machine: pinned env and start; drops an old login job (idempotent)
     #[command(
         after_help = include_str!("../help/relay-install.md")
     )]
     Install,
-    /// Stop the relay, remove any old login job, herdr hook, legacy unit and env file
+    /// Stop the relay, remove any old login job, legacy unit and env file
     Uninstall,
     /// Show whether vegad runs: pid, version, binary current or stale, delivery mode, last log lines
     Status {
@@ -1076,7 +1076,7 @@ async fn receive_quarantined(
     }
 }
 
-/// vegad's side of a quarantined reply: a note for the human (toast, inbox,
+/// vegad's side of a quarantined reply: a note for the human (inbox,
 /// `vega post notes`), nothing typed into any pane. Returns the answer.
 fn store_quarantined(req: &async_nats::Message, my_host: &str) -> Vec<u8> {
     if let Some(no) = quarantine::refuse(&req.subject, my_host, &req.payload) {
@@ -1225,7 +1225,7 @@ async fn uber_pass(
 
 type UberNote = fn(&str, &str, &str);
 
-/// vegad's `UberNote`: toast plus `vega post notes`.
+/// vegad's `UberNote`: a note in `vega post notes`.
 fn uber_note(pane: &str, title: &str, body: &str) {
     vega_herdr::notes::notify(uber::NOTE_KIND, Some(pane), title, body);
 }
@@ -1346,7 +1346,7 @@ async fn uber_drain(
     }
 }
 
-// Mail needs caller metadata, but no TUI workspace or target operation.
+// Mail needs caller metadata, but no target operation.
 
 /// Pointer typed into the pane. One short line: no paste, no swallowed submit.
 fn pointer(count: u64) -> String {
@@ -1439,9 +1439,6 @@ async fn wait_for_identity(
                     service::write_mode("identity quiesced; project workers/publication off");
                     last = Some(reason);
                 }
-                // The sidebar's identity-free tokens; they outlive the 5 s
-                // retry by sidebar::TTL_MS.
-                report_quiesced();
             }
         }
         for _ in 0..5 {
@@ -1463,14 +1460,11 @@ struct Jobs {
     theme: mpsc::UnboundedReceiver<theme::Event>,
     theme_remote: theme::Remote,
     live: ci::Live,
-    mode: Option<agents::Mode>,
     hc_mode: Option<String>,
     /// Agents waiting for the Slayer (vega_herdr::waiting, vega mux next).
     waiting: vega_herdr::waiting::Ledger,
     /// The ledger changed since the registry last took it.
     waiting_changed: bool,
-    /// Human input in herdr, for the Uber's engaged window.
-    human: human::Human,
     /// The CI watch and beads sync: started with the first broker loop,
     /// then kept across outages (their mail waits or is typed locally).
     ci: mpsc::UnboundedReceiver<ci::Event>,
@@ -1501,7 +1495,6 @@ impl Jobs {
             keychain::spawn();
             history::spawn();
             capacity::spawn();
-            agents::spawn(etx.clone());
             hc_agents::spawn(etx);
             // Git sync (gitsync.rs): fetch, fast-forward clean main checkouts.
             gitsync::spawn();
@@ -1528,11 +1521,9 @@ impl Jobs {
             theme,
             theme_remote,
             live: Default::default(),
-            mode: None,
             hc_mode: None,
             waiting: vega_herdr::waiting::read(),
             waiting_changed: false,
-            human: Default::default(),
             ci,
             bd,
             broker_jobs: (!once).then_some((ctx, btx)),
@@ -1569,64 +1560,41 @@ impl Jobs {
     fn snapshot(
         &mut self,
         panes: HashMap<String, String>,
-        hc: bool,
         d: &mut Delivery,
         sup: &mut Supervisor,
     ) {
         let now = vega_herdr::notes::now_ms() as i64;
-        let changed = self
-            .waiting
-            .snapshot_where(&panes, now, |p| terminals::is_hc(p) == hc);
+        let changed = self.waiting.snapshot_where(&panes, now, terminals::is_hc);
         self.waiting_save(changed);
         if let Ok(mut l) = self.live.lock() {
-            l.snapshot(panes.keys().cloned(), hc);
+            l.snapshot(panes.keys().cloned());
         }
-        if hc {
-            // A successful hc snapshot proves closure, including children that
-            // disappeared while vegad was down. A source error never gets here.
-            for c in st::children().into_iter().filter(|c| {
-                c.machine.is_none() && terminals::is_hc(&c.pane) && !panes.contains_key(&c.pane)
-            }) {
-                sup.gone(&c.pane);
-                st::forget(&c.pane);
-            }
-            sup.snapshot_backend(panes.keys(), true);
-        } else {
-            sup.snapshot(panes.keys());
+        // A successful hc snapshot proves closure, including children that
+        // disappeared while vegad was down. A source error never gets here.
+        for c in st::children().into_iter().filter(|c| {
+            c.machine.is_none() && terminals::is_hc(&c.pane) && !panes.contains_key(&c.pane)
+        }) {
+            sup.gone(&c.pane);
+            st::forget(&c.pane);
         }
+        sup.snapshot_backend(panes.keys());
         for (p, s) in &panes {
             observe(sup, p, s);
         }
-        let gone = if hc {
-            d.snapshot_backend(panes, true)
-        } else {
-            d.snapshot(panes)
-        };
+        let gone = d.snapshot_backend(panes);
         for p in gone {
             log(&format!("pane gone: {p}, pending pointer dropped"));
         }
     }
 
     fn write_modes(&self) {
-        let herdr = self
-            .mode
-            .as_ref()
-            .map(agents::Mode::describe)
-            .unwrap_or_else(|| "herdr: waiting for snapshot".into());
         let hc = self.hc_mode.as_deref().unwrap_or("waiting for snapshot");
-        service::write_mode(&format!("{herdr}; hc: {hc}"));
+        service::write_mode(&format!("hc: {hc}"));
     }
 
     /// An agent status event into delivery and supervision.
     fn agent(&mut self, e: agents::Event, d: &mut Delivery, sup: &mut Supervisor) {
         match e {
-            agents::Event::Mode(m) => {
-                if self.mode.as_ref() != Some(&m) {
-                    log(&format!("mode: {}", m.describe()));
-                    self.mode = Some(m);
-                    self.write_modes();
-                }
-            }
             agents::Event::HcMode(mode) => {
                 if self.hc_mode.as_ref() != Some(&mode) {
                     log(&format!("hc mode: {mode}"));
@@ -1634,8 +1602,7 @@ impl Jobs {
                     self.write_modes();
                 }
             }
-            agents::Event::HcSnapshot(panes) => self.snapshot(panes, true, d, sup),
-            agents::Event::Snapshot(panes) => self.snapshot(panes, false, d, sup),
+            agents::Event::HcSnapshot(panes) => self.snapshot(panes, d, sup),
             agents::Event::Status(p, s) => {
                 let now = vega_herdr::notes::now_ms() as i64;
                 let changed = self.waiting.status(&p, &s, now);
@@ -1648,15 +1615,7 @@ impl Jobs {
                     log(&format!("agent: {p} {s}, mail pending"));
                 }
             }
-            agents::Event::Focused(p) => {
-                self.human.focused();
-                let changed = self.waiting.focused(&p);
-                self.waiting_save(changed);
-            }
             agents::Event::Gone(p) => {
-                if !terminals::is_hc(&p) {
-                    self.human.gone(Instant::now());
-                }
                 let changed = self.waiting.gone(&p);
                 self.waiting_save(changed);
                 if let Ok(mut l) = self.live.lock() {
@@ -1788,7 +1747,6 @@ fn type_wakes(
             }
             Err(f) => log(&format!("wake failed: {parent}: {} {}", f.code, f.message)),
         }
-        drafts.restore(&parent);
     }
 }
 
@@ -1809,7 +1767,7 @@ fn local_reason() -> String {
     }
 }
 
-/// vegad without a broker (docs/design/vegad.md, Local mode): the herdr-side
+/// vegad without a broker (docs/design/vegad.md, Local mode): the hc-side
 /// jobs (sidebar metadata, attention and wakes, the upgrade check, theme)
 /// keep running; tool mail to this host's panes is typed into them when they
 /// are free, the way `vega mux send` pastes without NATS. Returns when a
@@ -1829,7 +1787,7 @@ async fn local(
     }
     service::write_broker(&why);
     log(&format!(
-        "broker: {why}; off: {LOCAL_OFF}; on: herdr metadata, attention, upgrade check, theme; tool mail typed locally; probing with backoff up to every {} s",
+        "broker: {why}; off: {LOCAL_OFF}; on: hc metadata, attention, upgrade check, theme; tool mail typed locally; probing with backoff up to every {} s",
         PROBE_EVERY.as_secs()
     ));
     let Carry {
@@ -1851,7 +1809,7 @@ async fn local(
     loop {
         let started = Instant::now();
         if Instant::now() >= live_theme_next {
-            live_theme_next = Instant::now() + type_theme(&drafts);
+            live_theme_next = Instant::now() + type_theme();
         }
         let changed = notes_store.as_ref().and_then(|s| s.changed());
         if changed != notes_at {
@@ -1882,7 +1840,7 @@ async fn local(
         let wakes = due_wakes(&mut sup, &d, None);
         type_wakes(wakes, &mut sup, &mut drafts);
         mail = deliver_local(mail, &d, &mut drafts);
-        upgrade_if_due(upgrade, lock, drafts.stashed.is_empty(), &d, &sup, &mail);
+        upgrade_if_due(upgrade, lock, true, &d, &sup, &mail);
         if probe.is_none() && Instant::now() >= probe_at {
             probe = Some(tokio::spawn(async {
                 outage::bounded("probe", connect("probe", None))
@@ -1988,12 +1946,10 @@ fn deliver_local(mail: Vec<ToolMail>, d: &Delivery, drafts: &mut Drafts) -> Vec<
                     "local: {agent} mail to {pane} failed, retrying: {} {}",
                     f.code, f.message
                 ));
-                drafts.restore(&pane);
                 left.push((agent, pane, text));
                 continue;
             }
         }
-        drafts.restore(&pane);
     }
     left
 }
@@ -2205,7 +2161,7 @@ async fn serve(
             }
             if Instant::now() >= live_theme_next {
                 let t = Instant::now();
-                live_theme_next = Instant::now() + type_theme(&drafts);
+                live_theme_next = Instant::now() + type_theme();
                 slow("live theme", t);
             }
             // A new note or a read one (the inbox) redraws the badge now.
@@ -2369,11 +2325,7 @@ async fn serve(
                                 .unwrap_or_default(),
                             if again { ", again" } else { "" },
                             d.status_of(&pane),
-                            if terminals::is_hc(&pane) {
-                                "hc"
-                            } else {
-                                "herdr"
-                            },
+                            "hc",
                             started.elapsed().as_millis()
                         ));
                         if let Some((_, current)) = &wake {
@@ -2388,7 +2340,6 @@ async fn serve(
                         f.code == "bad_pane"
                     }
                 };
-                drafts.restore(&pane);
                 d.typed(&pane, floor, typed);
             }
             type_wakes(wakes, &mut sup, &mut drafts);
@@ -2396,8 +2347,7 @@ async fn serve(
                 break;
             }
             if !once {
-                let quiet = drafts.stashed.is_empty()
-                    && in_flight.load(std::sync::atomic::Ordering::SeqCst) == 0;
+                let quiet = in_flight.load(std::sync::atomic::Ordering::SeqCst) == 0;
                 upgrade_if_due(upgrade, lock, quiet, &d, &sup, &ci_unsent);
             }
             slow("loop", started);
@@ -2559,11 +2509,11 @@ const LIVE_THEME_EVERY: Duration = Duration::from_secs(2);
 /// Types `/config theme=<mode>` into each waiting Claude pane that is idle,
 /// or done with an empty input and no dialog (theme::decide). Failed sends remain pending with backoff;
 /// successful inventory snapshots remove closed panes.
-fn type_theme(drafts: &Drafts) -> Duration {
+fn type_theme() -> Duration {
     let Some(env) = vega_theme_sync::Env::from_env() else {
         return REGISTRY_EVERY;
     };
-    match type_theme_in(&env, drafts) {
+    match type_theme_in(&env) {
         Ok(true) => LIVE_THEME_EVERY,
         Ok(false) => REGISTRY_EVERY,
         Err(e) => {
@@ -2573,7 +2523,7 @@ fn type_theme(drafts: &Drafts) -> Duration {
     }
 }
 
-fn type_theme_in(env: &vega_theme_sync::Env, drafts: &Drafts) -> Result<bool, String> {
+fn type_theme_in(env: &vega_theme_sync::Env) -> Result<bool, String> {
     use vega_theme_sync::{live, prefs, state};
     if !prefs::load(env)?.live_claude {
         return Ok(false);
@@ -2583,10 +2533,8 @@ fn type_theme_in(env: &vega_theme_sync::Env, drafts: &Drafts) -> Result<bool, St
         journal.accept(request);
     }
     let inventory = terminals::Inventory::read();
-    for (backend, source) in [("hc", &inventory.hc), ("herdr", &inventory.herdr)] {
-        if let Ok(agents) = source {
-            journal.inventory(backend, theme::claude_panes(agents).into_keys());
-        }
+    if let Ok(agents) = &inventory.hc {
+        journal.inventory("hc", theme::claude_panes(agents).into_keys());
     }
     // Do not type until the recipients and intent are durable.
     journal.save(env)?;
@@ -2607,8 +2555,7 @@ fn type_theme_in(env: &vega_theme_sync::Env, drafts: &Drafts) -> Result<bool, St
             let Some(status) = statuses.get(&pane).map(String::as_str) else {
                 continue;
             };
-            let held = drafts.stashed.contains_key(&pane);
-            if theme::decide(Some(status), held, || screen(&pane)) != theme::Action::Send {
+            if theme::decide(Some(status), false, || screen(&pane)) != theme::Action::Send {
                 continue;
             }
             let settings = match &snapshot {
@@ -2751,8 +2698,8 @@ async fn retry_bounces(
 
 /// vegad's bounce (vega-lhc.129): a closed pane's unread mail goes back to
 /// each sender once (`delivery::Bounce`), with the project's UAC in the
-/// hint. Only when the broker still counts that mail unread and herdr no
-/// longer lists the pane (a restarting herdr may report every pane gone).
+/// hint. Only when the broker still counts that mail unread and hc no
+/// longer lists the pane.
 async fn bounce(
     js: &jetstream::Context,
     stream: &stream::Stream,
@@ -2773,17 +2720,14 @@ async fn bounce(
     }
     match local_pane_open(&b.pane) {
         Some(false) => {}
-        // Not closed after all (a restarting herdr reported it gone).
+        // Not closed after all.
         Some(true) => {
-            log(&format!(
-                "bounce: herdr still lists {}; not bounced",
-                b.pane
-            ));
+            log(&format!("bounce: hc still lists {}; not bounced", b.pane));
             return true;
         }
         // Cannot tell yet: the next round asks again.
         None => {
-            log(&format!("bounce: {}: herdr does not answer", b.pane));
+            log(&format!("bounce: {}: hc does not answer", b.pane));
             return false;
         }
     }
@@ -2880,23 +2824,6 @@ fn save_woke(parent: &str, current: &Attentions) {
 /// A pane with a held pointer is read again at most this often.
 const DRAFT_RECHECK: Duration = Duration::from_secs(3);
 
-/// A draft unchanged this long is abandoned: it is stashed, the pointer
-/// typed, and the draft typed back (without Enter). A draft the screen does
-/// not hold faithfully (paste placeholder) keeps holding; the user gets one
-/// notification that a pointer waits.
-const DRAFT_STALE: Duration = Duration::from_secs(300);
-
-/// The `seen` text of a draft that cannot be restored.
-const OPAQUE: &str = "\0opaque";
-
-/// A screen without a known input box (delivery::Draft::Unknown) holds the
-/// pointer until it has not changed for this long: the user is not typing.
-/// A draft left there that long can still be joined (no box to read).
-const UNKNOWN_QUIET: Duration = Duration::from_secs(20);
-
-/// The `seen` prefix of an unknown screen; the screen itself follows.
-const UNKNOWN: &str = "\0unknown:";
-
 /// Temporary hold; simplify in vega-0h4c.53 after herdrdev/herdr-core ships:
 /// #64/3ba03e6, c72b82d (draft_wait), #187 (ANSI reads), #75/#208 (send-only-if-empty).
 /// Switch it off (`false`) once every core carries 3ba03e6 ("keep agent
@@ -2914,111 +2841,12 @@ const HC_DRAFT_QUIET: Duration = Duration::from_secs(60);
 struct Drafts {
     /// Pane -> (draft text, unchanged since, last read).
     seen: HashMap<String, (String, Instant, Instant)>,
-    /// Pane -> draft cleared for a pointer, to type back after it.
-    stashed: HashMap<String, String>,
-    /// Panes told that a pointer waits behind an opaque draft or a screen
-    /// that never settles.
-    nagged: std::collections::HashSet<String>,
-    /// Pane -> first hold on an unknown screen.
-    unknown: HashMap<String, Instant>,
 }
 
 impl Drafts {
-    /// True while the pointer must wait. A stale draft is cleared (and
-    /// stashed) instead; an unreadable screen does not hold, an unknown one
-    /// holds until it is quiet.
+    /// True while the pointer must wait (`hc_holds`).
     fn holds(&mut self, pane: &str) -> bool {
-        if terminals::is_hc(pane) {
-            return HC_DRAFT_HOLD && self.hc_holds(pane, Instant::now());
-        }
-        let now = Instant::now();
-        if self
-            .seen
-            .get(pane)
-            .is_some_and(|(_, _, read)| now.duration_since(*read) < DRAFT_RECHECK)
-        {
-            return true;
-        }
-        let shown = screen(pane);
-        let draft = shown.as_deref().map(delivery::draft);
-        // Stashed at an earlier check: go once the line shows empty.
-        if let Some(stash) = self.stashed.get(pane).cloned() {
-            match &draft {
-                Some(Draft::None) => return false,
-                None | Some(Draft::Unknown) => return true,
-                Some(Draft::Text(t)) if *t == stash => {
-                    // The clear did not take: an ordinary draft again.
-                    self.stashed.remove(pane);
-                }
-                Some(_) => {
-                    // New text over the cleared line: hand the old one back.
-                    self.stashed.remove(pane);
-                    lost_draft(pane, &stash);
-                }
-            }
-        }
-        let text = match draft {
-            Some(Draft::Text(t)) => t,
-            // Not restorable from the screen: it waits for the user.
-            Some(Draft::Opaque) => OPAQUE.into(),
-            Some(Draft::Unknown) => {
-                return self.unknown_holds(pane, shown.as_deref().unwrap_or_default(), now)
-            }
-            _ => {
-                self.seen.remove(pane);
-                self.nagged.remove(pane);
-                self.unknown.remove(pane);
-                return false;
-            }
-        };
-        self.unknown.remove(pane);
-        let since = match self.seen.get(pane) {
-            Some((old, since, _)) if *old == text => *since,
-            Some(_) => now,
-            None => {
-                log(&format!(
-                    "pointer held: {pane} has a draft in its input line"
-                ));
-                now
-            }
-        };
-        self.seen
-            .insert(pane.to_string(), (text.clone(), since, now));
-        if now.duration_since(since) < DRAFT_STALE {
-            return true;
-        }
-        if text == OPAQUE {
-            if self.nagged.insert(pane.to_string()) {
-                log(&format!(
-                    "draft opaque: {pane}; pointer waits, user notified"
-                ));
-                vega_herdr::notes::notify(
-                    "draft",
-                    Some(pane),
-                    &format!("vegad: a message waits for {pane}"),
-                    "Your unsent draft there holds it: send or clear it.",
-                );
-            }
-            return true;
-        }
-        // Stale: stash first, then clear; the screen may lag the keys, so
-        // a line not yet empty is decided at the next check (above).
-        log(&format!(
-            "draft stashed: {pane} ({} chars, unchanged {} s)",
-            text.chars().count(),
-            since.elapsed().as_secs()
-        ));
-        self.stashed.insert(pane.to_string(), text);
-        // ctrl+c clears Claude Code's whole box; ctrl+e ctrl+u one line.
-        let keys: &[&str] = if self.stashed[pane].contains('\n') {
-            &["ctrl+c"]
-        } else {
-            &["ctrl+e", "ctrl+u"]
-        };
-        let mut args = vec!["pane", "send-keys", pane];
-        args.extend(keys);
-        let _ = herdr(&args);
-        !settles(pane, |d| d == Draft::None)
+        terminals::is_hc(pane) && HC_DRAFT_HOLD && self.hc_holds(pane, Instant::now())
     }
 
     /// hc terminal (local `t6` or remote `machine/t6`): hold while the input
@@ -3077,83 +2905,6 @@ impl Drafts {
         self.seen.insert(pane.to_string(), (text, since, now));
         true
     }
-
-    /// An unknown screen (delivery::Draft::Unknown): the pointer waits until
-    /// the screen has not changed for UNKNOWN_QUIET. One that keeps changing
-    /// for DRAFT_STALE notifies the user once and keeps holding.
-    fn unknown_holds(&mut self, pane: &str, shown: &str, now: Instant) -> bool {
-        let key = format!("{UNKNOWN}{shown}");
-        let since = match self.seen.get(pane) {
-            Some((old, since, _)) if *old == key => *since,
-            _ => now,
-        };
-        let first = *self.unknown.entry(pane.to_string()).or_insert_with(|| {
-            log(&format!(
-                "pointer held: {pane} shows no known input box; waiting for a quiet screen"
-            ));
-            now
-        });
-        if now.duration_since(since) >= UNKNOWN_QUIET {
-            log(&format!(
-                "pointer: {pane} shows no known input box, screen quiet {} s",
-                now.duration_since(since).as_secs()
-            ));
-            self.seen.remove(pane);
-            self.unknown.remove(pane);
-            self.nagged.remove(pane);
-            return false;
-        }
-        self.seen.insert(pane.to_string(), (key, since, now));
-        if now.duration_since(first) >= DRAFT_STALE && self.nagged.insert(pane.to_string()) {
-            log(&format!(
-                "screen busy: {pane}; pointer waits, user notified"
-            ));
-            vega_herdr::notes::notify(
-                "draft",
-                Some(pane),
-                &format!("vegad: a message waits for {pane}"),
-                "Its screen keeps changing and shows no known input box: run `vega post inbox` there.",
-            );
-        }
-        true
-    }
-
-    /// Types a stashed draft back after the pointer, and checks it arrived;
-    /// if not, a herdr notification carries it so it is never lost.
-    fn restore(&mut self, pane: &str) {
-        let Some(text) = self.stashed.remove(pane) else {
-            return;
-        };
-        let _ = herdr(&["pane", "send-text", pane, &text]);
-        if settles(pane, |d| d == Draft::Text(text.clone())) {
-            log(&format!("draft restored: {pane}"));
-        } else {
-            lost_draft(pane, &text);
-        }
-    }
-}
-
-/// True once the pane's input line matches `want`, read up to 3 times
-/// over 1.5 s: the screen lags keys and text.
-fn settles(pane: &str, want: impl Fn(Draft) -> bool) -> bool {
-    (0..3).any(|_| {
-        std::thread::sleep(Duration::from_millis(500));
-        screen(pane).is_some_and(|s| want(delivery::draft(&s)))
-    })
-}
-
-/// A draft vegad could not put back: a herdr notification carries it, and
-/// the inbox notification list keeps it.
-fn lost_draft(pane: &str, text: &str) {
-    log(&format!(
-        "draft restore failed: {pane}; sent as a notification"
-    ));
-    vega_herdr::notes::notify(
-        "lost-draft",
-        Some(pane),
-        &format!("vegad: your draft in {pane}"),
-        text,
-    );
 }
 
 /// The pane's visible screen with colours (dim marks suggestions).
@@ -3161,37 +2912,30 @@ fn screen(pane: &str) -> Option<String> {
     if !valid_pane_id(pane) {
         return None;
     }
-    if terminals::is_hc(pane) {
-        return vega_herdr::hc::hc_local(&["read", "--lines", "0", terminals::bare(pane)])
-            .ok()
-            .and_then(|v| v["text"].as_str().map(String::from));
+    if !terminals::is_hc(pane) {
+        return None;
     }
-    vega_herdr::herdr_text(&[
-        "pane", "read", pane, "--source", "visible", "--format", "ansi",
-    ])
-    .ok()
+    vega_herdr::hc::hc_local(&["read", "--lines", "0", terminals::bare(pane)])
+        .ok()
+        .and_then(|v| v["text"].as_str().map(String::from))
 }
 
 fn notify(pane: &str, line: &str) -> Result<(), Failure> {
     notify_with(pane, line, false, false)
 }
 
-/// `unknown_ok`: see `terminals::send_hc_with` (hc only; herdr has its own status).
+/// `unknown_ok`: see `terminals::send_hc_with`.
 fn notify_with(pane: &str, line: &str, queued: bool, unknown_ok: bool) -> Result<(), Failure> {
     // The pane token comes from the sender's subject: never let it reach
-    // herdr as anything but a pane id (e.g. `--flag` or an agent name).
+    // hc as anything but a terminal address (e.g. `--flag` or an agent name).
     if !valid_pane_id(pane) {
         return Err(Failure::new(
             "bad_pane",
-            format!("{pane} is not a herdr pane id"),
+            format!("{pane} is not an hc terminal address"),
             "the sender used a malformed target; the mail stays in the archive",
         ));
     }
-    if terminals::is_hc(pane) {
-        return terminals::send_hc_with(pane, line, queued, unknown_ok);
-    }
-    herdr(&["agent", "prompt", terminals::bare(pane), line])?;
-    Ok(())
+    terminals::send_hc_with(pane, line, queued, unknown_ok)
 }
 
 /// The line that wakes a parent; `mail`: its unread count, said in the same
@@ -3239,12 +2983,8 @@ fn attentions(
                 .map(|(_, _, a, _)| a),
         );
     }
-    let machines = if !open_asks.is_empty() {
-        vega_herdr::herdr_on(None, &["machine", "list", "--json"], Duration::from_secs(2))
-            .unwrap_or(serde_json::Value::Null)
-    } else {
-        serde_json::Value::Null
-    };
+    // No machine list is read here: only this host's own label resolves.
+    let machines = serde_json::Value::Null;
     for c in st::children() {
         let m = c.machine.as_deref();
         let (alive, status) = match m {
@@ -3379,7 +3119,7 @@ fn ask(
         return Err(Failure::new(
             "usage",
             format!("{p} is not a pane id"),
-            "targets are pane ids like w3V:p2, or w3V:p2@ganymede",
+            "targets are pane ids like t7, or t7@ganymede",
         ));
     }
     // Agents on inbox-only hosts get the question, but their answers go into
@@ -3623,7 +3363,7 @@ fn expired_asks() -> Vec<String> {
     released
 }
 
-/// herdr pane metadata for the human (zero agent tokens): sentinels show
+/// Terminal metadata for the human (zero agent tokens): sentinels show
 /// their spawn name, task or report, `$attention` and `$parent`; the UAC
 /// pane shows VEGA; a pane with unread mail gets `$mail`. Renders where the
 /// Slayer's sidebar rows name the tokens (docs/design/vegad.md, Sidebar).
@@ -3821,41 +3561,25 @@ fn log_theme_errors(errors: &[String]) {
     }
 }
 
-/// herdr's panes, workspaces and tabs on this host, for project membership
-/// and the sidebar's `$project` and `$label`.
+/// hc's terminals on this host, for project membership and the sidebar's
+/// `$project` and `$label`.
 struct Layout {
     panes: Vec<serde_json::Value>,
-    workspaces: Vec<serde_json::Value>,
-    tabs: Vec<serde_json::Value>,
 }
 
 use terminals::project_display_name;
 
 impl Layout {
     fn read() -> (Layout, bool) {
-        let mut layout = Layout::read_herdr();
         let hc = terminals::hc_list();
         let hc_available = hc.is_ok();
-        layout.panes.extend(hc.unwrap_or_default());
+        let layout = Layout {
+            panes: hc.unwrap_or_default(),
+        };
         (layout.resolve_projects(), hc_available)
     }
 
-    /// herdr's lists alone, without project resolution (identity quiesce).
-    fn read_herdr() -> Layout {
-        let list = |args: &[&str], k: &str| {
-            herdr(args)
-                .ok()
-                .and_then(|v| v["result"][k].as_array().cloned())
-                .unwrap_or_default()
-        };
-        Layout {
-            panes: list(&["pane", "list"], "panes"),
-            workspaces: list(&["workspace", "list"], "workspaces"),
-            tabs: list(&["tab", "list"], "tabs"),
-        }
-    }
-
-    /// Only this host's herdr snapshot is inspected. Never resolve a registry
+    /// Only this host's hc snapshot is inspected. Never resolve a registry
     /// entry's path. Resolve once per snapshot, before repeated ID joins.
     fn resolve_projects(mut self) -> Self {
         let mut catalog = match vega_herdr::project::LocationCatalog::new(&st::post_host()) {
@@ -3867,8 +3591,8 @@ impl Layout {
         };
         let host = st::post_host();
         let mut paths = HashMap::new();
-        let mut resolve = |workspace: Option<&serde_json::Value>, cwd: &str| {
-            let path = vega_herdr::project::metadata_path(workspace, cwd);
+        let mut resolve = |cwd: &str| {
+            let path = vega_herdr::project::metadata_path(None, cwd);
             if path.as_os_str().is_empty() {
                 return None;
             }
@@ -3893,12 +3617,8 @@ impl Layout {
                 .clone()
         };
         for p in &mut self.panes {
-            let ws = self
-                .workspaces
-                .iter()
-                .find(|w| w["workspace_id"] == p["workspace_id"]);
             let cwd = p["cwd"].as_str().unwrap_or_default();
-            let mut id = resolve(ws, cwd);
+            let mut id = resolve(cwd);
             // A bare launch shell names no project of its own: after hc keep's
             // recovery the space folder is not evidence (vega-0h4c.73).
             if id.is_none()
@@ -3906,7 +3626,7 @@ impl Layout {
                 && terminals::is_hc(p["pane_id"].as_str().unwrap_or_default())
             {
                 if let Some(folder) = p["space_folder"].as_str().filter(|s| !s.is_empty()) {
-                    id = resolve(None, folder);
+                    id = resolve(folder);
                     if id.is_some() {
                         p["cwd"] = folder.to_string().into();
                     }
@@ -3917,11 +3637,6 @@ impl Layout {
             }
             p["schema"] = 2.into();
             p["project"] = id.into();
-        }
-        for w in &mut self.workspaces {
-            let id = resolve(Some(w), "");
-            w["schema"] = 2.into();
-            w["project"] = id.into();
         }
         self
     }
@@ -3943,17 +3658,7 @@ impl Layout {
         self
     }
 
-    /// The label of pane `id`'s tab, if herdr names one.
-    fn tab_label(&self, id: &str) -> Option<&str> {
-        let tab = &self.pane(id)?["tab_id"];
-        self.tabs
-            .iter()
-            .find(|t| t["tab_id"] == *tab)
-            .and_then(|t| t["label"].as_str())
-            .filter(|l| !l.is_empty())
-    }
-
-    /// Herdr's agent kind of pane `id` (`claude`, `pi`, ...), if any.
+    /// The agent kind of pane `id` (`claude`, `pi`, ...), if any.
     fn agent_kind(&self, id: &str) -> Option<&str> {
         self.pane(id)
             .and_then(|p| p["agent"].as_str())
@@ -3975,55 +3680,9 @@ impl Layout {
         }
     }
 
-    /// Distinct display kinds in this host's workspace, UAC then sentinel first.
-    /// Pane IDs break ties, so list reordering does not shuffle the sidebar.
-    fn workspace_kinds(
-        &self,
-        ws: &str,
-        uacs: &[String],
-        sentinels: &HashMap<String, String>,
-        sym: &vega_herdr::theme::Symbols,
-    ) -> Vec<String> {
-        let mut panes: Vec<_> = self
-            .panes
-            .iter()
-            .filter_map(|p| {
-                let id = p["pane_id"].as_str()?;
-                let kind = p["agent"].as_str().filter(|k| !k.is_empty())?;
-                (p["workspace_id"].as_str() == Some(ws)).then_some((id, kind))
-            })
-            .collect();
-        panes.sort_by_key(|(id, _)| {
-            (
-                if uacs.iter().any(|p| p == id) {
-                    0
-                } else if sentinels.contains_key(*id) {
-                    1
-                } else {
-                    2
-                },
-                *id,
-            )
-        });
-        let mut seen = Vec::new();
-        let mut kinds = Vec::new();
-        for (_, kind) in panes {
-            let topic = vega_herdr::theme::agent_topic(kind);
-            if seen.contains(&topic) {
-                continue;
-            }
-            seen.push(topic);
-            let glyph = sym.space_kind(topic).to_string();
-            if !glyph.is_empty() {
-                kinds.push(glyph);
-            }
-        }
-        kinds
-    }
-
     /// The `$label` token args for pane `id` (the sidebar's second row,
-    /// after `$kind`): cleared on a UAC pane; a sentinel's symbol and tab
-    /// (else its name); any other agent's tab (else its kind).
+    /// after `$kind`): cleared on a UAC pane; a sentinel's symbol and name;
+    /// any other agent's name (else its kind).
     fn label_token(
         &self,
         sym: &vega_herdr::theme::Symbols,
@@ -4031,7 +3690,6 @@ impl Layout {
         sentinel: Option<&str>,
         uac: bool,
     ) -> [String; 2] {
-        let tab = self.tab_label(id);
         // An hc terminal names itself. A sentinel spawned from another machine
         // has no spawn record here; its role label and name still say what it is.
         let hc = self.pane(id).filter(|_| terminals::is_hc(id));
@@ -4043,10 +3701,10 @@ impl Layout {
         });
         let label = match sentinel {
             _ if uac => None,
-            Some(name) => Some(sentinel_label(sym, tab.unwrap_or(name))),
+            Some(name) => Some(sentinel_label(sym, name)),
             None => self
                 .agent_kind(id)
-                .map(|k| tab.or(hc_name).unwrap_or(k).to_string()),
+                .map(|k| hc_name.unwrap_or(k).to_string()),
         };
         match label {
             Some(l) => ["--token".into(), format!("label={l}")],
@@ -4058,26 +3716,13 @@ impl Layout {
         self.panes.iter().find(|p| p["pane_id"] == id)
     }
 
-    /// The label of pane `id`'s workspace, if herdr names one.
-    fn workspace_label(&self, id: &str) -> Option<&str> {
-        let ws = &self.pane(id)?["workspace_id"];
-        self.workspaces
-            .iter()
-            .find(|w| w["workspace_id"] == *ws)
-            .and_then(|w| w["label"].as_str())
-            .filter(|l| !l.is_empty())
-    }
-
     /// The `$project` token args for pane `id` (the sidebar's first row):
-    /// the workspace of its local `parent` pane (a sentinel in a worktree
-    /// workspace shows its project), else its own workspace.
-    fn project_token(&self, id: &str, parent: Option<&str>) -> [String; 2] {
+    /// its project's display name, else the project ID.
+    fn project_token(&self, id: &str) -> [String; 2] {
         match self
             .pane(id)
             .filter(|_| terminals::is_hc(id))
             .and_then(|p| p["project_name"].as_str().or(p["project"].as_str()))
-            .or_else(|| parent.and_then(|p| self.workspace_label(p)))
-            .or_else(|| self.workspace_label(id))
         {
             Some(l) => ["--token".into(), format!("project={l}")],
             None => ["--clear-token".into(), "project".into()],
@@ -4090,25 +3735,6 @@ impl Layout {
             .is_some_and(|p| vega_herdr::in_project(key, p))
     }
 
-    /// The workspaces of project `key`: its repo's, or holding a pane that
-    /// works on it; never a linked worktree's (a sentinel's), so the counts
-    /// show once, on the main checkout.
-    fn project_workspaces(&self, key: &str) -> Vec<String> {
-        self.workspaces
-            .iter()
-            .filter(|w| w["worktree"]["is_linked_worktree"] != true)
-            .filter(|w| {
-                vega_herdr::in_project(key, w)
-                    || self.panes.iter().any(|p| {
-                        p["workspace_id"] == w["workspace_id"]
-                            && p["pane_id"]
-                                .as_str()
-                                .is_some_and(|id| self.in_project(key, id))
-                    })
-            })
-            .filter_map(|w| w["workspace_id"].as_str().map(String::from))
-            .collect()
-    }
 }
 
 /// A sentinel's sidebar name: the `sentinel` symbol, then its name.
@@ -4122,95 +3748,11 @@ fn host_token(sym: &vega_herdr::theme::Symbols, host: &str) -> [String; 2] {
     ["--token".into(), format!("host={}", sym.host_label(host))]
 }
 
-/// The tokens every pane gets while vegad is in identity quiesce: `$host`,
-/// `$kind`, `$project` (its workspace label) and `$label`, all from herdr's
-/// layout alone, so the sidebar still names the host's agents. UAC badges,
-/// sentinel names, `$git` and the workspace tokens wait for the identity.
-fn quiesced_metadata(
-    layout: &Layout,
-    sym: &vega_herdr::theme::Symbols,
-    host: &str,
-) -> Vec<(String, Vec<String>)> {
-    layout
-        .panes
-        .iter()
-        .filter_map(|p| p["pane_id"].as_str().filter(|id| valid_pane_id(id)))
-        .map(|id| {
-            let mut args = host_token(sym, host).to_vec();
-            args.extend(layout.kind_token(sym, id));
-            args.extend(layout.project_token(id, None));
-            args.extend(layout.label_token(sym, id, None, false));
-            (id.to_string(), args)
-        })
-        .collect()
-}
-
-/// Reports `quiesced_metadata` to this host's herdr.
-fn report_quiesced() {
-    let sym = vega_herdr::theme::symbols();
-    let mut cmds = Vec::new();
-    for (pane, args) in quiesced_metadata(&Layout::read_herdr(), sym.as_ref(), &st::post_host()) {
-        let mut cmd: Vec<String> = vec![
-            "pane".into(),
-            "report-metadata".into(),
-            pane.clone(),
-            "--source".into(),
-            "vega:vegad".into(),
-            "--ttl-ms".into(),
-            sidebar::TTL_MS.into(),
-        ];
-        cmd.extend(args);
-        cmds.push(cmd);
-    }
-    sidebar::submit(cmds, false);
-}
-
-/// `herdr workspace report-metadata` for workspace `ws`'s count tokens
-/// (`$decisions`, `$waiting`, `$notes`, as on the UAC pane) and its
-/// `$badge`: what works there (`u▲c`, the sentinel symbol), and its `$git`
-/// state (`git_token`), plus ordered `$kind1`..`$kind5` glyphs; cleared when absent.
-fn workspace_cmd(
-    ws: &str,
-    b: &vega_herdr::badges::Badges,
-    badge: Option<&str>,
-    git: Option<&str>,
-    kinds: &[String],
-    sym: &vega_herdr::theme::Symbols,
-) -> Vec<String> {
-    let mut cmd: Vec<String> = vec![
-        "workspace".into(),
-        "report-metadata".into(),
-        ws.into(),
-        "--source".into(),
-        "vega:vegad".into(),
-        "--ttl-ms".into(),
-        sidebar::TTL_MS.into(),
-    ];
-    cmd.extend(b.count_tokens(sym));
-    match badge.filter(|x| !x.is_empty()) {
-        Some(x) => cmd.extend(["--token".into(), format!("badge={x}")]),
-        None => cmd.extend(["--clear-token".into(), "badge".into()]),
-    }
-    match git {
-        Some(x) => cmd.extend(["--token".into(), format!("git={x}")]),
-        None => cmd.extend(["--clear-token".into(), "git".into()]),
-    }
-    // Herdr colours whole tokens. Clear unused slots when agents exit.
-    for slot in 0..5 {
-        let name = format!("kind{}", slot + 1);
-        match kinds.get(slot) {
-            Some(g) => cmd.extend(["--token".into(), format!("{name}={g}")]),
-            None => cmd.extend(["--clear-token".into(), name]),
-        }
-    }
-    cmd
-}
-
 /// `git status` of one checkout; well under a second even in big repos.
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The `$git` token of the checkout at `path`, from `git status --porcelain=v2
-/// --branch` (local refs only: vegad never fetches, like herdr's git_status).
+/// --branch` (local refs only: vegad never fetches).
 /// `None` when git fails or times out.
 fn git_state(path: &str) -> Option<String> {
     let out = vega_herdr::output_within(
@@ -4263,22 +3805,6 @@ fn git_token(porcelain: &str) -> String {
     }
 }
 
-/// A workspace's `$badge`: `u▲c` when it holds a UAC pane, else the
-/// sentinel symbol when it holds a sentinel.
-fn workspace_badge(sym: &vega_herdr::theme::Symbols, uac: bool, sentinel: bool) -> Option<String> {
-    if uac {
-        Some(sym.uac_name())
-    } else if sentinel {
-        Some(
-            sym.icon(&vega_herdr::theme::SENTINEL)
-                .trim_end()
-                .to_string(),
-        )
-    } else {
-        None
-    }
-}
-
 /// Reports the sidebar metadata; returns the hygiene mail due (hygiene.rs)
 /// as tool mail.
 fn report_metadata(
@@ -4288,15 +3814,12 @@ fn report_metadata(
     decisions: &mut DecisionCache,
     hygiene: &mut hygiene::Pass,
 ) -> Vec<ToolMail> {
-    // Every herdr report-metadata command of this refresh, for sidebar.rs.
+    // Every `hc label` command of this refresh, for sidebar.rs.
     let mut cmds: Vec<Vec<String>> = Vec::new();
     let mut phases = Phases::new();
     let mut panes: HashMap<String, Vec<String>> = HashMap::new();
     // Local sentinels by pane, for `$label`.
     let mut sentinels: HashMap<String, String> = HashMap::new();
-    // Their parent panes on this host, for `$project`.
-    let mut parents: HashMap<String, String> = HashMap::new();
-    let here = host();
     // Headed sentinels that wait on the Slayer (`vega uac`: for the user).
     let mut for_user: Vec<vega_herdr::badges::Waiting> = Vec::new();
     let watching = vega_ci_watch::store::waiting(vega_ci_watch::unix_now());
@@ -4305,9 +3828,6 @@ fn report_metadata(
     let sym = sym.as_ref();
     for c in st::children().into_iter().filter(|c| c.machine.is_none()) {
         sentinels.insert(c.pane.clone(), c.name.clone());
-        if subject_token(&c.parent.host.to_lowercase()) == here {
-            parents.insert(c.pane.clone(), c.parent.pane.clone());
-        }
         if terminals::is_hc(&c.pane)
             && (sup.alive(&c.pane) == Some(false) || d.status_of(&c.pane) == "working")
         {
@@ -4411,8 +3931,6 @@ fn report_metadata(
         let b = save_project_badges(key, notes_on(key), &waiting, open.as_deref(), now);
         (b, waiting, open)
     };
-    // Each project workspace's count tokens (herdr Spaces); the first project wins.
-    let mut inboxes: Vec<(String, vega_herdr::badges::Badges)> = Vec::new();
     let mut tidy: Vec<hygiene::Project> = Vec::new();
     for (key, pane, _) in &uacs {
         let (b, waiting, open) = badges_of(key);
@@ -4432,11 +3950,6 @@ fn report_metadata(
                 .map(|n| (format!("{}={}", n.host, n.id), n.at(), n.title.clone()))
                 .collect(),
         });
-        for ws in layout.project_workspaces(key) {
-            if !inboxes.iter().any(|(w, _)| *w == ws) {
-                inboxes.push((ws, b));
-            }
-        }
         let args = panes.entry(pane.clone()).or_default();
         args.extend([
             "--display-agent".into(),
@@ -4447,57 +3960,8 @@ fn report_metadata(
         args.extend(b.uac_tokens(sym));
     }
     phases.mark("uac badges");
-    // Each workspace holding a UAC or a local sentinel gets its `$badge`.
-    let mut badges: HashMap<String, String> = HashMap::new();
-    for pane in &live {
-        let uac = uacs.iter().any(|(_, p, _)| p == pane);
-        let Some(ws) = layout.pane(pane).and_then(|p| p["workspace_id"].as_str()) else {
-            continue;
-        };
-        if let Some(x) = workspace_badge(sym, uac, sentinels.contains_key(pane)) {
-            if uac || !badges.contains_key(ws) {
-                badges.insert(ws.to_string(), x);
-            }
-        }
-    }
-    // Every workspace with a checkout and every agent pane gets its `$git`,
-    // as probes.rs last read it off the loop.
+    // Every agent pane gets its `$git`, as probes.rs last read it off the loop.
     let git_of = probes::git;
-    let mut gits: HashMap<String, String> = HashMap::new();
-    for w in &layout.workspaces {
-        let (Some(ws), Some(path)) = (
-            w["workspace_id"].as_str(),
-            w["worktree"]["checkout_path"].as_str(),
-        ) else {
-            continue;
-        };
-        if let Some(g) = git_of(path) {
-            gits.insert(ws.to_string(), g);
-        }
-    }
-    // Include agent-only and now-empty workspaces, to clear stale kinds too.
-    for ws in layout
-        .workspaces
-        .iter()
-        .filter_map(|w| w["workspace_id"].as_str())
-    {
-        if !inboxes.iter().any(|(w, _)| w == ws) {
-            inboxes.push((ws.to_string(), Default::default()));
-        }
-    }
-    let uac_panes: Vec<String> = uacs.iter().map(|(_, p, _)| p.clone()).collect();
-    for (ws, b) in &inboxes {
-        let kinds = layout.workspace_kinds(ws, &uac_panes, &sentinels, sym);
-        let cmd = workspace_cmd(
-            ws,
-            b,
-            badges.get(ws).map(String::as_str),
-            gits.get(ws).map(String::as_str),
-            &kinds,
-            sym,
-        );
-        cmds.push(cmd);
-    }
     for pane in live.iter().filter(|p| d.has_mail(p)) {
         panes
             .entry(pane.clone())
@@ -4511,7 +3975,7 @@ fn report_metadata(
                 .extend(["--token".into(), format!("mail_since={t}")]);
         }
     }
-    // Every agent pane on this herdr names its host, project and what it
+    // Every agent pane on this hc names its host, project and what it
     // is; remote panes get theirs from their own vegad.
     let host = st::post_host();
     for pane in &live {
@@ -4520,7 +3984,7 @@ fn report_metadata(
         let args = panes.entry(pane.clone()).or_default();
         args.extend(host_token(sym, &host));
         args.extend(layout.kind_token(sym, pane));
-        args.extend(layout.project_token(pane, parents.get(pane).map(String::as_str)));
+        args.extend(layout.project_token(pane));
         if uac {
             args.extend([
                 "--token".into(),
@@ -4544,38 +4008,27 @@ fn report_metadata(
         if d.unread_since(&pane).is_none() {
             args.extend(["--clear-token".into(), "mail_since".into()]);
         }
-        if terminals::is_hc(&pane) {
-            if uber_engaged && uber.as_deref() == Some(pane.as_str()) {
-                args.extend(["--token".into(), "engaged=yes".into()]);
-            }
-            if let Some(cmd) = hc_metadata_cmd(
-                &layout,
-                d,
-                &pane,
-                if uacs.iter().any(|(_, p, _)| p == &pane) {
-                    Some("uac")
-                } else if uber.as_deref() == Some(pane.as_str()) {
-                    Some("uber")
-                } else {
-                    None
-                },
-                args,
-            ) {
-                cmds.push(cmd);
-            }
+        if !terminals::is_hc(&pane) {
             continue;
         }
-        let mut cmd: Vec<String> = vec![
-            "pane".into(),
-            "report-metadata".into(),
-            pane.clone(),
-            "--source".into(),
-            "vega:vegad".into(),
-            "--ttl-ms".into(),
-            sidebar::TTL_MS.into(),
-        ];
-        cmd.extend(args);
-        cmds.push(cmd);
+        if uber_engaged && uber.as_deref() == Some(pane.as_str()) {
+            args.extend(["--token".into(), "engaged=yes".into()]);
+        }
+        if let Some(cmd) = hc_metadata_cmd(
+            &layout,
+            d,
+            &pane,
+            if uacs.iter().any(|(_, p, _)| p == &pane) {
+                Some("uac")
+            } else if uber.as_deref() == Some(pane.as_str()) {
+                Some("uber")
+            } else {
+                None
+            },
+            args,
+        ) {
+            cmds.push(cmd);
+        }
     }
     // Sent off the loop, only what changed (sidebar.rs).
     sidebar::submit(cmds, hc_available);
@@ -4903,8 +4356,8 @@ impl Registry {
         let read_started = Instant::now();
         let view = vega_registry::read(client, kv).await?;
         let read_elapsed = read_started.elapsed();
-        let agents = inventory.checked(host, &view)?;
-        let mut desired = vega_registry::local_entries(host, &agents, &inventory.workspaces);
+        let agents = inventory.checked()?;
+        let mut desired = vega_registry::local_entries(host, &agents, &[]);
         pause::annotate(&mut desired);
         // vega theme's applied mode (theme.rs): headless hosts follow it.
         if let Some((k, v)) = theme::registry_entry(host) {
@@ -5076,7 +4529,7 @@ fn observe_remote(
         let key = format!("{m}/{}", c.pane);
         let status = a["status"].as_str().unwrap_or("unknown");
         let reported = st::done_of(Some(m), &c.pane).is_some() || st::has_replied(Some(m), &c.pane);
-        // A turn that started and ended between two reconciles: herdr's
+        // A turn that started and ended between two reconciles: hc's
         // finished-turn count rose, so the child was working meanwhile.
         let t = a["turns"].as_u64().unwrap_or(0);
         // 0: an entry from a vegad that did not publish turns yet: unknown.
@@ -5246,34 +4699,15 @@ fn final_attention_line(pane: &str, waiting_on: Option<&[String]>) -> String {
     }
 }
 
-/// The provider abort a silent turn ended on (quota.rs): the session log's
-/// last error when herdr names the log, else the end of the screen. An
-/// exhausted quota without a reset in its text takes token-burn's.
+/// The provider abort a silent turn ended on (quota.rs), read off the end
+/// of the screen. An exhausted quota without a reset in its text takes
+/// token-burn's.
 fn provider_abort(pane: &str, screen: &str) -> Option<st::Quota> {
-    let hc = terminals::is_hc(pane);
-    let agent = if hc {
-        vega_herdr::hc::hc_local(&["get", terminals::bare(pane)])
-            .map(|v| serde_json::json!({"agent":v["status"]["app"],"cwd":v["cwd"]}))
-    } else {
-        vega_herdr::herdr(&["agent", "get", pane]).map(|v| v["result"]["agent"].clone())
-    }
-    .unwrap_or_default();
+    let agent = vega_herdr::hc::hc_local(&["get", terminals::bare(pane)])
+        .map(|v| serde_json::json!({"agent":v["status"]["app"]}))
+        .unwrap_or_default();
     let kind = agent["agent"].as_str().unwrap_or("");
-    let logged = (!hc)
-        .then(|| vega_transcript::Kind::from_herdr(kind))
-        .flatten()
-        .and_then(|k| {
-            let home = std::env::var("HOME").ok()?;
-            let path = vega_transcript::locate(
-                k,
-                agent["agent_session"]["value"].as_str(),
-                agent["cwd"].as_str().unwrap_or(""),
-                std::path::Path::new(&home),
-            )
-            .ok()?;
-            quota::from_entries(&vega_transcript::read(k, &path).ok()?)
-        });
-    let abort = logged.or_else(|| quota::from_screen(screen))?;
+    let abort = quota::from_screen(screen)?;
     let now = vega_herdr::capacity::now();
     let fallback = (!abort.transient && abort.reset.is_none())
         .then(|| {
@@ -5335,7 +4769,7 @@ fn supervise_mail(
     from_parent
 }
 
-/// herdr pane ids look like `w3V:p17`: alphanumerics, one colon.
+/// An hc terminal address: `t7`, `hc:t7`, `io/t7` or `hc:io/t7`.
 fn valid_pane_id(p: &str) -> bool {
     vega_herdr::pane::is_address(p)
 }
@@ -5463,14 +4897,14 @@ mod tests {
         if env::var_os(CHILD).is_some() {
             enter_daemon();
             let mut d = Delivery::default();
-            for p in ["w1:p1", "w1:p2"] {
+            for p in ["t1", "t2"] {
                 d.status(p, "idle");
                 d.mail(p, Sender::Other);
                 assert_eq!(d.decide(p, 1, 0), Decision::Type);
                 let result = notify(p, &pointer(1));
                 d.typed(p, 0, result.is_ok());
-                if p == "w1:p1" {
-                    assert_eq!(result.unwrap_err().code, "herdr_timeout");
+                if p == "t1" {
+                    assert_eq!(result.unwrap_err().code, "hc_timeout");
                     assert_eq!(d.decide(p, 1, 0), Decision::Type);
                 } else {
                     assert!(result.is_ok());
@@ -5479,15 +4913,10 @@ mod tests {
             }
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("herdr");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\nif [ \"$3\" = w1:p1 ]; then sleep 30; else printf '{}'; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = crate::tool_mail_test::fake_hc(dir.path(), &[("t1", "idle"), ("t2", "idle")]);
+        // The fixture core never answers for t1.
+        std::fs::write(dir.path().join("stall-t1"), "").unwrap();
         let result = vega_herdr::output_within(
             std::process::Command::new(env::current_exe().unwrap())
                 .args([
@@ -5496,11 +4925,14 @@ mod tests {
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
+                .env("HOME", dir.path())
+                .env("XDG_STATE_HOME", dir.path().join("state"))
+                .env("FAKE_PID", "1")
                 .env(
                     "PATH",
                     format!(
                         "{}:{}",
-                        dir.path().display(),
+                        bin.display(),
                         env::var("PATH").unwrap_or_default()
                     ),
                 ),
@@ -5554,7 +4986,7 @@ mod tests {
                 );
                 assert!(d.hc_watch(pane, Some(box_), at(59)), "{pane}: 59 s holds");
                 assert!(!d.hc_watch(pane, Some(box_), at(60)), "{pane}: 60 s goes");
-                assert!(d.seen.is_empty() && d.stashed.is_empty());
+                assert!(d.seen.is_empty());
                 // A changing draft restarts the watch.
                 let mut d = Drafts::default();
                 assert!(d.hc_watch(pane, Some(box_), t0));
@@ -5658,24 +5090,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_screen_holds_until_quiet() {
-        let mut d = Drafts::default();
-        let t0 = Instant::now();
-        let at = |s: u64| t0 + Duration::from_secs(s);
-        assert!(d.unknown_holds("w1:p1", "> typ", t0), "first sight holds");
-        assert!(
-            d.unknown_holds("w1:p1", "> typing", at(15)),
-            "changed: holds"
-        );
-        assert!(d.unknown_holds("w1:p1", "> typing", at(30)), "quiet 15 s");
-        assert!(
-            !d.unknown_holds("w1:p1", "> typing", at(35)),
-            "quiet 20 s: types"
-        );
-        assert!(d.unknown.is_empty() && d.seen.is_empty(), "state cleared");
-    }
-
-    #[test]
     fn broker_requires_explicit_endpoint() {
         const FIXTURE: &str = "VEGA_ENDPOINT_CONFIG_FIXTURE";
         if std::env::var_os(FIXTURE).is_none() {
@@ -5738,13 +5152,9 @@ mod tests {
     /// and outside every pane's process tree must not read some inbox.
     #[test]
     fn inbox_without_pane_identity_fails_loudly() {
-        use std::os::unix::fs::PermissionsExt;
         const FIXTURE: &str = "VEGA_INBOX_IDENTITY_FIXTURE";
         if std::env::var_os(FIXTURE).is_none() {
             let root = tempfile::tempdir().unwrap();
-            let herdr = root.path().join("herdr");
-            std::fs::write(&herdr, "#!/bin/sh\necho '{\"result\":{\"panes\":[]}}'\n").unwrap();
-            std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -5754,8 +5164,6 @@ mod tests {
                 .env(FIXTURE, "1")
                 .env("HOME", root.path())
                 .env("PATH", format!("{}:/bin:/usr/bin", root.path().display()))
-                .env_remove("HERDR_PANE_ID")
-                .env_remove("HERDR_SOCKET_PATH")
                 .env_remove("HC_TERMINAL_ID")
                 .env("VEGA_NATS_URL", "nats://must-not-connect.invalid:4222")
                 .output()
@@ -5819,123 +5227,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_cmd_reports_or_clears_the_workspace_tokens() {
-        let sym = vega_herdr::theme::parse("[symbols.icons]\ndecisions = \"D\"\n");
-        let b = vega_herdr::badges::Badges {
-            decisions: 2,
-            ..Default::default()
-        };
-        assert_eq!(
-            workspace_cmd("w1", &b, None, None, &[], &sym),
-            [
-                "workspace",
-                "report-metadata",
-                "w1",
-                "--source",
-                "vega:vegad",
-                "--ttl-ms",
-                sidebar::TTL_MS,
-                "--clear-token",
-                "notes",
-                "--token",
-                "decisions=D 2",
-                "--clear-token",
-                "waiting",
-                "--clear-token",
-                "badge",
-                "--clear-token",
-                "git",
-                "--clear-token",
-                "kind1",
-                "--clear-token",
-                "kind2",
-                "--clear-token",
-                "kind3",
-                "--clear-token",
-                "kind4",
-                "--clear-token",
-                "kind5",
-            ]
-        );
-        let ws = workspace_cmd(
-            "w1",
-            &Default::default(),
-            Some("S"),
-            Some("G"),
-            &["C".into()],
-            &sym,
-        );
-        assert_eq!(
-            ws[ws.len() - 14..],
-            [
-                "--token",
-                "badge=S",
-                "--token",
-                "git=G",
-                "--token",
-                "kind1=C",
-                "--clear-token",
-                "kind2",
-                "--clear-token",
-                "kind3",
-                "--clear-token",
-                "kind4",
-                "--clear-token",
-                "kind5"
-            ]
-        );
-    }
-
-    #[test]
-    fn workspace_kinds_prioritize_roles_deduplicate_and_isolate_workspaces() {
-        let mut l = Layout {
-            panes: serde_json::from_value(serde_json::json!([
-                {"pane_id":"w1:p1", "workspace_id":"w1", "agent":"pi"},
-                {"pane_id":"w1:p2", "workspace_id":"w1", "agent":"claude"},
-                {"pane_id":"w1:p3", "workspace_id":"w1", "agent":"codex"},
-                {"pane_id":"w1:p4", "workspace_id":"w1", "agent":"claude"},
-                {"pane_id":"w1:p5", "workspace_id":"w1", "agent":"opencode"},
-                {"pane_id":"w1:p6", "workspace_id":"w1", "agent":"agy"},
-                {"pane_id":"w1:p7", "workspace_id":"w1", "agent":"copilot"},
-                {"pane_id":"w1:p8", "workspace_id":"w1"},
-                {"pane_id":"w2:p1", "workspace_id":"w2", "agent":"pi"}
-            ]))
-            .unwrap(),
-            workspaces: Vec::new(),
-            tabs: Vec::new(),
-        };
-        let sym = vega_herdr::theme::parse(
-            "[symbols.icons]\nclaude = \"C\"\ncodex = \"X\"\npi = \"P\"\ncopilot = \"G\"\nother_agent = \"?\"\n",
-        );
-        let sentinels = HashMap::from([("w1:p3".into(), "sentinel".into())]);
-        let uacs = vec!["w1:p4".into()];
-        assert_eq!(
-            l.workspace_kinds("w1", &uacs, &sentinels, &sym),
-            ["C", "X", "P", "?", "G"]
-        );
-        l.panes.reverse();
-        assert_eq!(
-            l.workspace_kinds("w1", &uacs, &sentinels, &sym),
-            ["C", "X", "P", "?", "G"]
-        );
-        assert_eq!(l.workspace_kinds("w1", &[], &sentinels, &sym)[0], "X");
-        // Each remote host computes the same way from its own layout; local
-        // UAC/sentinel IDs cannot pull another workspace's kinds into it.
-        assert_eq!(l.workspace_kinds("w2", &uacs, &sentinels, &sym), ["P"]);
-        assert!(l
-            .workspace_kinds("gone", &uacs, &sentinels, &sym)
-            .is_empty());
-        let blank = vega_herdr::theme::parse("[symbols.icons]\npi = \"\"\n");
-        assert!(l.workspace_kinds("w2", &[], &sentinels, &blank).is_empty());
-        assert_eq!(
-            l.workspace_kinds("w2", &[], &sentinels, &Default::default()),
-            ["π"]
-        );
-        l.panes.clear();
-        assert!(l.workspace_kinds("w1", &uacs, &sentinels, &sym).is_empty());
-    }
-
-    #[test]
     fn git_token_checks_a_clean_level_checkout_else_names_the_difference() {
         let head = "# branch.oid abc\n# branch.head main\n";
         assert_eq!(
@@ -5956,16 +5247,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_badge_prefers_the_uac() {
-        let sym = vega_herdr::theme::parse(
-            "[symbols]\nuac_text = \"u^c\"\n[symbols.icons]\nuac = \"\"\nsentinel = \"S\"\n",
-        );
-        assert_eq!(workspace_badge(&sym, true, true).as_deref(), Some("u^c"));
-        assert_eq!(workspace_badge(&sym, false, true).as_deref(), Some("S"));
-        assert_eq!(workspace_badge(&sym, false, false), None);
-    }
-
-    #[test]
     fn sentinel_label_prefixes_the_symbol() {
         let sym = vega_herdr::theme::parse("[symbols.icons]\nsentinel = \"S\"\n");
         assert_eq!(sentinel_label(&sym, "pr5"), "S pr5");
@@ -5975,20 +5256,13 @@ mod tests {
 
     fn fixture_layout() -> Layout {
         let panes = serde_json::json!([
-            {"pane_id": "w1:p1", "tab_id": "w1:t1", "agent": "claude"},
-            {"pane_id": "w1:p2", "tab_id": "w1:t2", "agent": "claude"},
-            {"pane_id": "w1:p3", "tab_id": "w1:t3", "agent": "pi"},
-            {"pane_id": "w1:p4", "tab_id": "w1:t9"},
-        ]);
-        let tabs = serde_json::json!([
-            {"tab_id": "w1:t1", "label": "vega"},
-            {"tab_id": "w1:t2", "label": "label-row"},
-            {"tab_id": "w1:t3", "label": "deimos"},
+            {"pane_id": "t1", "name": "vega", "agent": "claude"},
+            {"pane_id": "t2", "name": "label-row", "agent": "claude"},
+            {"pane_id": "t3", "name": "deimos", "agent": "pi"},
+            {"pane_id": "t4"},
         ]);
         Layout {
             panes: panes.as_array().unwrap().clone(),
-            workspaces: Vec::new(),
-            tabs: tabs.as_array().unwrap().clone(),
         }
     }
 
@@ -5997,31 +5271,31 @@ mod tests {
         let sym = vega_herdr::theme::parse("[symbols.icons]\nsentinel = \"S\"\n");
         let l = fixture_layout();
         assert_eq!(
-            l.label_token(&sym, "w1:p1", None, true),
+            l.label_token(&sym, "t1", None, true),
             ["--clear-token", "label"]
         );
         assert_eq!(
-            l.label_token(&sym, "w1:p2", Some("lr"), false),
-            ["--token", "label=S label-row"]
-        );
-        assert_eq!(
-            l.label_token(&sym, "w1:p3", None, false),
-            ["--token", "label=deimos"]
-        );
-        // No tab label: the sentinel's name, the agent kind.
-        assert_eq!(
-            l.label_token(&sym, "w1:p4", Some("lr"), false),
+            l.label_token(&sym, "t2", Some("lr"), false),
             ["--token", "label=S lr"]
         );
-        let mut untabbed = fixture_layout();
-        untabbed.tabs.clear();
         assert_eq!(
-            untabbed.label_token(&sym, "w1:p3", None, false),
+            l.label_token(&sym, "t3", None, false),
+            ["--token", "label=deimos"]
+        );
+        assert_eq!(
+            l.label_token(&sym, "t4", Some("lr"), false),
+            ["--token", "label=S lr"]
+        );
+        // No terminal name: the agent kind.
+        let mut unnamed = fixture_layout();
+        unnamed.panes[2]["name"] = serde_json::Value::Null;
+        assert_eq!(
+            unnamed.label_token(&sym, "t3", None, false),
             ["--token", "label=pi"]
         );
         // Neither sentinel nor a known agent kind: nothing to show.
         assert_eq!(
-            l.label_token(&sym, "w1:p4", None, false),
+            l.label_token(&sym, "t4", None, false),
             ["--clear-token", "label"]
         );
         // hc terminals without a local spawn record (spawned from another
@@ -6033,8 +5307,6 @@ mod tests {
                 serde_json::json!({"pane_id":"t5", "agent":"codex", "name":"helper", "labels":{}}),
                 serde_json::json!({"pane_id":"t6", "agent":"codex", "name":null, "labels":{}}),
             ],
-            workspaces: vec![],
-            tabs: vec![],
         };
         assert_eq!(
             remote.label_token(&sym, "t4", None, false),
@@ -6057,53 +5329,20 @@ mod tests {
         );
         let mut l = fixture_layout();
         l.panes
-            .push(serde_json::json!({"pane_id": "w1:p5", "agent": "opencode"}));
+            .push(serde_json::json!({"pane_id": "t5", "agent": "opencode"}));
         // UAC and sentinel panes run claude: the kind shows there too.
-        assert_eq!(l.kind_token(&sym, "w1:p1"), ["--token", "kind=C"]);
-        assert_eq!(l.kind_token(&sym, "w1:p2"), ["--token", "kind=C"]);
-        assert_eq!(l.kind_token(&sym, "w1:p3"), ["--token", "kind=P"]);
-        assert_eq!(l.kind_token(&sym, "w1:p5"), ["--token", "kind=?"]);
-        assert_eq!(l.kind_token(&sym, "w1:p4"), ["--clear-token", "kind"]);
+        assert_eq!(l.kind_token(&sym, "t1"), ["--token", "kind=C"]);
+        assert_eq!(l.kind_token(&sym, "t2"), ["--token", "kind=C"]);
+        assert_eq!(l.kind_token(&sym, "t3"), ["--token", "kind=P"]);
+        assert_eq!(l.kind_token(&sym, "t5"), ["--token", "kind=?"]);
+        assert_eq!(l.kind_token(&sym, "t4"), ["--clear-token", "kind"]);
         let nerd = vega_herdr::theme::Symbols::default();
         assert_eq!(
-            l.kind_token(&nerd, "w1:p1"),
+            l.kind_token(&nerd, "t1"),
             ["--token", "kind=\u{EC82}\u{2800}"]
         );
         let blank = vega_herdr::theme::parse("[symbols.icons]\npi = \"\"\n");
-        assert_eq!(l.kind_token(&blank, "w1:p3"), ["--clear-token", "kind"]);
-    }
-
-    #[test]
-    fn project_token_names_the_parents_workspace_else_the_own() {
-        let panes = serde_json::json!([
-            {"pane_id": "w1:p1", "workspace_id": "w1"},
-            {"pane_id": "w2:p1", "workspace_id": "w2"},
-            {"pane_id": "w3:p1", "workspace_id": "w3"},
-        ]);
-        let workspaces = serde_json::json!([
-            {"workspace_id": "w1", "label": "vega"},
-            {"workspace_id": "w2", "label": "sentinel/theseus-23-1"},
-            {"workspace_id": "w3", "label": ""},
-        ]);
-        let l = Layout {
-            panes: panes.as_array().unwrap().clone(),
-            workspaces: workspaces.as_array().unwrap().clone(),
-            tabs: Vec::new(),
-        };
-        // A sentinel in a worktree workspace: its local parent's workspace.
-        assert_eq!(
-            l.project_token("w2:p1", Some("w1:p1")),
-            ["--token", "project=vega"]
-        );
-        // Parent gone (or remote, so not passed): the own workspace.
-        assert_eq!(
-            l.project_token("w2:p1", Some("w9:p1")),
-            ["--token", "project=sentinel/theseus-23-1"]
-        );
-        // A plain pane: its own workspace.
-        assert_eq!(l.project_token("w1:p1", None), ["--token", "project=vega"]);
-        // No workspace label anywhere: cleared.
-        assert_eq!(l.project_token("w3:p1", None), ["--clear-token", "project"]);
+        assert_eq!(l.kind_token(&blank, "t3"), ["--clear-token", "kind"]);
     }
 
     #[test]
@@ -6130,12 +5369,11 @@ mod tests {
             .success());
         let layout = Layout {
             panes: vec![serde_json::json!({"pane_id":"t2", "cwd":"/", "space_folder":repo.path(), "agent":"codex"})],
-            workspaces: vec![], tabs: vec![],
         }.resolve_projects();
         assert_eq!(layout.panes[0]["project"], "github.com/team/vega");
         assert_eq!(layout.panes[0]["cwd"], repo.path().to_str().unwrap());
         assert_eq!(
-            layout.project_token("t2", None),
+            layout.project_token("t2"),
             ["--token", "project=vega"]
         );
         assert_eq!(layout.agent_kind("t2"), Some("codex"));
@@ -6174,13 +5412,11 @@ mod tests {
         panes[0]["space_folder"] = serde_json::json!(launch.path());
         let layout = Layout {
             panes,
-            workspaces: vec![],
-            tabs: vec![],
         }
         .resolve_projects();
         assert_eq!(layout.panes[0]["cwd"], active.path().to_str().unwrap());
         assert_eq!(layout.panes[0]["project"], "github.com/team/rally-coach");
-        let args = layout.project_token("t34", None).to_vec();
+        let args = layout.project_token("t34").to_vec();
         let cmd = hc_metadata_cmd(&layout, &Delivery::default(), "t34", None, args).unwrap();
         assert!(cmd.contains(&"vega.project=rally-coach".into()));
         assert!(cmd.contains(&"vega.project-id=github.com/team/rally-coach".into()));
@@ -6231,13 +5467,11 @@ mod tests {
         )];
         let layout = Layout {
             panes,
-            workspaces: vec![],
-            tabs: vec![],
         }
         .resolve_projects()
         .apply_claims(&uacs);
         let cmd = |pane: &str, role: Option<&str>| {
-            let args = layout.project_token(pane, None).to_vec();
+            let args = layout.project_token(pane).to_vec();
             hc_metadata_cmd(&layout, &Delivery::default(), pane, role, args).unwrap()
         };
         let uac = cmd("t2b", Some("uac"));
@@ -6263,14 +5497,12 @@ mod tests {
             panes: vec![
                 serde_json::json!({"pane_id":"t7", "cwd":repo.path(), "space_folder":"/ignored"}),
             ],
-            workspaces: vec![],
-            tabs: vec![],
         }
         .resolve_projects();
         let key = layout.panes[0]["project"].as_str().unwrap();
         assert!(key.starts_with("local:"));
         assert_eq!(
-            layout.project_token("t7", None),
+            layout.project_token("t7"),
             [
                 "--token".to_string(),
                 format!(
@@ -6316,12 +5548,9 @@ mod tests {
             panes: vec![
                 serde_json::json!({"pane_id":"t7", "project":"git:own-project", "project_name":"own-project",
                     "labels":{"vega.role":"gate-reviewer"}}),
-                serde_json::json!({"pane_id":"w1:p1", "workspace_id":"w1"}),
             ],
-            workspaces: vec![serde_json::json!({"workspace_id":"w1", "label":"parent-project"})],
-            tabs: vec![],
         };
-        let project = layout.project_token("t7", Some("w1:p1"));
+        let project = layout.project_token("t7");
         assert_eq!(project, ["--token", "project=own-project"]);
         let mut delivery = Delivery::default();
         delivery.mail("t7", delivery::Sender::Other);
@@ -6353,63 +5582,6 @@ mod tests {
         let sym = vega_herdr::theme::parse("[symbols.hosts]\nalpha = \"A\"\n");
         assert_eq!(host_token(&sym, "alpha"), ["--token", "host=A"]);
         assert_eq!(host_token(&sym, "beta"), ["--token", "host=beta"]);
-    }
-
-    #[test]
-    fn quiesced_metadata_names_host_and_kind_on_every_pane() {
-        let sym = vega_herdr::theme::parse(
-            "[symbols.hosts]\nganymede = \"G\"\n[symbols.icons]\nclaude = \"C\"\npi = \"P\"\n",
-        );
-        let mut l = fixture_layout();
-        l.panes[0]["workspace_id"] = "w1".into();
-        l.workspaces = vec![serde_json::json!({"workspace_id": "w1", "label": "vega"})];
-        l.panes.push(serde_json::json!({"pane_id": "bogus id"}));
-        let got: HashMap<_, _> = quiesced_metadata(&l, &sym, "ganymede")
-            .into_iter()
-            .collect();
-        // Every valid pane, with the plain tab label: no UAC or sentinel
-        // records before the identity is ready.
-        assert_eq!(
-            got["w1:p1"],
-            [
-                "--token",
-                "host=G",
-                "--token",
-                "kind=C",
-                "--token",
-                "project=vega",
-                "--token",
-                "label=vega"
-            ]
-        );
-        assert_eq!(
-            got["w1:p3"],
-            [
-                "--token",
-                "host=G",
-                "--token",
-                "kind=P",
-                "--clear-token",
-                "project",
-                "--token",
-                "label=deimos"
-            ]
-        );
-        // A pane without an agent keeps its host, nothing else.
-        assert_eq!(
-            got["w1:p4"],
-            [
-                "--token",
-                "host=G",
-                "--clear-token",
-                "kind",
-                "--clear-token",
-                "project",
-                "--clear-token",
-                "label"
-            ]
-        );
-        assert_eq!(got.len(), 4);
     }
 
     #[test]
@@ -6452,9 +5624,11 @@ mod tests {
 
     #[test]
     fn only_terminal_addresses_pass_validation() {
-        for good in ["w3V:p17", "herdr:w1:p2", "t7", "hc:t7", "io/t7", "hc:io/t7"] {
+        for good in ["t7", "hc:t7", "io/t7", "hc:io/t7"] {
             assert!(valid_pane_id(good), "{good}");
         }
+        assert!(!valid_pane_id("w3V:p17"));
+        assert!(!valid_pane_id("herdr:w1:p2"));
         assert!(!valid_pane_id("hc:../t7"));
         assert!(!valid_pane_id("--help"));
         assert!(!valid_pane_id("natspeer"));
@@ -6495,37 +5669,13 @@ mod tests {
                 json!({"schema":2, "project":"github.com/team/other", "pane_id": "w3:p1", "workspace_id": "w3", "cwd": "/srv/x"}),
                 json!({"schema":2, "project":"github.com/team/vega", "pane_id": "w1:p3", "workspace_id": "w1", "cwd": "/Users/u/src/vega"}),
             ],
-            workspaces: vec![
-                json!({"schema":2, "project":"github.com/team/vega", "workspace_id": "w1", "worktree": {"repo_key": "/Users/u/src/vega/.git"}}),
-                json!({"workspace_id": "w2"}),
-                json!({"schema":2, "project":"github.com/team/other", "workspace_id": "w3", "worktree": {"repo_key": "/Users/u/src/other/.git"}}),
-            ],
-            tabs: Vec::new(),
         };
         let vega = "github.com/team/vega";
-        // A sibling worktree belongs through its workspace's repo_key.
         assert!(layout.in_project(vega, "w1:p2"));
         assert!(!layout.in_project(vega, "w2:p1"));
         // The snapshot has already resolved this pane to its project ID.
         assert!(layout.in_project("github.com/team/sk", "w2:p1"));
         assert!(!layout.in_project(vega, "w9:p9"));
-    }
-
-    #[test]
-    fn project_workspaces_skip_linked_worktrees() {
-        use serde_json::json;
-        let key = "/Users/u/src/vega/.git";
-        let layout = Layout {
-            panes: Vec::new(),
-            workspaces: vec![
-                json!({"schema":2, "project":"github.com/team/vega", "workspace_id": "w1", "worktree": {"repo_key": key,
-                    "is_linked_worktree": false}}),
-                json!({"schema":2, "project":"github.com/team/vega", "workspace_id": "w2", "worktree": {"repo_key": key,
-                    "is_linked_worktree": true}}),
-            ],
-            tabs: Vec::new(),
-        };
-        assert_eq!(layout.project_workspaces("github.com/team/vega"), ["w1"]);
     }
 
     #[test]
@@ -6780,7 +5930,7 @@ mod tests {
 
     #[test]
     fn canonical_addresses_share_inboxes_and_consumers() {
-        for (a, b) in [("hc:t7", "t7"), ("herdr:w1:p2", "w1:p2")] {
+        for (a, b) in [("hc:t7", "t7"), ("hc:io/t7", "io/t7")] {
             assert_eq!(
                 inbox_subject("host", a, "sender"),
                 inbox_subject("host", b, "sender")

@@ -190,7 +190,6 @@ mod native {
                 .env("VEGA_POST_HOST", self.host)
                 .env("FAKE_PID", std::process::id().to_string())
                 .env("FAKE_CWD", self.root.join("checkout with spaces"))
-                .env_remove("HERDR_PANE_ID")
                 .env_remove("VEGA_POST_INBOX_ONLY")
                 .env_remove("VEGA_NATS_URL")
                 .env_remove("VEGA_NATS_NKEY")

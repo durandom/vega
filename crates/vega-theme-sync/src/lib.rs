@@ -8,7 +8,6 @@
 //! - [`state`]: `$XDG_STATE_HOME/vega/theme.json`, the mode last applied.
 //! - [`os`]: the system appearance (macOS `defaults`, GNOME `gsettings`).
 //! - [`adapters`]: one per tool; each reads and writes only its own key.
-//! - herdr's config.toml is rendered by `vega config` (plugins/config), not here.
 //! - [`resolve`] and [`Watcher`]: which mode is due, and when to apply it.
 
 use std::path::{Path, PathBuf};

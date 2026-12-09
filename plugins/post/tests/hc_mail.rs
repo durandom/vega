@@ -1,5 +1,5 @@
 #![cfg(all(unix, not(feature = "client-only")))]
-//! Actual CLI + relay + local broker, with both terminal backends faked.
+//! Actual CLI + relay + local broker, with the hc core faked.
 //! Sending successfully is insufficient: every direction must type a pointer
 //! and the recipient must read the original body from its own inbox.
 use serde_json::{json, Value};
@@ -20,28 +20,6 @@ impl Drop for Proc {
         let _ = self.0.wait();
     }
 }
-
-const HERDR: &str = r#"#!/bin/sh
-case "$1 $2" in
- 'api schema') exit 1 ;;
- 'agent list'|'pane list')
-   key=agents; test "$1" = pane && key=panes
-   printf '{"result":{"%s":[{"pane_id":"w1:p1","agent":"codex","agent_status":"idle","cwd":"%s"},{"pane_id":"w1:p2","name":"shared-worker","agent":"codex","agent_status":"idle","cwd":"%s"}]}}\n' "$key" "$HOME" "$HOME" ;;
- 'pane report-metadata') printf '%s\n' "$3" >> "$HOME/metadata" ;;
- 'workspace list') echo '{"result":{"workspaces":[]}}' ;;
- 'pane process-info') printf '{"result":{"process_info":{"shell_pid":%s}}}\n' "$FAKE_PID" ;;
- 'agent get')
-   case "$3" in
-     shared-worker) set -- agent get w1:p2 ;;
-     w1:p1|w1:p2) ;;
-     *) echo '{"error":{"code":"not_found","message":"no such agent"}}'; exit 1 ;;
-   esac
-   printf '{"result":{"agent":{"pane_id":"%s","agent":"codex"}}}\n' "$3" ;;
- 'agent prompt') printf '{"pane":"%s","text":"pointer"}\n' "$3" >> "$HOME/prompts"; echo '{"result":{}}' ;;
- 'pane read') printf 'done\n────────\n❯ \n────────\n status\n' ;;
- *) echo '{"result":{}}' ;;
-esac
-"#;
 
 fn write(path: &Path, v: &Value) {
     let tmp = path.with_extension("tmp");
@@ -76,7 +54,6 @@ impl Fixture {
         let h = home.path();
         let bin = h.join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::write(bin.join("herdr"), HERDR).unwrap();
         let py = Command::new("python3")
             .args(["-c", "import sys; print(sys.executable)"])
             .output()
@@ -87,12 +64,10 @@ impl Fixture {
             format!("#!{}\n{}", py.trim(), include_str!("fixtures/hc-mail.py")),
         )
         .unwrap();
-        for name in ["herdr", "hc"] {
-            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        fs::set_permissions(bin.join("hc"), fs::Permissions::from_mode(0o755)).unwrap();
         let exe = bin.join("vega-post");
         fs::copy(env!("CARGO_BIN_EXE_vega-post"), &exe).unwrap();
-        let terminals:Vec<_>=["t1","t2","io/t9"].iter().map(|p| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":p,"state":"live","name":p,"cwd":h,"turn":0,"status":{"app":"claude-code","state":"idle"}})).collect();
+        let terminals:Vec<_>=["t1","t2","io/t9","t5"].iter().map(|p| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":p,"state":"live","name":p,"cwd":h,"turn":0,"status":{"app":"claude-code","state":"idle"}})).collect();
         write(&h.join("hc.json"), &json!({"terminals":terminals}));
         let cutover = h.join("state/vega/identity-cutover");
         fs::create_dir_all(&cutover).unwrap();
@@ -171,14 +146,7 @@ impl Fixture {
             .env("VEGA_POST_TEST_SPEEDUP", "20")
             .current_dir(h);
         if let Some(p) = pane {
-            c.env(
-                if p.starts_with('t') {
-                    "HC_TERMINAL_ID"
-                } else {
-                    "HERDR_PANE_ID"
-                },
-                p,
-            );
+            c.env("HC_TERMINAL_ID", p);
         }
         c
     }
@@ -249,14 +217,14 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn mixed_mail_is_delivered_and_read_in_all_four_directions() {
+fn hc_mail_is_delivered_and_read_in_every_direction_and_spelling() {
     let mut f = Fixture::new();
     f.start();
     for (sender, recipient, target) in [
-        ("w1:p1", "w1:p2", "w1:p2"),
-        ("w1:p1", "t2", "hc:t2"),
-        ("t1", "w1:p2", "herdr:w1:p2"),
+        ("t5", "t2", "hc:t2"),
         ("t1", "t2", "t2"),
+        ("t2", "t5", "t5"),
+        ("t2", "t1", "hc:t1"),
     ] {
         let body = format!("mail-{sender}-{recipient}");
         let before = f.prompts(recipient).len();
@@ -282,7 +250,7 @@ fn mixed_mail_is_delivered_and_read_in_all_four_directions() {
         .contains_key(&vega_registry::agent_key("testhost", "io/t9")));
     assert!(
         !f.log().contains("pane gone:"),
-        "one backend's snapshot removed the other: {}",
+        "a snapshot removed a live terminal: {}",
         f.log()
     );
 
@@ -325,7 +293,7 @@ fn polling_fallback_delivers_without_an_event_stream() {
     let mut f = Fixture::new();
     let parents = f.home.path().join("state/vega/parents");
     fs::create_dir_all(&parents).unwrap();
-    let adopted = json!({"name":"t2","parent":"w1:p1","host":"testhost"});
+    let adopted = json!({"name":"t2","parent":"t5","host":"testhost"});
     write(&parents.join("local_hc-7432"), &adopted);
     let file = f.home.path().join("hc.json");
     let mut terminals: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -339,7 +307,7 @@ fn polling_fallback_delivers_without_an_event_stream() {
     wait(f.home.path(), "poll mode", || {
         f.log().contains("hc mode: poll") && f.log().contains("relay: testhost watching")
     });
-    f.post(&["send", "hc:t2", "poll-mail"], "w1:p1");
+    f.post(&["send", "hc:t2", "poll-mail"], "t5");
     wait(f.home.path(), "poll delivery", || {
         !f.prompts("t2").is_empty()
     });
@@ -365,7 +333,7 @@ fn invalid_subscription_replies_fall_back_to_polling_and_deliver_mail() {
         fs::write(f.home.path().join("broken-subscription"), broken).unwrap();
         f.start_with_mode(&format!("hc mode: poll (terminal.list; {reason})"));
         assert!(!f.log().contains("stream (hc events.subscribe)"));
-        f.post(&["send", "hc:t2", "invalid-subscription-mail"], "w1:p1");
+        f.post(&["send", "hc:t2", "invalid-subscription-mail"], "t5");
         wait(
             f.home.path(),
             "poll delivery after rejected subscription",
@@ -392,7 +360,7 @@ fn hc_parent_queue_done_silence_and_closure_use_the_existing_ledger() {
         "discovery is not a new brief"
     );
     f.status("t2", "working", 1);
-    f.post(&["send", "t2", "peer-queued"], "w1:p1");
+    f.post(&["send", "t2", "peer-queued"], "t5");
     wait(f.home.path(), "peer queue", || !f.prompts("t2").is_empty());
     assert!(f.post(&["inbox"], "t2").contains("peer-queued"));
     let before = f.prompts("t2").len();
@@ -443,9 +411,9 @@ fn hc_parent_queue_done_silence_and_closure_use_the_existing_ledger() {
 
     // Busy child closes before reading ordinary mail: bounce goes to its sender.
     f.status("t2", "working", 5);
-    f.post(&["send", "t2", "closed-unread"], "w1:p1");
+    f.post(&["send", "t2", "closed-unread"], "t5");
     wait(f.home.path(), "unread mail seen", || {
-        f.log().matches("seen: w1:p1 -> t2").count() >= 2
+        f.log().matches("seen: t5 -> t2").count() >= 2
     });
     let file = f.home.path().join("hc.json");
     let mut v: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -458,10 +426,10 @@ fn hc_parent_queue_done_silence_and_closure_use_the_existing_ledger() {
         json!({"method":"event","params":{"seq":6,"terminal":"t2","type":"finished","data":{}}}),
     );
     wait(f.home.path(), "bounce", || {
-        f.log().contains("bounce: t2 unread, mailed w1:p1")
+        f.log().contains("bounce: t2 unread, mailed t5")
     });
     assert!(f
-        .post(&["inbox"], "w1:p1")
+        .post(&["inbox"], "t5")
         .contains("t2 on testhost closed before it read your mail"));
     assert!(!state.join("silent/local_hc-7432").exists());
     assert!(!state.join("parents/local_hc-7432").exists());
@@ -497,7 +465,7 @@ fn hc_snapshot_cleans_closed_children_and_working_children_do_not_need_parent() 
     wait(f.home.path(), "snapshot cleanup and metadata", || {
         !state.join("parents/local_hc-7433").exists()
             && !state.join("parents/local_hc-7434").exists()
-            && f.home.path().join("metadata").exists()
+            && f.home.path().join("labels").exists()
     });
     // Allow several attention/metadata ticks with the parent idle.
     std::thread::sleep(Duration::from_secs(2));
@@ -514,12 +482,6 @@ fn hc_snapshot_cleans_closed_children_and_working_children_do_not_need_parent() 
         f.prompts("t1").is_empty(),
         "working child woke parent: {:?}",
         f.prompts("t1")
-    );
-    let metadata = fs::read_to_string(f.home.path().join("metadata")).unwrap();
-    assert!(metadata.lines().any(|p| p == "w1:p1"));
-    assert!(
-        metadata.lines().all(|p| p.starts_with('w')),
-        "hc sent to herdr: {metadata}"
     );
 
     // A removed event clears durable state too, even without unread mail.
@@ -538,7 +500,7 @@ fn hc_status_race_keeps_pointer_pending_and_local_delivery_uses_hc() {
     let mut f = Fixture::new();
     f.start();
     fs::write(f.home.path().join("race"), "blocked").unwrap();
-    f.post(&["send", "t2", "racing-status"], "w1:p1");
+    f.post(&["send", "t2", "racing-status"], "t5");
     wait(f.home.path(), "atomic refusal", || {
         f.log().contains("pointer failed: t2: agent_blocked")
     });
@@ -551,7 +513,7 @@ fn hc_status_race_keeps_pointer_pending_and_local_delivery_uses_hc() {
     // Inbox-only direct path also uses the target backend, without a broker.
     let before = f.prompts("t2").len();
     let out = f
-        .command(&["send", "hc:t2", "local-hc-body"], Some("w1:p1"))
+        .command(&["send", "hc:t2", "local-hc-body"], Some("t5"))
         .env("VEGA_POST_INBOX_ONLY", "testhost")
         .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
         .output()
@@ -575,7 +537,7 @@ fn peer_pointer_reaches_working_codex_with_a_plain_placeholder_immediately() {
     write(&file, &terminals);
     fs::write(home.join("hc-screen"), "output\n› Ask Codex to do anything\n\n  GPT-6.1-Sol medium · vega.sidebar-config · sidebar-config · Working · 475K window · Context 29% used\n  ← for agents · ? for shortcuts\n").unwrap();
     f.start();
-    f.post(&["send", "hc:t2", "steer-working-codex"], "w1:p1");
+    f.post(&["send", "hc:t2", "steer-working-codex"], "t5");
     // The fixture's deadline is 35 s, below the 60 s quiet hold.
     wait(f.home.path(), "peer pointer without a draft hold", || {
         !f.prompts("t2").is_empty()
@@ -599,7 +561,7 @@ fn pointer_waits_for_a_draft_in_an_hc_input_box_and_goes_at_once_on_an_empty_one
         "done\n────────\n❯ half a sentence\n────────\n status\n",
     )
     .unwrap();
-    f.post(&["send", "t2", "drafted"], "w1:p1");
+    f.post(&["send", "t2", "drafted"], "t5");
     wait(f.home.path(), "hold logged", || {
         f.log().contains("pointer held: t2 has a draft")
     });
@@ -611,14 +573,16 @@ fn pointer_waits_for_a_draft_in_an_hc_input_box_and_goes_at_once_on_an_empty_one
 }
 
 #[test]
-fn inbox_only_ambiguous_backend_name_requires_an_explicit_terminal_id() {
+fn inbox_only_ambiguous_hc_name_requires_an_explicit_terminal_id() {
     let f = Fixture::new();
     let file = f.home.path().join("hc.json");
     let mut terminals: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    // t2 and t5 share a name; t1 keeps its own.
     terminals["terminals"][1]["name"] = json!("shared-worker");
+    terminals["terminals"][3]["name"] = json!("shared-worker");
     write(&file, &terminals);
     let send = |target: &str, body: &str| {
-        f.command(&["send", target, body], Some("w1:p1"))
+        f.command(&["send", target, body], Some("t1"))
             .env("VEGA_POST_INBOX_ONLY", "testhost")
             .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
             .output()
@@ -629,6 +593,11 @@ fn inbox_only_ambiguous_backend_name_requires_an_explicit_terminal_id() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("ambiguous_agent"), "{text}");
     assert!(text.contains("use an explicit terminal ID"), "{text}");
+    assert!(!f.home.path().join("prompts").exists());
+    let out = send("no-such-worker", "unknown-body");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("pane_gone"), "{text}");
     assert!(!f.home.path().join("prompts").exists());
 
     for target in ["t2", "hc:t2"] {
@@ -643,7 +612,7 @@ fn inbox_only_ambiguous_backend_name_requires_an_explicit_terminal_id() {
             .unwrap()
             .contains(&body));
     }
-    assert!(f.prompts("w1:p2").is_empty());
+    assert!(f.prompts("t5").is_empty());
 }
 
 fn theme_fixture() -> Fixture {
@@ -711,7 +680,6 @@ fn theme_change_reaches_idle_hc_claude_through_guarded_send() {
             serde_json::from_slice(&fs::read(home.join(format!("stale-{pane}"))).unwrap()).unwrap();
         assert_eq!(before, json!({"theme":"light","model":"keep"}));
     }
-    assert!(f.prompts("w1:p2").is_empty());
 }
 
 #[test]
@@ -734,7 +702,7 @@ fn delivered_theme_timeout_is_not_retyped_after_fixture_relay_restart() {
                 !p.pending && p.error.as_deref().is_some_and(|e| e.contains("hc_timeout"))
             })
     });
-    // Stop only the test relay (both terminal backends and HOME are fakes).
+    // Stop only the test relay (the hc core and HOME are fakes).
     drop(f.relay.take());
     assert_eq!(f.prompts("t2").len(), 1);
     let before = f.prompts("t1").len();
@@ -762,14 +730,14 @@ fn delivered_theme_timeout_is_not_retyped_after_fixture_relay_restart() {
 }
 
 #[test]
-fn inbox_only_hc_name_resolves_without_a_herdr_match() {
+fn inbox_only_unique_hc_name_resolves_to_its_terminal() {
     let f = Fixture::new();
     let file = f.home.path().join("hc.json");
     let mut terminals: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     terminals["terminals"][1]["name"] = json!("hc-worker");
     write(&file, &terminals);
     let out = f
-        .command(&["send", "hc-worker", "hc-name-body"], Some("w1:p1"))
+        .command(&["send", "hc-worker", "hc-name-body"], Some("t5"))
         .env("VEGA_POST_INBOX_ONLY", "testhost")
         .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
         .output()
@@ -784,7 +752,7 @@ fn inbox_only_hc_name_resolves_without_a_herdr_match() {
     let args = prompts[0]["args"].as_array().unwrap();
     assert_eq!(args[0], "send");
     assert_eq!(args[args.len() - 2], "t2");
-    assert!(f.prompts("w1:p2").is_empty());
+    assert!(f.prompts("t5").is_empty());
 }
 
 #[test]
@@ -1002,7 +970,7 @@ fn qualified_send_checks_hc_when_registry_has_not_seen_new_terminal() {
     }
     let out = sender
         .command(
-            &["send", "w1:p9", "--host", "remote", "TUI missing"],
+            &["send", "w1:p9", "--host", "remote", "legacy pane ID"],
             Some("t1"),
         )
         .output()
@@ -1011,16 +979,16 @@ fn qualified_send_checks_hc_when_registry_has_not_seen_new_terminal() {
     assert_eq!(
         lookups(),
         before,
-        "TUI panes must never be checked through hc"
+        "a rejected legacy pane ID must never be checked through hc"
     );
     assert!(!receiver.post(&["inbox"], "t2").contains("must remain gone"));
 }
 
 #[test]
-fn pause_holds_mail_across_restart_and_resume_coalesces_each_backend() {
+fn pause_holds_mail_across_restart_and_resume_coalesces_each_terminal() {
     let mut f = Fixture::new();
     f.start();
-    for recipient in ["t2", "w1:p2"] {
+    for recipient in ["t2", "t5"] {
         let paused = f.post(&["pause", "30m", "--pane", recipient], "t1");
         assert!(paused.contains("paused until"), "{paused}");
         assert!(f
@@ -1036,7 +1004,7 @@ fn pause_holds_mail_across_restart_and_resume_coalesces_each_backend() {
     // Kill only our fixture's relay. The new process loads the persisted deadlines.
     drop(f.relay.take());
     f.start();
-    for recipient in ["t2", "w1:p2"] {
+    for recipient in ["t2", "t5"] {
         f.post(&["send", recipient, "held-second"], "t1");
         wait(f.home.path(), "new relay holds mail", || {
             f.log().contains(&format!("-> {recipient}"))
@@ -1071,8 +1039,8 @@ fn pause_expires_and_urgent_and_parent_mail_break_through_without_cancelling_it(
     f.start();
     f.post(&["pause", "30m"], "t2");
     for (sender, args) in [
-        ("w1:p1", vec!["send", "--now", "t2", "urgent-pause"]),
-        ("w1:p1", vec!["send", "t2", "stop"]),
+        ("t5", vec!["send", "--now", "t2", "urgent-pause"]),
+        ("t5", vec!["send", "t2", "stop"]),
         ("t1", vec!["send", "t2", "parent-pause"]),
     ] {
         let before = f.prompts("t2").len();
@@ -1085,7 +1053,7 @@ fn pause_expires_and_urgent_and_parent_mail_break_through_without_cancelling_it(
         assert!(inbox.contains(args.last().unwrap()), "{inbox}");
     }
     // An ordinary peer remains held after all the breakthroughs.
-    f.post(&["send", "t2", "after-breakthrough"], "w1:p1");
+    f.post(&["send", "t2", "after-breakthrough"], "t5");
     wait(f.home.path(), "held peer", || {
         f.log().contains("paused by pane owner or agent")
     });
@@ -1143,7 +1111,7 @@ fn paused_restart_recovers_stored_parent_and_urgent_mail() {
     f.start();
     f.post(&["pause", "30m"], "t2");
     drop(f.relay.take());
-    f.post(&["send", "--now", "t2", "urgent-while-down"], "w1:p1");
+    f.post(&["send", "--now", "t2", "urgent-while-down"], "t5");
     f.start();
     wait(f.home.path(), "stored urgent breaks pause", || {
         f.prompts("t2").len() == 1

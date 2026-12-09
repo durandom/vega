@@ -124,9 +124,10 @@ impl Journal {
     /// Called only for a successful inventory. Outages neither collect nor prune.
     pub fn inventory(&mut self, backend: &str, panes: impl IntoIterator<Item = String>) {
         let panes: BTreeSet<_> = panes.into_iter().collect();
+        // A pane id of the removed herdr TUI is stale: never keep or send to it.
         self.panes.retain(|id, _| {
             let hc = vega_herdr::pane::is_hc_id(id) || id.starts_with("hc:");
-            (backend == "hc") != hc || panes.contains(id)
+            hc && panes.contains(id)
         });
         for id in &panes {
             self.panes.entry(id.clone()).or_default();
@@ -271,12 +272,13 @@ mod tests {
         journal.inventory("hc", ["t1k".into()]);
         journal.save(&env).unwrap();
         let mut journal = Journal::load(&env).unwrap();
-        // Only herdr answered; hc must remain pending.
-        journal.inventory("herdr", ["w1:p1".into()]);
+        // A row saved for the removed herdr TUI is stale: dropped, never due.
+        journal.panes.entry("w1:p1".into()).or_default().pending = true;
         assert_eq!(journal.due(0), ["t1k", "w1:p1"]);
+        journal.inventory("hc", ["t1k".into()]);
+        assert_eq!(journal.due(0), ["t1k"]);
         // A newer mode supersedes old attempts, retaining last sent mode.
         journal.result("t1k", 1, Ok(()));
-        journal.result("w1:p1", 1, Err("timeout".into()));
         journal.accept(Request {
             id: "new".into(),
             mode: Mode::Dark,
@@ -285,7 +287,6 @@ mod tests {
         assert_eq!(journal.panes["t1k"].applied, Some(Mode::Light));
         assert_eq!(journal.panes["t1k"].status(), "pending");
         assert_eq!(journal.panes["t1k"].attempts, 0);
-        journal.inventory("herdr", []);
         assert!(!journal.panes.contains_key("w1:p1"));
         let mut calls = 0;
         for n in 0..30 {

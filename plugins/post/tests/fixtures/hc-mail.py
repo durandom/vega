@@ -10,6 +10,8 @@ def error(kind):
     sys.exit(9)
 def load(): return json.loads((home/'hc.json').read_text())
 def get(p):
+    # A core that never answers for this terminal.
+    if (home/('stall-'+p.replace('/','_'))).exists(): time.sleep(30)
     inventory = load()
     if '/' in p and (home/'remote-hc.json').exists():
         assert request['method'] == 'terminal.get'
@@ -35,7 +37,10 @@ if args[0] == 'connect':
     elif method == 'terminal.label': args=['label',p['terminal']]
     else: raise AssertionError(method)
 if args[0] == 'get': emit(get(args[1]))
-elif args[0] == 'label': emit(get(args[1]))
+elif args[0] == 'label':
+    # Log of sidebar label writes, for tests that wait for a metadata refresh.
+    with (home/'labels').open('a') as f: f.write(json.dumps({'pane':args[1],'labels':p.get('labels')})+'\n')
+    emit(get(args[1]))
 elif args[0] == 'read':
     screen = home/'hc-screen'
     emit({'text':screen.read_text() if screen.exists() else 'completed work', 'complete':True, 'how':'screen'})

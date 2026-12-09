@@ -2,7 +2,7 @@
 //!
 //! - Mail for a pane makes it pending. A pending pane gets a pointer only
 //!   when its agent is free (`idle` or `done`); `working`, `blocked`,
-//!   `unknown` and panes herdr does not know wait.
+//!   `unknown` and panes hc does not know wait.
 //! - One line covers everything pending: the pointer carries the unread count.
 //! - After a pointer the pane is "pointed": no second line until the agent
 //!   has been working again or has read its inbox (its ack floor moved).
@@ -336,16 +336,13 @@ impl Delivery {
         self.retries.remove(pane);
     }
 
-    /// Full picture from herdr; returns the gone panes that had mail state.
-    pub fn snapshot(&mut self, panes: HashMap<String, String>) -> Vec<String> {
-        self.snapshot_backend(panes, false)
-    }
-
-    pub fn snapshot_backend(&mut self, panes: HashMap<String, String>, hc: bool) -> Vec<String> {
+    /// Full picture from hc; returns the gone terminals that had mail state.
+    /// State under an old pane id is left alone.
+    pub fn snapshot_backend(&mut self, panes: HashMap<String, String>) -> Vec<String> {
         let mut gone: Vec<String> = self
             .known()
             .into_iter()
-            .filter(|p| crate::terminals::is_hc(p) == hc && !panes.contains_key(p))
+            .filter(|p| crate::terminals::is_hc(p) && !panes.contains_key(p))
             .collect();
         gone.retain(|p| self.gone(p));
         gone.sort();
@@ -616,7 +613,7 @@ impl Delivery {
             .flatten()
     }
 
-    /// Panes herdr reported, with any status.
+    /// Panes hc reported, with any status.
     pub fn panes(&self) -> Vec<String> {
         self.status.keys().cloned().collect()
     }
@@ -1005,7 +1002,7 @@ mod tests {
             assert!(d.candidates(false).is_empty(), "{s}");
         }
         let mut d = Delivery::default();
-        d.mail("w9:p9", Sender::Other); // herdr does not know the pane
+        d.mail("w9:p9", Sender::Other); // hc does not know the pane
         assert!(d.candidates(false).is_empty());
         assert_eq!(d.candidates(true), vec!["w9:p9"]);
     }
@@ -1118,9 +1115,9 @@ mod tests {
         d.mail("w1:p1", Sender::Parent);
         d.typed("w1:p1", 0, true);
         // More parent mail in the same turn, not read yet: no second line,
-        // even when herdr repeats `working` (a snapshot).
+        // even when hc repeats `working` (a snapshot).
         d.mail("w1:p1", Sender::Parent);
-        d.snapshot(HashMap::from([("w1:p1".into(), "working".into())]));
+        d.snapshot_backend(HashMap::from([("w1:p1".into(), "working".into())]));
         assert_eq!(
             d.decide("w1:p1", 2, 0),
             Decision::Wait("previous pointer still unread")
@@ -1404,32 +1401,30 @@ mod tests {
     }
 
     #[test]
-    fn backend_snapshots_never_bounce_the_other_world() {
+    fn an_hc_snapshot_never_bounces_state_under_an_old_pane_id() {
         let mut d = d("idle");
         d.mail("w1:p1", Sender::Other);
         d.status("t7", "working");
         d.mail("t7", Sender::Other);
         assert!(d
-            .snapshot(HashMap::from([("w1:p1".into(), "idle".into())]))
-            .is_empty());
-        assert_eq!(d.status_of("t7"), "working");
-        assert!(d
-            .snapshot_backend(HashMap::from([("t7".into(), "idle".into())]), true)
+            .snapshot_backend(HashMap::from([("t7".into(), "idle".into())]))
             .is_empty());
         assert_eq!(d.candidates(false), vec!["t7", "w1:p1"]);
-        assert_eq!(d.snapshot_backend(HashMap::new(), true), vec!["t7"]);
+        assert_eq!(d.snapshot_backend(HashMap::new()), vec!["t7"]);
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
     }
 
     #[test]
     fn snapshot_reports_missing_panes_as_gone() {
-        let mut d = d("working");
-        d.mail("w1:p1", Sender::Other);
-        d.mail("w2:p1", Sender::Other);
-        d.status("w3:p1", "idle"); // no mail: gone silently
-        let gone = d.snapshot(HashMap::from([("w2:p1".into(), "idle".into())]));
-        assert_eq!(gone, vec!["w1:p1".to_string()]);
-        assert_eq!(d.candidates(false), vec!["w2:p1"]);
+        let mut d = Delivery::default();
+        for p in ["t1", "t2"] {
+            d.status(p, "working");
+            d.mail(p, Sender::Other);
+        }
+        d.status("t3", "idle"); // no mail: gone silently
+        let gone = d.snapshot_backend(HashMap::from([("t2".into(), "idle".into())]));
+        assert_eq!(gone, vec!["t1".to_string()]);
+        assert_eq!(d.candidates(false), vec!["t2"]);
     }
 
     fn origin(host: &str, pane: &str) -> Option<Origin> {

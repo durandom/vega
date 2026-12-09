@@ -1,6 +1,6 @@
 //! Mode belongs to the pane's host, not a caller-side machine-prefixed cache.
 use super::*;
-use vega_herdr::pane::{parse, Backend};
+use vega_herdr::pane::parse;
 
 pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Failure> {
     let address = parse(target);
@@ -20,20 +20,9 @@ pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Fa
     vega_herdr::hc::check_direction(host)?;
     // Strip remote qualification and keep the backend explicit. Names resolve
     // on the target; do not consult stale local spawn records for their identity.
-    let local = address.as_ref().map_or_else(
-        || target.to_string(),
-        |p| {
-            format!(
-                "{}:{}",
-                if p.backend == Backend::Hc {
-                    "hc"
-                } else {
-                    "herdr"
-                },
-                p.pane
-            )
-        },
-    );
+    let local = address
+        .as_ref()
+        .map_or_else(|| target.to_string(), |p| format!("hc:{}", p.pane));
     let wanted = requested.map(|m| match m {
         ModeArg::Headed => "headed",
         ModeArg::Headless => "headless",

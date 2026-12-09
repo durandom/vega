@@ -21,8 +21,7 @@ fn fake_hc_contract() {
                     }
                 );
             }
-            "herdr" => assert_eq!(own_terminal().unwrap(), Terminal::Herdr("w1:p2".into())),
-            "stale" | "finished" | "wrong_address" | "neither" | "stale_herdr" => {
+            "stale" | "finished" | "wrong_address" | "neither" => {
                 assert!(own_terminal().is_err())
             }
             "on" => {
@@ -133,25 +132,15 @@ elif c not in ['hc','stderr_success']:
 print(json.dumps({{"jsonrpc":"2.0","id":r['id'],"result":t}}))
 "#)).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let herdr = dir.path().join("herdr");
-    fs::write(&herdr, format!(r#"#!/bin/sh
-case "$2" in
-list) printf '%s' '{{"result":{{"panes":[{{"pane_id":"w1:p2","agent":"codex"}}]}}}}' ;;
-process-info) if [ "$VEGA_HC_TEST" = herdr ]; then printf '%s' '{{"result":{{"process_info":{{"shell_pid":{pid}}}}}}}'; else printf '{{}}'; fi ;;
-esac
-"#)).unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
     for case in [
         "hc",
         "hc_foreground",
         "hc_agent_cwd",
         "hc_agent_launch_cwd",
-        "herdr",
         "stale",
         "finished",
         "wrong_address",
         "neither",
-        "stale_herdr",
         "on",
         "send",
         "bounded_send",
@@ -188,7 +177,6 @@ esac
             .env("HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path().join("state"))
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
-            .env_remove("HERDR_PANE_ID")
             .env_remove("HC_TERMINAL_ID")
             .env(
                 "PATH",
@@ -204,9 +192,6 @@ esac
             );
         if case != "neither" {
             cmd.env("HC_TERMINAL_ID", "t7");
-        }
-        if case == "herdr" || case == "stale_herdr" {
-            cmd.env("HERDR_PANE_ID", "w1:p2");
         }
         let out = cmd.output().unwrap();
         assert!(
@@ -235,14 +220,14 @@ esac
                 "{method} must preserve caller identity"
             );
         }
-        if ["herdr", "stale_herdr", "neither", "usage"].contains(&case) {
+        if ["neither", "usage"].contains(&case) {
             assert!(!args.exists(), "{case} must not call hc");
         }
     }
 }
 
 #[test]
-fn fleet_prefers_hc_and_only_falls_back_when_empty() {
+fn fleet_reads_hc_machines_without_a_fallback() {
     if let Ok(case) = env::var("VEGA_FLEET_TEST") {
         let result = vega_herdr::hc::machines();
         match case.as_str() {
@@ -252,26 +237,29 @@ fn fleet_prefers_hc_and_only_falls_back_when_empty() {
                 assert_eq!(list[0]["target"], "user@corp:22");
                 assert_eq!(list[0]["backend"], "hc");
             }
-            "empty" => assert_eq!(result.unwrap()[0]["label"], "legacy"),
+            "empty" => assert_eq!(result.unwrap(), serde_json::json!([])),
             "bad" => assert_eq!(result.unwrap_err().code, "hc_bad_output"),
             _ => assert_eq!(result.unwrap_err().code, "hc_bad_output"),
         }
         return;
     }
     let d = tempfile::tempdir().unwrap();
-    for (name,text) in [("hc",r#"#!/usr/bin/python3
+    let hc = d.path().join("hc");
+    fs::write(
+        &hc,
+        r#"#!/usr/bin/python3
 import json,os,sys
 r=json.loads(sys.stdin.readline()); c=os.environ['VEGA_FLEET_TEST']
 if c=='failed':sys.exit(1)
 v={'machines':[]} if c=='empty' else {} if c=='bad' else {'machines':[{'name':'corp','target':'user@corp:22','host':'corp','via':False,'state':'connected','id':'id','version':'0.1.18'}]}
 print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}))
-"#),("herdr","#!/bin/sh\necho '[{\"label\":\"legacy\",\"target\":\"old\",\"enabled\":true}]'\ntouch \"$HOME/fallback\"\n")] {
-        fs::write(d.path().join(name),text).unwrap();fs::set_permissions(d.path().join(name),fs::Permissions::from_mode(0o755)).unwrap();
-    }
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
     for case in ["hc", "empty", "bad", "failed"] {
-        let _ = fs::remove_file(d.path().join("fallback"));
         let o = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "fleet_prefers_hc_and_only_falls_back_when_empty"])
+            .args(["--exact", "fleet_reads_hc_machines_without_a_fallback"])
             .env_clear()
             .env("HOME", d.path())
             .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
@@ -284,7 +272,6 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}))
             String::from_utf8_lossy(&o.stdout),
             String::from_utf8_lossy(&o.stderr)
         );
-        assert_eq!(d.path().join("fallback").exists(), case == "empty");
     }
 }
 
@@ -451,36 +438,23 @@ esac
 }
 
 #[test]
-fn empty_tui_environment_is_absent_for_history_and_errors() {
+fn history_events_bind_no_inherited_pane_or_session() {
     if env::var_os("VEGA_HC_EMPTY_TEST").is_some() {
         let event = vega_herdr::history::event("host", "test", serde_json::json!({}));
         assert!(event["pane"].is_null(), "{event}");
         assert!(event["session"].is_null(), "{event}");
-        let failure = vega_herdr::herdr_local(&["agent", "list"]).unwrap_err();
-        assert_eq!(failure.code, "socket_denied");
-        assert!(
-            failure.message.ends_with("herdr socket"),
-            "{}",
-            failure.message
-        );
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let herdr = dir.path().join("herdr");
-    fs::write(&herdr, "#!/bin/sh\necho PermissionDenied >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
     let out = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            "empty_tui_environment_is_absent_for_history_and_errors",
+            "history_events_bind_no_inherited_pane_or_session",
             "--nocapture",
         ])
         .env_clear()
         .env("VEGA_HC_EMPTY_TEST", "1")
-        .env("HERDR_PANE_ID", "")
-        .env("HERDR_SOCKET_PATH", "")
+        .env("HC_TERMINAL_ID", "t7")
         .env("CODEX_THREAD_ID", "must-not-bind")
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .output()
         .unwrap();
     assert!(

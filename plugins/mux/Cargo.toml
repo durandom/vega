@@ -3,7 +3,7 @@ name = "vega-mux"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Agent-to-agent messaging over herdr"
+description = "Agent-to-agent messaging over hc"
 publish = false
 
 [dependencies]

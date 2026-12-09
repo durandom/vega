@@ -1,7 +1,7 @@
 # vega uac
 
 Coordinator mode: one session (VEGA, the UAC) runs the user's other agent sessions (sentinels) on a project across
-hc terminals and herdr TUI panes, so the user talks to one agent only. The plugin carries the role guide and the home view of
+hc terminals, so the user talks to one agent only. The plugin carries the role guide and the home view of
 the agents this session runs, with what needs its attention.
 
 `unread_mail` shows the relay's oldest mail age, `pending` when mail has no valid
@@ -26,7 +26,7 @@ Done reports arrive by mail without a duplicate attention wake. Silent gate/CI
 waits, parked children and closed hc terminals remain quiet. Spawn briefs request
 only done, blocked, or requested CI verdict mail, without acknowledgement or progress.
 
-On the receiving vegad host, `vega uac grant puck:w15W:p2 proteus:w3V:p1 --expires 2h`
+On the receiving vegad host, `vega uac grant puck:t15 proteus:t3 --expires 2h`
 allows exactly one inbox-only peer pair until expiry. `revoke` takes the same pair; `grants`
 and the home view list live, expired and revoked records. The sender pane is its host's own
 claim; replies are peer requests, never Slayer approval. See `grant --help` and

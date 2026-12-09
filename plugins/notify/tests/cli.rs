@@ -6,9 +6,6 @@ use std::process::{Command, Output, Stdio};
 fn command(state: &Path, host: &str) -> Command {
     let bin = state.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    if !bin.join("herdr").exists() {
-        script(&bin.join("herdr"), "#!/bin/sh\nprintf '%s\\n' '{\"result\":{\"shown\":false,\"reason\":\"no_foreground_client\"}}'\n");
-    }
     let mut c = Command::new(env!("CARGO_BIN_EXE_vega-notify"));
     c.env("PATH", &bin)
         .env("XDG_STATE_HOME", state)
@@ -164,13 +161,10 @@ fn real_channel_probes_use_adapters_without_creating_notes() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    script(&bin.join("herdr"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$XDG_STATE_HOME/args\"\nprintf '%s\\n' '{\"result\":{\"shown\":true,\"reason\":\"shown\"}}'\n");
+    // hc and herdr-app offer no toast: the probe reports it, never a delivery.
     let out = run(dir.path(), "a", &["test", "toast"]);
-    assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("toast delivered"));
-    let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
-    assert!(args.starts_with("notification\nshow\n"));
-    assert!(args.contains("--sound\nrequest"));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("channel_unavailable"));
     let desktop = if cfg!(target_os = "macos") {
         "osascript"
     } else {

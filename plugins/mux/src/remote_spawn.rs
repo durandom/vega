@@ -14,8 +14,7 @@ pub fn save(host: &str, record: &SpawnRecord, undelivered: Option<&str>) -> Resu
     let address = vega_herdr::pane::parse(&record.pane)
         .filter(|p| {
             (p.machine.as_deref().is_none() || p.machine.as_deref() == Some(host))
-                && ((record.backend == "hc" && p.backend == vega_herdr::pane::Backend::Hc)
-                    || (record.backend == "herdr" && p.backend == vega_herdr::pane::Backend::Herdr))
+                && record.backend == "hc"
         })
         .ok_or_else(|| fail("spawn returned an address for a different host".into()))?;
     let mut local = record.clone();

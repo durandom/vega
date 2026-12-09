@@ -1,4 +1,4 @@
-//! `vega-gate` on fixture repos with fake bd, vega and herdr.
+//! `vega-gate` on fixture repos with fake bd, vega and hc.
 
 mod common;
 
@@ -18,7 +18,6 @@ fn run(work: &Path, tmp: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("XDG_CACHE_HOME", tmp.join("cache"))
         .env("VEGA_TOKEN_BURN", "/nonexistent/token-burn")
         .env("FAKE_LOG", tmp)
-        .env_remove("HERDR_PANE_ID")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID");
@@ -37,6 +36,28 @@ fn out(o: &Output) -> String {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     )
+}
+
+const AUTHOR: [(&str, &str); 1] = [("HC_TERMINAL_ID", "t1")];
+const REVIEWER: [(&str, &str); 1] = [("HC_TERMINAL_ID", "t11")];
+
+/// The saved review of reviewer terminal `pane`.
+fn state_of(tmp: &Path, pane: &str) -> Option<serde_json::Value> {
+    fs::read_dir(tmp.join("state/vega/gate"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok())
+        .find(|v: &serde_json::Value| v["pane"] == pane)
+}
+
+/// The fake hc's reviewer spawns.
+fn spawns(tmp: &Path) -> Vec<String> {
+    log(tmp, "hc")
+        .lines()
+        .filter(|l| l.starts_with("run "))
+        .map(String::from)
+        .collect()
 }
 
 /// A feature branch with one reviewed commit by claude.
@@ -85,22 +106,21 @@ fn start_spawns_a_non_author_reviewer_in_a_clone() {
     // The author's local main differs from the push target. A shared clone's
     // origin/main points to that local branch, so it must not scope the review.
     git(&work, &["branch", "-f", "main", &head]);
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(o.status.success(), "{s}");
-    // claude wrote it (pane and trailer): the first candidate, codex, reviews.
+    let st = state_of(tmp.path(), "t11").unwrap();
+    // claude wrote it (terminal and trailer): the first candidate, codex, reviews.
     assert!(
-        s.contains("result: review running in tab gate-feat-login (codex m-codex)"),
+        s.contains(&format!(
+            "result: review running in tab gate-{} (codex m-codex)",
+            st["review"].as_str().unwrap()
+        )),
         "{s}"
     );
-    let vega = log(tmp.path(), "vega");
-    let spawn = vega.lines().find(|l| l.starts_with("mux spawn")).unwrap();
+    let spawn = spawns(tmp.path()).remove(0);
     assert!(
-        spawn.contains("gate-feat-login --kind codex --at tab"),
-        "{spawn}"
-    );
-    assert!(
-        spawn.contains("--env VEGA_GATE_ROLE=reviewer --no-parent -- -m m-codex"),
+        spawn.contains("env VEGA_GATE_ROLE=reviewer codex") && spawn.contains("-m m-codex"),
         "{spawn}"
     );
 
@@ -113,15 +133,11 @@ fn start_spawns_a_non_author_reviewer_in_a_clone() {
     assert!(create.contains("\"verdict\":\"running\""), "{create}");
     assert!(create.contains("--status in_progress"), "{create}");
     assert!(
-        bd.contains("update gate-1 --set-metadata reviewer_pane=w9:p5"),
+        bd.contains("update gate-1 --set-metadata reviewer_pane=t11"),
         "{bd}"
     );
 
-    let st: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(tmp.path().join("state/vega/gate/w9_p5.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(st["author_pane"], "w1:p1");
+    assert_eq!(st["author_pane"], "t1");
     assert_eq!(st["beads"][0], "gate-1");
     let clone = Path::new(st["clone"].as_str().unwrap());
     assert!(clone.starts_with(tmp.path().join("cache/vega/gate/clones")));
@@ -148,8 +164,8 @@ fn start_spawns_a_non_author_reviewer_in_a_clone() {
     );
     assert!(!prompt.contains("origin/main"), "{prompt}");
     assert!(prompt.contains("':(glob)src/**'"), "{prompt}");
-    assert!(prompt.contains("vega post send w1:p1"), "{prompt}");
-    assert!(prompt.contains("vega gate verdict pass|fail"), "{prompt}");
+    assert!(prompt.contains("hc send t1"), "{prompt}");
+    assert!(prompt.contains("vega-gate' verdict pass|fail"), "{prompt}");
 }
 
 #[test]
@@ -165,32 +181,21 @@ fn new_head_replaces_the_reviewer_and_refuses_its_unread_stale_verdict() {
         &["merge", "-q", "--no-ff", "side", "-m", "merge side"],
     );
     let prior = git(&work, &["rev-parse", "HEAD"]);
-    let env = [("HERDR_PANE_ID", "w1:p1")];
-    let first = run(&work, tmp.path(), &env, &["start"]);
+    let first = run(&work, tmp.path(), &AUTHOR, &["start"]);
     assert!(first.status.success(), "{}", out(&first));
-    fs::write(
-        tmp.path().join("herdr-get.json"),
-        r#"{"result":{"pane":{"agent":"codex","agent_status":"working"}}}"#,
-    )
-    .unwrap();
     let head = common::commit(&work, "src/a.rs", "fn a() { 2 }\n", "fix");
-    // Another author pane taking over the same checkout still replaces the old review.
-    let env = [("HERDR_PANE_ID", "w1:p2")];
+    // Another author terminal taking over the same checkout still replaces the old review.
+    let env = [("HC_TERMINAL_ID", "t2")];
     let second = run(&work, tmp.path(), &env, &["start"]);
     assert!(second.status.success(), "{}", out(&second));
-    let vega = log(tmp.path(), "vega");
-    assert_eq!(
-        vega.lines().filter(|l| l.starts_with("mux spawn")).count(),
-        2
-    );
-    assert!(!vega.contains("post send"), "{vega}");
-    assert!(log(tmp.path(), "herdr").contains("pane close w9:p5"));
-    let state_dir = tmp.path().join("state/vega/gate");
-    assert!(!state_dir.join("w9_p5.json").exists());
-    let replacement: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(state_dir.join("w9_p6.json")).unwrap()).unwrap();
+    assert_eq!(spawns(tmp.path()).len(), 2);
+    let hc = log(tmp.path(), "hc");
+    assert!(!hc.contains("send "), "{hc}");
+    assert!(hc.contains("kill t11"), "{hc}");
+    assert!(state_of(tmp.path(), "t11").is_none());
+    let replacement = state_of(tmp.path(), "t12").unwrap();
     assert_eq!(replacement["head"], head);
-    assert_eq!(replacement["author_pane"], "w1:p2");
+    assert_eq!(replacement["author_pane"], "t2");
     let generation = replacement["review"].as_str().unwrap();
     assert_eq!(
         Path::new(replacement["clone"].as_str().unwrap()),
@@ -210,22 +215,14 @@ fn new_head_replaces_the_reviewer_and_refuses_its_unread_stale_verdict() {
     // Neither can touch the fresh generation's beads or count as a new-head pass.
     let before = log(tmp.path(), "bd");
     for verdict in ["pass", "fail"] {
-        let stale = run(
-            &work,
-            tmp.path(),
-            &[("HERDR_PANE_ID", "w9:p5"), ("CODEX_THREAD_ID", "s-rev")],
-            &["verdict", verdict],
-        );
+        let stale = run(&work, tmp.path(), &REVIEWER, &["verdict", verdict]);
         assert_eq!(stale.status.code(), Some(1), "{}", out(&stale));
         assert!(out(&stale).contains("runs no gate review"));
         assert_eq!(log(tmp.path(), "bd"), before);
     }
     // Return real per-key running records for the unchanged segments, rather
     // than the fake tool's default empty lookup. The new direct key has none.
-    let previous: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(tmp.path().join("state/vega/gate/w9_p6.json")).unwrap(),
-    )
-    .unwrap();
+    let previous = replacement.clone();
     for (key, bead) in previous["keys"]
         .as_array()
         .unwrap()
@@ -252,19 +249,15 @@ fn new_head_replaces_the_reviewer_and_refuses_its_unread_stale_verdict() {
     );
     let third = run(&work, tmp.path(), &env, &["start"]);
     assert!(third.status.success(), "{}", out(&third));
-    let vega = log(tmp.path(), "vega");
-    let spawns: Vec<_> = vega
-        .lines()
-        .filter(|l| l.starts_with("mux spawn"))
-        .collect();
-    assert_eq!(spawns.len(), 3, "{vega}");
-    assert!(spawns[2].contains("--kind pi"), "{vega}");
-    assert!(log(tmp.path(), "herdr").contains("pane close w9:p5"));
+    let spawns = spawns(tmp.path());
+    assert_eq!(spawns.len(), 3, "{spawns:?}");
+    assert!(
+        spawns[2].contains("env VEGA_GATE_ROLE=reviewer pi"),
+        "{spawns:?}"
+    );
+    assert!(log(tmp.path(), "hc").contains("kill t12"));
     assert!(log(tmp.path(), "bd").contains("superseded by a fresh review"));
-    let st: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(tmp.path().join("state/vega/gate/w9_p7.json")).unwrap(),
-    )
-    .unwrap();
+    let st = state_of(tmp.path(), "t13").unwrap();
     // The replacement gets the new direct segment plus both unchanged segments.
     assert_eq!(st["keys"].as_array().unwrap().len(), 3);
     assert_eq!(st["beads"].as_array().unwrap().len(), 3);
@@ -275,56 +268,51 @@ fn verdict_authorized_just_before_supersession_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     reviewer_state(tmp.path(), &work, "codex");
-    fs::write(
-        tmp.path().join("herdr-get.json"),
-        r#"{"result":{"pane":{"agent_session":{"value":"s-rev"}}}}"#,
-    )
-    .unwrap();
-    // authorize loads the old generation, then the pane lookup races with
+    // Count the gets of one authorization: a wrong label is refused at its last get.
+    fs::write(tmp.path().join("hc-review"), "other").unwrap();
+    let refused = run(&work, tmp.path(), &REVIEWER, &["verdict", "pass"]);
+    assert!(out(&refused).contains("review label differs"));
+    let gets = fs::read_to_string(tmp.path().join("hc-get-n")).unwrap();
+    fs::remove_file(tmp.path().join("hc-get-n")).unwrap();
+    fs::remove_file(tmp.path().join("hc.log")).unwrap();
+    fs::write(tmp.path().join("hc-review"), "r").unwrap();
+    // authorize loads the old generation, then the terminal lookup races with
     // start revoking it. give must recheck before any bead mutation or mail.
+    fs::write(tmp.path().join("revoke-at"), gets).unwrap();
     fs::write(
         tmp.path().join("revoke-state"),
         tmp.path()
-            .join("state/vega/gate/w9_p5.json")
+            .join("state/vega/gate/hc-743131.json")
             .to_str()
             .unwrap(),
     )
     .unwrap();
-    let stale = run(
-        &work,
-        tmp.path(),
-        &[("HERDR_PANE_ID", "w9:p5"), ("CODEX_THREAD_ID", "s-rev")],
-        &["verdict", "pass"],
-    );
+    let stale = run(&work, tmp.path(), &REVIEWER, &["verdict", "pass"]);
     assert_eq!(stale.status.code(), Some(1), "{}", out(&stale));
     assert!(out(&stale).contains("review superseded or finished"));
     assert!(log(tmp.path(), "bd").is_empty());
-    assert!(log(tmp.path(), "vega").is_empty());
+    assert!(!log(tmp.path(), "hc").contains("send "));
 }
 
 #[test]
 fn current_generation_pass_is_accepted() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
-    let started = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let started = run(&work, tmp.path(), &AUTHOR, &["start"]);
     assert!(started.status.success(), "{}", out(&started));
+    let review = state_of(tmp.path(), "t11").unwrap();
     fs::write(
-        tmp.path().join("herdr-get.json"),
-        r#"{"result":{"pane":{"agent_session":{"value":"s-rev"}}}}"#,
+        tmp.path().join("hc-review"),
+        review["review"].as_str().unwrap(),
     )
     .unwrap();
-    let verdict = run(
-        &work,
-        tmp.path(),
-        &[("HERDR_PANE_ID", "w9:p5"), ("CODEX_THREAD_ID", "s-rev")],
-        &["verdict", "pass"],
-    );
+    let verdict = run(&work, tmp.path(), &REVIEWER, &["verdict", "pass"]);
     assert!(verdict.status.success(), "{}", out(&verdict));
     assert!(log(tmp.path(), "bd").contains("update gate-1 --set-metadata verdict=pass"));
 }
 
 #[test]
-fn start_without_herdr_records_unreviewed_and_lets_it_through() {
+fn start_without_a_terminal_records_unreviewed_and_lets_it_through() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     let o = run(&work, tmp.path(), &[], &["start"]);
@@ -337,7 +325,7 @@ fn start_without_herdr_records_unreviewed_and_lets_it_through() {
     let bd = log(tmp.path(), "bd");
     assert!(bd.contains("\"verdict\":\"unreviewed\""), "{bd}");
     assert!(bd.contains("close gate-1 --reason unreviewed: "), "{bd}");
-    assert!(!log(tmp.path(), "vega").contains("mux spawn"));
+    assert!(spawns(tmp.path()).is_empty());
 }
 
 #[test]
@@ -349,27 +337,30 @@ fn a_recorded_pass_needs_no_review() {
         r#"[{"id":"gate-7","status":"closed","metadata":{"verdict":"pass"}}]"#,
     )
     .unwrap();
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(s.contains("result: pass (every segment has one)"), "{s}");
     assert!(log(tmp.path(), "vega").is_empty());
+    assert!(spawns(tmp.path()).is_empty());
     let o = run(&work, tmp.path(), &[], &["check"]);
     assert!(out(&o).contains("pass gate-7"));
 }
 
-/// A state file as `start` writes it, for pane w9:p5.
+/// A state file as `start` writes it, for reviewer terminal t11 with review label `r`.
 fn reviewer_state(tmp: &Path, work: &Path, kind: &str) {
     let clone = tmp.join("cache/vega/gate/clones/abc");
     fs::create_dir_all(&clone).unwrap();
     let st = serde_json::json!({
-        "pane": "w9:p5", "repo": work, "branch": "feat/login", "target": "origin/HEAD",
+        "backend": "hc",
+        "pane": "t11", "repo": work, "branch": "feat/login", "target": "origin/HEAD",
         "head": "0123456789", "base": "abc", "keys": ["k"], "beads": ["gate-1"],
-        "review": "r", "author_pane": "w1:p1", "clone": clone,
+        "review": "r", "author_pane": "t1", "clone": clone,
         "work": tmp.join("cache/vega/gate/abc"), "kind": kind, "model": "m-codex",
-        "tab": "gate-feat-login", "started_at": 1, "timeout_secs": 1200
+        "tab": "gate-r", "started_at": 1, "timeout_secs": 1200
     });
     fs::create_dir_all(tmp.join("state/vega/gate")).unwrap();
-    fs::write(tmp.join("state/vega/gate/w9_p5.json"), st.to_string()).unwrap();
+    fs::write(tmp.join("state/vega/gate/hc-743131.json"), st.to_string()).unwrap();
+    fs::write(tmp.join("hc-review"), "r").unwrap();
 }
 
 #[test]
@@ -377,35 +368,21 @@ fn verdict_from_a_foreign_pane_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     reviewer_state(tmp.path(), &work, "codex");
-    fs::write(
-        tmp.path().join("herdr-get.json"),
-        r#"{"result":{"pane":{"agent_session":{"value":"s-rev"}}}}"#,
-    )
-    .unwrap();
-    // The author's own pane has no review.
-    let o = run(
-        &work,
-        tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1"), ("CODEX_THREAD_ID", "s-author")],
-        &["verdict", "pass"],
-    );
+    // The author's own terminal has no review.
+    let o = run(&work, tmp.path(), &AUTHOR, &["verdict", "pass"]);
     let s = out(&o);
     assert_eq!(o.status.code(), Some(1), "{s}");
     assert!(
-        s.contains("only the reviewer pane w9:p5 gives the verdict"),
+        s.contains("only the reviewer pane t11 gives the verdict"),
         "{s}"
     );
-    // The reviewer's pane id with another session: forged.
-    let o = run(
-        &work,
-        tmp.path(),
-        &[("HERDR_PANE_ID", "w9:p5"), ("CODEX_THREAD_ID", "s-author")],
-        &["verdict", "pass"],
-    );
+    // The reviewer's terminal id with another review's label: not this review.
+    fs::write(tmp.path().join("hc-review"), "other").unwrap();
+    let o = run(&work, tmp.path(), &REVIEWER, &["verdict", "pass"]);
     let s = out(&o);
     assert_eq!(o.status.code(), Some(1), "{s}");
     assert!(
-        s.contains("session s-author is not the pane's s-rev"),
+        s.contains("terminal review label differs from state"),
         "{s}"
     );
     assert!(!log(tmp.path(), "bd").contains("close"));
@@ -416,18 +393,13 @@ fn verdict_from_the_reviewer_closes_beads_and_mails_the_author() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     reviewer_state(tmp.path(), &work, "codex");
-    fs::write(
-        tmp.path().join("herdr-get.json"),
-        r#"{"result":{"pane":{"agent_session":{"value":"s-rev"}}}}"#,
-    )
-    .unwrap();
     let findings = tmp.path().join("f.jsonl");
     fs::write(
         &findings,
         r#"{"file":"src/a.rs","line":1,"rubric":"code","principle":"2","score":0,"fix":"add a test"}"#,
     )
     .unwrap();
-    let env = [("HERDR_PANE_ID", "w9:p5"), ("CODEX_THREAD_ID", "s-rev")];
+    let env = REVIEWER;
     let f = findings.to_str().unwrap();
     // pass with a 0 is refused before anything is recorded.
     let o = run(
@@ -450,17 +422,17 @@ fn verdict_from_the_reviewer_closes_beads_and_mails_the_author() {
     assert!(o.status.success(), "{s}");
     assert!(s.contains("verdict: fail"), "{s}");
     // `vega gate` drops the review at once, not when the pane has closed.
-    assert!(!tmp.path().join("state/vega/gate/w9_p5.json").exists());
+    assert!(!tmp.path().join("state/vega/gate/hc-743131.json").exists());
     let bd = log(tmp.path(), "bd");
     assert!(bd.contains("update gate-1 --set-metadata verdict=fail --append-notes src/a.rs:1 code/2 0: add a test"), "{bd}");
     assert!(
         bd.contains("close gate-1 --reason fail by codex/m-codex (1 findings), head 0123456"),
         "{bd}"
     );
-    let vega = log(tmp.path(), "vega");
+    let hc = log(tmp.path(), "hc");
     assert!(
-        vega.contains("post send --from-tool vega-gate w1:p1 gate fail for feat/login@0123456 (codex/m-codex), 1 findings\n- src/a.rs:1 code/2 0: add a test\nNext: fix the findings, commit, then push again."),
-        "{vega}"
+        hc.contains("send t1 gate fail for feat/login@0123456 (codex/m-codex), 1 findings\n- src/a.rs:1 code/2 0: add a test\nNext: fix the findings, commit, then push again."),
+        "{hc}"
     );
 }
 
@@ -475,7 +447,7 @@ fn a_missing_harness_is_skipped_with_a_hint() {
         common::script(&bin, k, "exit 0\n");
     }
     let path = bin.to_str().unwrap();
-    let env = [("HERDR_PANE_ID", "w1:p1"), ("VEGA_GATE_HARNESS_PATH", path)];
+    let env = [("HC_TERMINAL_ID", "t1"), ("VEGA_GATE_HARNESS_PATH", path)];
     let o = run(&work, tmp.path(), &env, &["start"]);
     let s = out(&o);
     assert!(o.status.success(), "{s}");
@@ -484,7 +456,12 @@ fn a_missing_harness_is_skipped_with_a_hint() {
         "{s}"
     );
     assert!(s.contains("(pi m-xai)"), "{s}");
-    assert!(!log(tmp.path(), "vega").contains("--kind codex"));
+    let spawns = spawns(tmp.path());
+    assert_eq!(spawns.len(), 1, "{spawns:?}");
+    assert!(
+        spawns[0].contains("env VEGA_GATE_ROLE=reviewer pi"),
+        "{spawns:?}"
+    );
 }
 
 #[test]
@@ -492,11 +469,11 @@ fn a_failed_spawn_falls_through_and_the_last_one_shows_its_cause() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     fs::write(tmp.path().join("spawn-fail-codex"), "").unwrap();
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(o.status.success(), "{s}");
     assert!(
-        s.contains("vega gate: reviewer codex did not start (timeout,\"last output: zsh: command not found: codex\""),
+        s.contains("vega gate: reviewer codex did not start (command not found: codex"),
         "{s}"
     );
     assert!(s.contains("(pi m-xai)"), "{s}");
@@ -511,11 +488,11 @@ fn a_failed_spawn_falls_through_and_the_last_one_shows_its_cause() {
     for k in ["codex", "pi"] {
         fs::write(tmp.path().join(format!("spawn-fail-{k}")), "").unwrap();
     }
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(!o.status.success(), "{s}");
     assert!(
-        s.contains("reviewer spawn failed (codex: spawn failed: timeout,"),
+        s.contains("reviewer spawn failed (codex: spawn failed: command not found: codex"),
         "{s}"
     );
     assert!(s.contains("command not found: pi"), "{s}");
@@ -541,7 +518,6 @@ fn hc_start_launches_visible_detached_reviewer_and_keeps_backend() {
     );
     assert!(spawn.contains("--label herdr.space=space-1 -- env VEGA_GATE_ROLE=reviewer codex --no-daemon --dangerously-bypass-approvals-and-sandbox"), "{spawn}");
     assert!(spawn.contains("--label vega.role=gate-reviewer --label vega.review="));
-    assert!(!log(tmp.path(), "vega").contains("mux spawn"));
     let state: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(tmp.path().join("state/vega/gate/hc-743131.json")).unwrap(),
     )
@@ -625,8 +601,6 @@ fn hc_verdict_requires_label_and_ancestry_and_routes_directly_to_hc() {
     assert!(verdict.status.success(), "{}", out(&verdict));
     assert!(out(&verdict).contains("t1 mailed"));
     assert!(log(tmp.path(), "hc").contains("send t1 gate pass"));
-    // Fake post would report success; it must not hide missing hc delivery.
-    assert!(!log(tmp.path(), "vega").contains("post send"));
     assert!(log(tmp.path(), "hc").contains("Next: push again."));
     assert!(log(tmp.path(), "bd").contains("verdict=pass"));
     assert!(!state_file.exists());
@@ -651,15 +625,15 @@ fn hc_verdict_requires_label_and_ancestry_and_routes_directly_to_hc() {
 }
 
 #[test]
-fn hc_replacement_cleans_up_using_recorded_backend() {
+fn hc_replacement_kills_and_removes_the_old_reviewer() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     let o = run(&work, tmp.path(), &[("HC_TERMINAL_ID", "t1")], &["start"]);
     assert!(o.status.success(), "{}", out(&o));
     common::commit(&work, "src/a.rs", "fn a() { 2 }", "second");
     fs::write(tmp.path().join("hc-rm-busy"), "2").unwrap();
-    // A TUI caller retires the old hc review using its stored backend.
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    // Another author terminal retires the old review.
+    let o = run(&work, tmp.path(), &[("HC_TERMINAL_ID", "t2")], &["start"]);
     assert!(o.status.success(), "{}", out(&o));
     let calls = log(tmp.path(), "hc");
     assert!(calls.contains("kill t11"), "{calls}");
@@ -667,7 +641,6 @@ fn hc_replacement_cleans_up_using_recorded_backend() {
         calls.lines().filter(|l| l.contains("rm t11")).count() >= 3,
         "{calls}"
     );
-    assert!(!log(tmp.path(), "herdr").contains("pane close t11"));
 }
 
 #[test]
@@ -756,7 +729,7 @@ fn two_abandons_fail_open_and_name_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     two_abandons(tmp.path());
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(s.contains("review abandoned twice for"), "{s}");
     assert!(s.contains("vega gate start --retry"), "{s}");
@@ -768,12 +741,7 @@ fn retry_ignores_earlier_abandons_and_marks_the_new_bead() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
     two_abandons(tmp.path());
-    let o = run(
-        &work,
-        tmp.path(),
-        &[("HERDR_PANE_ID", "w1:p1")],
-        &["start", "--retry"],
-    );
+    let o = run(&work, tmp.path(), &AUTHOR, &["start", "--retry"]);
     let s = out(&o);
     assert!(o.status.success(), "{s}");
     assert!(!s.contains("abandoned twice"), "{s}");
@@ -801,7 +769,7 @@ fn only_abandons_after_the_latest_retry_count() {
             {"id":"gate-3","status":"closed","metadata":{"verdict":"abandoned","abandons_before_retry":"2"}}]"#,
     )
     .unwrap();
-    let o = run(&work, tmp.path(), &[("HERDR_PANE_ID", "w1:p1")], &["start"]);
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
     let s = out(&o);
     assert!(!s.contains("abandoned twice"), "{s}");
     assert!(s.contains("review running in tab"), "{s}");
@@ -813,4 +781,36 @@ fn check_rejects_retry() {
     let work = feature(tmp.path());
     let o = run(&work, tmp.path(), &[], &["check", "--retry"]);
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn records_of_the_removed_tui_are_stale_and_never_acted_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = feature(tmp.path());
+    let dir = tmp.path().join("state/vega/gate");
+    fs::create_dir_all(&dir).unwrap();
+    let clone = tmp.path().join("cache/vega/gate/clones/old");
+    fs::create_dir_all(&clone).unwrap();
+    let mut old = serde_json::json!({
+        "pane": "w9:p5", "repo": work, "branch": "feat/login", "target": "origin/HEAD",
+        "head": git(&work, &["rev-parse", "HEAD"]), "base": "abc", "keys": ["k"],
+        "beads": ["gate-9"], "review": "r", "author_pane": "w1:p1", "clone": clone,
+        "work": tmp.path().join("cache/vega/gate/old"), "kind": "codex", "model": "m-codex",
+        "tab": "gate-feat-login", "started_at": 1, "timeout_secs": 1200
+    });
+    fs::write(dir.join("w9_p5.json"), old.to_string()).unwrap();
+    old["backend"] = "herdr".into();
+    old["pane"] = "w9:p6".into();
+    fs::write(dir.join("w9_p6.json"), old.to_string()).unwrap();
+    let home = run(&work, tmp.path(), &AUTHOR, &[]);
+    assert!(home.status.success(), "{}", out(&home));
+    assert!(!out(&home).contains("w9:p"), "{}", out(&home));
+    let o = run(&work, tmp.path(), &AUTHOR, &["start"]);
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(out(&o).contains("review running in tab"), "{}", out(&o));
+    let hc = log(tmp.path(), "hc");
+    assert!(!hc.contains("w9:p"), "{hc}");
+    assert!(clone.exists());
+    let bd = log(tmp.path(), "bd");
+    assert!(!bd.contains("gate-9"), "{bd}");
 }

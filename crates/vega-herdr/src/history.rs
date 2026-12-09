@@ -32,25 +32,10 @@ pub fn event(host: &str, kind: &str, data: Value) -> Value {
         std::process::id(),
         SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
-    let caller = std::env::var("HERDR_PANE_ID")
-        .ok()
-        .filter(|p| !p.is_empty());
-    let pane = data
-        .get("pane")
-        .cloned()
-        .or_else(|| caller.clone().map(Value::String));
-    // A daemon may inherit harness variables from whoever installed it. They
-    // identify an event only when its pane is explicitly the caller's pane.
-    let session = data.get("session").cloned().or_else(|| {
-        let caller = caller.as_deref()?;
-        if pane.as_ref().and_then(Value::as_str) != Some(caller) {
-            return None;
-        }
-        std::env::var("CODEX_THREAD_ID")
-            .or_else(|_| std::env::var("CLAUDE_CODE_SESSION_ID"))
-            .ok()
-            .map(Value::String)
-    });
+    // A daemon may inherit harness variables from whoever installed it, so
+    // pane and session come from the event data only.
+    let pane = data.get("pane").cloned();
+    let session = data.get("session").cloned();
     json!({"schema":1,"id":id,"ts":ts.as_millis() as u64,"host":host,"kind":kind,
         "project":data.get("project"),"bead":data.get("bead"),"pane":pane,"session":session,"data":data})
 }

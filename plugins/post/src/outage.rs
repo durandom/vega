@@ -76,7 +76,7 @@ fn open(notes: &[Note]) -> bool {
         .any(|n| n.cause.as_deref() == Some(CAUSE) && n.resolved.is_none())
 }
 
-/// Tells the human the broker is away: a herdr toast plus a host note (the
+/// Tells the human the broker is away: a host note (the
 /// vega UAC's badge), once per outage, also across a vegad restart.
 pub fn noted(url: &str) {
     if Store::local().is_some_and(|s| open(&s.list())) {

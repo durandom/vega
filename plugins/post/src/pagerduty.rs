@@ -424,17 +424,12 @@ fn discover() -> Result<Ownership, String> {
         },
     ));
     let inventory = crate::terminals::Inventory::read();
-    if inventory.herdr.is_err() && inventory.hc.is_err() {
+    if inventory.hc.is_err() {
         return Err("cannot enumerate local agents for PagerDuty ownership".into());
     }
-    if inventory.herdr.as_ref().is_ok_and(|a| !a.is_empty()) && inventory.workspace_error.is_some()
-    {
-        return Err("cannot enumerate local workspaces for PagerDuty ownership".into());
-    }
     let agents = serde_json::json!({"result":{"agents":inventory.agents()}});
-    let workspaces = serde_json::json!({"result":{"workspaces":inventory.workspaces}});
     locations.extend(
-        agent_projects(&agents, &workspaces)
+        agent_projects(&agents)
             .into_iter()
             .map(OwnershipLocation::from),
     );
@@ -534,23 +529,18 @@ fn read_ownership<T: Into<OwnershipLocation>>(
     out
 }
 
-fn agent_projects(agents: &Value, workspaces: &Value) -> Vec<String> {
+fn agent_projects(agents: &Value) -> Vec<String> {
     agents["result"]["agents"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|a| {
-            let ws = workspaces["result"]["workspaces"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|w| w["workspace_id"] == a["workspace_id"]);
             let cwd = a["cwd"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .or_else(|| a["repo_key"].as_str())
                 .unwrap_or_default();
-            let path = vega_herdr::project::metadata_path(ws, cwd);
+            let path = vega_herdr::project::metadata_path(None, cwd);
             (!path.as_os_str().is_empty()).then(|| path.display().to_string())
         })
         .collect()

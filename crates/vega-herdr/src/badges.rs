@@ -82,8 +82,8 @@ impl Badges {
         self.after(&s.uac_name(), s)
     }
 
-    /// `herdr pane report-metadata` args for the UAC pane's sidebar tokens,
-    /// one per topic so a herdr `[ui.sidebar.agents]` row can colour each
+    /// `--token` / `--clear-token` args for the UAC terminal's sidebar tokens,
+    /// one per topic so a sidebar row can colour each
     /// (docs/design/theme-symbols.md): `uac=<atom> UAC` always, `notes`,
     /// `decisions`, `waiting` as `<symbol> <count>`, a zero one cleared.
     pub fn uac_tokens(&self, s: &Symbols) -> Vec<String> {

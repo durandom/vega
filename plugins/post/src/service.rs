@@ -2,11 +2,10 @@
 //! start|stop|status|install|uninstall`, the lock that keeps one relay per
 //! host, and the in-place upgrade (the relay execs a replaced binary).
 //!
-//! herdr starts vegad (plugin vega.vegad, a `[[startup]]` hook running
-//! `relay start`); vegad runs detached in its own session and outlives the
-//! hook and the herdr server. The herdr-app vega mod runs the idempotent
-//! starter on its host and, via `hc exec`, on connected hc machines. No login
-//! job exists (vega-0h4c.42); `relay install` removes an old one.
+//! vegad runs detached in its own session and outlives its starter. The
+//! herdr-app vega mod runs the idempotent starter (`relay start`) on its host
+//! and, via `hc exec`, on connected hc machines. No login job exists
+//! (vega-0h4c.42); `relay install` removes an old one.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -27,26 +26,18 @@ const LABEL: &str = "vega.post-relay";
 const UNIT: &str = "vega-post-relay.service";
 const LOGIN_LABEL: &str = "vega.vegad-start";
 const LOGIN_UNIT: &str = "vega-vegad-start.service";
-const PLUGIN_ID: &str = "vega.vegad";
 /// Env vegad keeps from the installing shell, if set there (`vegad.env`).
 /// `DOLT_REMOTE_USER` is the beads sync's remote user (no secret; the password stays with the
 /// dolt server).
-const PINNED_ENV: [&str; 5] = [
+const PINNED_ENV: [&str; 4] = [
     "VEGA_NATS_URL",
     "VEGA_NATS_NKEY",
     "VEGA_POST_HOST",
-    "HERDR_SOCKET_PATH",
     "DOLT_REMOTE_USER",
 ];
-/// Env of the starting pane or plugin command that vegad must not inherit.
-const PANE_ENV: [&str; 4] = [
-    "HERDR_PANE_ID",
-    "HERDR_TAB_ID",
-    "HERDR_WORKSPACE_ID",
-    "HERDR_ENV",
-];
+/// Env of the starting terminal that vegad must not inherit.
 fn terminal_env(key: &str) -> bool {
-    PANE_ENV.contains(&key) || key.starts_with("HERDR_PLUGIN_") || key.starts_with("HC_")
+    key.starts_with("HC_")
 }
 
 /// The lock's fd, passed across exec by an upgrading vegad.
@@ -445,29 +436,16 @@ fn is_shims(d: &Path) -> bool {
     d.to_string_lossy().contains("/vega/shims")
 }
 
-/// vegad's PATH: its own directory, herdr's, vega's, then the starter's
-/// PATH without the agent shims, then the system directories.
-fn daemon_path(exe: &Path, inherited: &str, herdr_bin: Option<&str>) -> String {
-    daemon_path_with(exe, inherited, herdr_bin, [dir_of("herdr"), dir_of("vega")])
+/// vegad's PATH: its own directory, vega's, then the starter's PATH without
+/// the agent shims, then the system directories.
+fn daemon_path(exe: &Path, inherited: &str) -> String {
+    daemon_path_with(exe, inherited, dir_of("vega"))
 }
 
 // Keep host discovery at the boundary so PATH assembly can be tested in isolation.
-fn daemon_path_with(
-    exe: &Path,
-    inherited: &str,
-    herdr_bin: Option<&str>,
-    discovered: [Option<String>; 2],
-) -> String {
-    let [herdr_dir, vega_dir] = discovered;
+fn daemon_path_with(exe: &Path, inherited: &str, vega_dir: Option<String>) -> String {
     let mut dirs: Vec<String> = Vec::new();
-    let first = [
-        exe.parent().map(|p| p.display().to_string()),
-        herdr_bin
-            .and_then(|b| Path::new(b).parent())
-            .map(|p| p.display().to_string()),
-        herdr_dir,
-        vega_dir,
-    ];
+    let first = [exe.parent().map(|p| p.display().to_string()), vega_dir];
     let rest = env::split_paths(inherited)
         .filter(|d| !is_shims(d) && !d.as_os_str().is_empty())
         .map(|d| d.display().to_string());
@@ -481,8 +459,8 @@ fn daemon_path_with(
 }
 
 /// Spawns `exe relay` detached: own session, stdin from /dev/null, output
-/// appended to the log. herdr reads a hook's pipes to EOF, so vegad must not
-/// keep them.
+/// appended to the log. A starter may read its pipes to EOF, so vegad must
+/// not keep them.
 fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
     let log = log_path()?;
     if let Some(d) = log.parent() {
@@ -504,11 +482,7 @@ fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
         .stderr(err)
         .env(
             "PATH",
-            daemon_path(
-                exe,
-                &env::var("PATH").unwrap_or_default(),
-                env::var("HERDR_BIN_PATH").ok().as_deref(),
-            ),
+            daemon_path(exe, &env::var("PATH").unwrap_or_default()),
         );
     for (k, _) in env::vars().filter(|(k, _)| terminal_env(k)) {
         cmd.env_remove(k);
@@ -539,8 +513,8 @@ fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
     })
 }
 
-/// `relay start`: starts vegad unless one runs. Idempotent; herdr's startup
-/// hook and the inbox call it.
+/// `relay start`: starts vegad unless one runs. Idempotent; the herdr-app
+/// vega mod and the inbox call it.
 pub fn start() -> Result<(), Failure> {
     load_env_file();
     if let Some(pid) = lock_holder() {
@@ -729,29 +703,9 @@ fn remove_legacy_unit() -> Result<Option<PathBuf>, Failure> {
     Ok(Some(unit))
 }
 
-/// Name of the toolbox container we run in, from `/run/.containerenv`.
-/// None on the host and in non-toolbox containers.
-fn toolbox_name() -> Option<String> {
-    if !Path::new("/run/.toolboxenv").exists() {
-        return None;
-    }
-    parse_container_name(&fs::read_to_string("/run/.containerenv").ok()?)
-}
-
-fn parse_container_name(containerenv: &str) -> Option<String> {
-    containerenv
-        .lines()
-        .find_map(|l| l.strip_prefix("name=\""))
-        .and_then(|v| v.strip_suffix('"'))
-        .filter(|n| !n.is_empty())
-        .map(String::from)
-}
-
 /// The installed binary (the one updates replace) and the env to pin.
 struct Plan {
     exe: PathBuf,
-    /// Toolbox container to run the relay in; herdr's hook runs on the host.
-    container: Option<String>,
     env: Vec<(String, String)>,
 }
 
@@ -759,7 +713,7 @@ fn plan() -> Result<Plan, Failure> {
     let exe = env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| Failure::new("no_exe", e.to_string(), "run the installed vega-post"))?;
-    // herdr's hook must run the binary that updates replace in place: the
+    // vegad must be the binary that updates replace in place: the
     // `vega-post` on PATH, never a build output or a copy elsewhere.
     let on_path =
         dir_of("vega-post").and_then(|d| Path::new(&d).join("vega-post").canonicalize().ok());
@@ -788,63 +742,7 @@ fn plan() -> Result<Plan, Failure> {
     // Always pin the resolved identity, including an existing vegad.env pin.
     env.retain(|(k, _)| k != "VEGA_POST_HOST");
     env.push(("VEGA_POST_HOST".into(), host()));
-    Ok(Plan {
-        exe,
-        container: toolbox_name(),
-        env,
-    })
-}
-
-/// The startup hook's manifest: `relay start` with this binary's absolute
-/// path, so herdr's PATH does not matter. Built in a toolbox, the binary needs
-/// the toolbox glibc, not the host's: the hook (host side) enters the container.
-fn manifest(exe: &str, container: Option<&str>) -> String {
-    let command = match container {
-        Some(c) => format!("\"/usr/bin/toolbox\", \"run\", \"-c\", \"{c}\", \"{exe}\""),
-        None => format!("\"{exe}\""),
-    };
-    format!(
-        "# Generated by `vega post relay install`: starts vegad with herdr.\nid = \"{PLUGIN_ID}\"\nname = \"vegad\"\nversion = \"0.2.0\"\nmin_herdr_version = \"0.9.0\"\ndescription = \"Starts vega's per-machine daemon (vegad) when herdr starts\"\nplatforms = [\"linux\", \"macos\"]\n\n[[startup]]\ncommand = [{command}, \"relay\", \"start\"]\n"
-    )
-}
-
-fn plugin_dir() -> Result<PathBuf, Failure> {
-    let data = env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(home()?.join(".local/share"));
-    Ok(data.join("vega/herdr-plugin"))
-}
-
-/// Writes plugin vega.vegad and links it once. herdr re-reads a linked
-/// manifest from disk, so a rewrite needs no new link.
-fn link_herdr_plugin(exe: &str, container: Option<&str>) -> String {
-    if dir_of("herdr").is_none() {
-        return "skipped (herdr not installed)".into();
-    }
-    let Ok(dir) = plugin_dir() else {
-        return "skipped (no HOME)".into();
-    };
-    if fs::create_dir_all(&dir).is_err()
-        || fs::write(dir.join("herdr-plugin.toml"), manifest(exe, container)).is_err()
-    {
-        return format!(
-            "skipped (cannot write {})",
-            collapse_home(&dir.display().to_string())
-        );
-    }
-    let (ok, list) = run("herdr", &["plugin", "list"]);
-    if !ok {
-        return "skipped (herdr not reachable)".into();
-    }
-    if list.contains(PLUGIN_ID) {
-        return format!("{PLUGIN_ID} linked (manifest updated)");
-    }
-    match run("herdr", &["plugin", "link", &dir.display().to_string()]) {
-        (true, _) => format!("{PLUGIN_ID} linked (starts vegad with herdr)"),
-        (false, out) => format!("link failed: {}", out.lines().next().unwrap_or("")),
-    }
+    Ok(Plan { exe, env })
 }
 
 fn write_env_file(env: &[(String, String)]) -> Result<PathBuf, Failure> {
@@ -964,8 +862,8 @@ fn host_warning(resolved: &str, known: bool) -> Option<String> {
     })
 }
 
-/// `relay install`: migrates from a launchd / systemd unit, pins the env,
-/// links herdr's startup hook and starts vegad. Idempotent.
+/// `relay install`: migrates from a launchd / systemd unit, pins the env
+/// and starts vegad. Idempotent.
 pub fn install() -> Result<(), Failure> {
     let p = plan()?;
     if let Some(warning) = install_host_warning()? {
@@ -982,17 +880,10 @@ pub fn install() -> Result<(), Failure> {
     load_env_file();
     let exe = p.exe.display().to_string();
     println!("exe: {}", collapse_home(&exe));
-    if let Some(c) = &p.container {
-        println!("container: {c} (herdr's hook runs the relay via `toolbox run`)");
-    }
     println!("env: {}", collapse_home(&envf.display().to_string()));
     for (k, v) in &p.env {
         println!("  {k}={}", cell(v));
     }
-    println!(
-        "herdr_plugin: {}",
-        link_herdr_plugin(&exe, p.container.as_deref())
-    );
     match lock_holder() {
         Some(pid) => println!("relay: running (pid {pid})"),
         None => start_exe(&p.exe)?,
@@ -1006,8 +897,7 @@ pub fn install() -> Result<(), Failure> {
     Ok(())
 }
 
-/// `relay uninstall`: stops vegad, unlinks the startup hook, removes a
-/// legacy unit and the env file.
+/// `relay uninstall`: stops vegad, removes a legacy unit and the env file.
 pub fn uninstall() -> Result<(), Failure> {
     load_env_file();
     remove_login()?;
@@ -1024,18 +914,6 @@ pub fn uninstall() -> Result<(), Failure> {
         }
         None => println!("relay: not running"),
     }
-    let (ok, list) = run("herdr", &["plugin", "list"]);
-    let plugin = if !ok {
-        "skipped (herdr not reachable)".to_string()
-    } else if !list.contains(PLUGIN_ID) {
-        "not linked".to_string()
-    } else {
-        match run("herdr", &["plugin", "unlink", PLUGIN_ID]) {
-            (true, _) => format!("{PLUGIN_ID} unlinked"),
-            (false, out) => format!("unlink failed: {}", out.lines().next().unwrap_or("")),
-        }
-    };
-    println!("herdr_plugin: {plugin}");
     if let Ok(p) = env_file() {
         if fs::remove_file(&p).is_ok() {
             println!("env: {} (removed)", collapse_home(&p.display().to_string()));
@@ -1345,8 +1223,8 @@ case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" &
             env::remove_var("FAIL_BOOTOUT");
         }
         fs::remove_file(&mac).unwrap();
-        // Real planning and hook selection still work on a herdr-less host, and write no job.
-        let planned = plan().expect("planning must not require herdr");
+        // Real planning writes no job.
+        let planned = plan().expect("planning must work");
         assert!(planned.env.contains(&("VEGA_POST_HOST".into(), host())));
         assert!(!mac.exists() && !linux.exists());
     }
@@ -1359,19 +1237,17 @@ case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" &
     }
 
     #[test]
-    fn daemon_drops_terminal_context_but_keeps_tui_socket() {
+    fn daemon_drops_terminal_context() {
         for key in [
             "HC_TERMINAL_ID",
             "HC_TERMINAL_SOCKET",
             "HC_SCOPE",
             "HC_SESSION",
             "HC_FUTURE",
-            "HERDR_PANE_ID",
-            "HERDR_PLUGIN_CONTEXT_JSON",
         ] {
             assert!(terminal_env(key), "{key}");
         }
-        for key in ["PATH", "HERDR_SOCKET_PATH", "VEGA_POST_HOST"] {
+        for key in ["PATH", "VEGA_POST_HOST"] {
             assert!(!terminal_env(key), "{key}");
         }
     }
@@ -1474,12 +1350,12 @@ case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" &
 
     #[test]
     fn env_file_keeps_only_pinned_keys() {
-        let t = "# c\nVEGA_NATS_URL=nats://a:4222\nPATH=/evil\nHERDR_SOCKET_PATH=/s/herdr.sock\nbad line\n";
+        let t = "# c\nVEGA_NATS_URL=nats://a:4222\nPATH=/evil\nDOLT_REMOTE_USER=u\nbad line\n";
         assert_eq!(
             parse_env(t),
             vec![
                 ("VEGA_NATS_URL".into(), "nats://a:4222".into()),
-                ("HERDR_SOCKET_PATH".into(), "/s/herdr.sock".into()),
+                ("DOLT_REMOTE_USER".into(), "u".into()),
             ]
         );
     }
@@ -1489,10 +1365,9 @@ case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" &
         let p = daemon_path_with(
             Path::new("/home/u/.local/bin/vega-post"),
             "/home/u/.local/share/vega/shims:/opt/x:/home/u/.local/bin:/usr/bin",
-            Some("/opt/herdr/bin/herdr"),
-            [None, Some("/home/u/.local/bin".into())],
+            Some("/opt/vega/bin".into()),
         );
-        assert!(p.starts_with("/home/u/.local/bin:/opt/herdr/bin:"), "{p}");
+        assert!(p.starts_with("/home/u/.local/bin:/opt/vega/bin:"), "{p}");
         assert!(!p.contains("shims"), "{p}");
         assert_eq!(p.matches("/home/u/.local/bin").count(), 1, "{p}");
         assert!(p.contains("/opt/x") && p.ends_with("/sbin"), "{p}");
@@ -1503,40 +1378,12 @@ case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" &
         let p = daemon_path_with(
             Path::new("/home/u/.local/bin/vega-post"),
             "/home/u/.local/share/vega/shims:/opt/mise/shims:/usr/bin",
-            None,
-            [Some("/opt/mise/shims".into()), None],
+            Some("/opt/mise/shims".into()),
         );
         assert_eq!(
             p,
             "/home/u/.local/bin:/opt/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin"
         );
-    }
-
-    #[test]
-    fn manifest_starts_the_relay_with_an_absolute_path() {
-        let m = manifest("/home/u/.local/bin/vega-post", None);
-        assert!(m.contains("id = \"vega.vegad\""));
-        assert!(m.contains(
-            "[[startup]]\ncommand = [\"/home/u/.local/bin/vega-post\", \"relay\", \"start\"]"
-        ));
-    }
-
-    #[test]
-    fn container_name_parsed_from_containerenv() {
-        let env = "engine=\"podman-5\"\nname=\"fedora-toolbox-44\"\nid=\"abc\"\n";
-        assert_eq!(
-            parse_container_name(env).as_deref(),
-            Some("fedora-toolbox-44")
-        );
-        assert_eq!(parse_container_name("engine=\"x\"\n"), None);
-    }
-
-    #[test]
-    fn manifest_runs_the_relay_in_the_toolbox_container() {
-        let m = manifest("/home/u/.local/bin/vega-post", Some("tb"));
-        assert!(m.contains(
-            "command = [\"/usr/bin/toolbox\", \"run\", \"-c\", \"tb\", \"/home/u/.local/bin/vega-post\", \"relay\", \"start\"]"
-        ));
     }
 
     #[test]

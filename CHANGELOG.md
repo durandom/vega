@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 327 · 2026-12-09
+
+- migration: The legacy herdr TUI backend is removed; vega drives hc and herdr-app only.
+  `w1:p2` / `herdr:` addresses, `HERDR_PANE_ID`, `vega mux --backend herdr`, the `herdr` shim,
+  the herdr plugin startup hook and the `herdr` theme adapter are gone. Stored rows of that
+  backend are read as stale. Commands that had only a TUI implementation now say so instead
+  of calling herdr: `vega uac land`, `vega uac prune`, the notify `toast` channel (set
+  another channel in notify.toml), `vega mux spawn --at split|workspace`.
+
 ## 326 · 2026-12-08
 
 - feature: Cmd-K console + adds independent machine shells; tabs are rediscovered
