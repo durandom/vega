@@ -15,6 +15,7 @@ pub(super) struct Stream {
     stderr: Arc<Mutex<Vec<u8>>>,
     seq: u64,
     synced: bool,
+    pending: Option<Event>,
     terminals: BTreeMap<String, Value>,
 }
 
@@ -76,6 +77,7 @@ impl Stream {
             stderr: tail,
             seq: 0,
             synced: false,
+            pending: None,
             terminals: BTreeMap::new(),
         })
     }
@@ -109,7 +111,7 @@ impl Stream {
             )?;
             return self.snapshot(&result).map(Some);
         }
-        // hc sends a raw fresh snapshot after missed, without an RPC envelope.
+        // Also accept a separately delivered snapshot from compatible transports.
         if v.get("terminals").is_some() {
             return self.snapshot(&v).map(Some);
         }
@@ -117,6 +119,11 @@ impl Stream {
             Some("heartbeat") => return Ok(Some(Event::Heartbeat)),
             Some("missed") => {
                 self.terminals.clear();
+                // hc 0.1.19's missed notification carries the replacement
+                // snapshot itself. Expose both facts in the typed stream.
+                if v["params"].get("terminals").is_some() {
+                    self.pending = Some(self.snapshot(&v["params"])?);
+                }
                 return Ok(Some(Event::Missed));
             }
             Some("snapshot") => return self.snapshot(&v["params"]).map(Some),
@@ -139,7 +146,7 @@ impl Stream {
         let kind = e["type"]
             .as_str()
             .ok_or_else(|| bad("event without type"))?;
-        if matches!(kind, "removed" | "lost") {
+        if kind == "removed" {
             self.terminals.remove(address);
             return Ok(Some(Event::Removed(id)));
         }
@@ -150,7 +157,15 @@ impl Stream {
         }
         if !matches!(
             kind,
-            "finished" | "status" | "turn" | "title" | "labels" | "keep" | "size"
+            "finished"
+                | "lost"
+                | "foreground"
+                | "status"
+                | "turn"
+                | "title"
+                | "labels"
+                | "keep"
+                | "size"
         ) {
             return Ok(None);
         }
@@ -158,15 +173,32 @@ impl Stream {
             // No partial terminal escapes after a missed snapshot.
             return Ok(None);
         };
-        let data = e["data"]
-            .as_object()
-            .ok_or_else(|| bad("terminal event has no data"))?;
-        for (k, v) in data {
-            raw[k] = v.clone();
+        if kind == "foreground" {
+            raw["foreground"] = e["data"].clone();
+        } else {
+            let data = e["data"]
+                .as_object()
+                .ok_or_else(|| bad("terminal event has no data"))?;
+            for (k, v) in data {
+                // A turn's state is the agent's word, not live/finished.
+                if kind == "turn" && k == "state" {
+                    continue;
+                }
+                raw[k] = v.clone();
+            }
         }
-        if kind == "finished" {
-            raw["state"] = "finished".into();
+        if matches!(kind, "finished" | "lost") {
+            raw["state"] = if kind == "finished" {
+                "finished"
+            } else {
+                "live"
+            }
+            .into();
             raw["status"] = Value::Null;
+            raw["foreground"] = Value::Null;
+            if kind == "lost" {
+                raw["pid"] = Value::Null;
+            }
         }
         let t = terminal(raw)?;
         Ok(Some(if kind == "finished" {
@@ -179,6 +211,9 @@ impl Stream {
 
 impl Events for Stream {
     fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Failure> {
+        if let Some(event) = self.pending.take() {
+            return Ok(Some(event));
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let line = match self

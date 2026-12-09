@@ -88,9 +88,21 @@ fn contract() {
     assert!(
         matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().status == Status::Working)
     );
-    assert!(matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().turn == 6));
+    assert!(
+        matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().status == Status::Done)
+    );
+    assert!(
+        matches!(next(&mut stream), Event::Changed(t) if t.agent.as_ref().unwrap().turn == 6 && t.state == State::Live)
+    );
     assert!(matches!(next(&mut stream), Event::Changed(t) if t.title == "new title"));
     assert!(matches!(next(&mut stream), Event::Changed(t) if t.meta["vega.group"] == "updated"));
+    assert!(
+        matches!(next(&mut stream), Event::Changed(t) if t.cwd == "/new-folder" && t.pids == [123,789])
+    );
+    assert!(
+        matches!(next(&mut stream), Event::Changed(t) if t.state == State::Live && t.pids.is_empty() && t.foreground.is_none())
+    );
+    assert!(matches!(next(&mut stream), Event::Created(t) if t.id == id));
     assert!(
         matches!(next(&mut stream), Event::Finished(t) if t.state == State::Finished {exit_code:Some(3)})
     );
@@ -142,22 +154,26 @@ import json,sys,os,time,base64
 assert sys.argv[1:]==['connect']
 r=json.loads(sys.stdin.readline()); m=r['method'];p=r['params']
 with open(os.environ['VEGA_MUX_LOG'],'a') as f:f.write(json.dumps(r)+'\n')
-t={'address':'io/t7','name':'worker','labels':{'vega.harness':'codex'},'state':'live','argv':['codex'],'cwd':'/repo','created_ms':0,'screen':'exact','cols':80,'rows':24,'status':{'app':'codex','state':'idle'},'turn':5}
+t={'address':'io/t7','name':'worker','labels':{'vega.harness':'codex'},'state':'live','argv':['codex'],'cwd':'/repo','created_ms':0,'screen':'exact','cols':80,'rows':24,'status':{'app':'codex','state':'idle'},'turn':5,'pid':123}
 def reply(v):print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
 def event(n,k,data={},terminal='io/t7'):print(json.dumps({'method':'event','params':{'seq':n,'terminal':terminal,'type':k,'data':data}}),flush=True)
 if m=='events.subscribe':
  reply({'seq':10,'terminals':[dict(t,address='t1'),t]})
  event(10,'status',{'status':{'app':'codex','state':'blocked'}})
  event(11,'status',{'status':{'app':'codex','state':'working'}})
- event(12,'turn',{'turn':6})
- event(13,'title',{'title':'new title'})
- event(14,'labels',{'labels':{'vega.group':'updated'}})
- event(15,'finished',{'exit_code':3})
- event(16,'removed')
- print(json.dumps({'method':'missed','params':{}}),flush=True)
- print(json.dumps({'seq':20,'terminals':[t]}),flush=True)
- event(19,'status',{'status':{'app':'codex','state':'blocked'}})
- event(21,'created',dict(t,address='t8'),terminal='t8')
+ # Shapes from hc v0.1.19 events.rs, viewers.rs, runtime.rs, foreground.rs.
+ event(12,'status',{'status':{'app':'codex','state':'done'}})
+ event(13,'turn',{'turn':6,'state':'done'})
+ event(14,'title',{'title':'new title'})
+ event(15,'labels',{'labels':{'vega.group':'updated'}})
+ event(16,'foreground',{'pid':789,'name':'codex','argv':['codex'],'cwd':'/new-folder'})
+ event(17,'lost',{'exit_code':None,'reason':'holder_lost','signal':None,'finished_ms':None})
+ event(18,'restarted',t)
+ event(19,'finished',{'exit_code':3})
+ event(20,'removed')
+ print(json.dumps({'method':'missed','params':{'seq':30,'terminals':[t]}}),flush=True)
+ event(29,'status',{'status':{'app':'codex','state':'blocked'}})
+ event(31,'created',dict(t,address='t8'),terminal='t8')
  print(json.dumps({'method':'heartbeat','params':{}}),flush=True)
  time.sleep(10);sys.exit()
 elif m=='machine.list': reply({'machines':[{'name':'io','target':'user@io','host':'io','via':False,'state':'connected','id':'core1','version':'0.1.19'}]})
