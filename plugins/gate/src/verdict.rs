@@ -1,7 +1,5 @@
 //! `vega gate verdict pass|fail [--findings <jsonl>]` (gate.md section 5).
 
-use std::time::Duration;
-
 use crate::terminal;
 use serde_json::Value;
 use vega_herdr::pane::Backend;
@@ -89,7 +87,7 @@ pub fn authorize() -> Result<Review, String> {
         return refuse("terminal backend differs from review");
     }
     let info = terminal::get(&pane)?;
-    if info["labels"]["vega.review"].as_str() == Some(&r.review) {
+    if info.meta.get("vega.review") == Some(&r.review) {
         Ok(r)
     } else {
         refuse("terminal review label differs from state")
@@ -137,13 +135,11 @@ pub fn give(pass: bool, findings: &[Finding], r: &Review) -> Result<Vec<String>,
     let text = mail_text(pass, r, findings, start::is_sentinel(&r.author_pane));
     // Keep direct hc delivery until hc offers an atomic idle-or-done guard
     // (vega-0h4c.17); direct hc send proves synchronous delivery.
-    let mailed = !r.author_pane.is_empty()
-        && vega_herdr::hc_on(
-            None,
-            &["send", &r.author_pane, &text],
-            Some(Duration::from_secs(15)),
-        )
-        .is_ok();
+    let mailed = terminal::id(&r.author_pane).is_some_and(|id| {
+        vega_herdr::mux::current()
+            .and_then(|mux| mux.send(&id, &text, vega_herdr::mux::Guard::None))
+            .is_ok()
+    });
     start::cleanup_detached(r);
     // A replacing start may now close this finished pane immediately: all
     // verdict side effects, including author mail, are complete.

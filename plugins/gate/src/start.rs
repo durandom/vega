@@ -300,29 +300,35 @@ fn capacity_thin(kind: &str, args: &[String]) -> bool {
 
 /// The reviewer terminal is alive.
 pub fn pane_alive(r: &Review) -> bool {
-    terminal::get(&r.pane).is_ok_and(|v| v["state"] == "live")
+    terminal::get(&r.pane).is_ok_and(|v| v.state == vega_herdr::mux::State::Live)
 }
 
 /// Removes a review's clone, rubric export and state file now; closes its
 /// pane when asked. Only paths under the gate's cache dir are removed.
 pub fn cleanup(r: &Review, close_pane: bool) {
-    if close_pane {
-        let _ = vega_herdr::hc_on(None, &["kill", &r.pane], Some(Duration::from_secs(5)));
-    }
-    // Killing one's own terminal can return before the core publishes
-    // its finished state. Retry only that transition, never other errors.
-    for _ in 0..50 {
-        match vega_herdr::hc_on(None, &["rm", &r.pane], Some(Duration::from_secs(5))) {
-            Err(e) if e.code == "hc_live" => std::thread::sleep(Duration::from_millis(100)),
-            _ => break,
-        }
-    }
+    close_terminal(&r.pane, close_pane);
     for p in [&r.clone, &r.work] {
         if p.starts_with(cache_dir()) && p != &cache_dir() {
             let _ = fs::remove_dir_all(p);
         }
     }
     state::remove(&r.pane);
+}
+
+/// Internal detached helper: terminal operations remain behind Mux after the caller exits.
+pub fn close_terminal(pane: &str, close_pane: bool) {
+    if let (Ok(mux), Some(id)) = (vega_herdr::mux::current(), terminal::id(pane)) {
+        if close_pane {
+            let _ = mux.kill(&id);
+        }
+        // Retry only the transition between kill and publication of finished state.
+        for _ in 0..50 {
+            match mux.remove(&id) {
+                Err(e) if e.is_live() => std::thread::sleep(Duration::from_millis(100)),
+                _ => break,
+            }
+        }
+    }
 }
 
 /// The verdict's cleanup: after 5 s remove the clone, rubric export and state
@@ -336,9 +342,13 @@ pub fn cleanup_detached(r: &Review) {
         .map(|p| q(p))
         .collect();
     // Remove first: closing the pane may end this script with it.
+    let gate = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("vega-gate"))
+        .unwrap_or_else(|| PathBuf::from(tool("vega-gate")));
     let close = format!(
-        "{0} kill {1} >/dev/null 2>&1; n=0; until {0} rm {1} >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 50 ] && break; sleep 0.1; done",
-        q(Path::new("hc")),
+        "{} _close-terminal {} >/dev/null 2>&1",
+        q(&gate),
         q(Path::new(&r.pane))
     );
     let script = format!(
@@ -600,8 +610,12 @@ pub fn next_step(author_pane: &str) -> &'static str {
 
 pub fn is_sentinel(pane: &str) -> bool {
     vega_herdr::pane::is_hc_id(pane)
-        && terminal::get(pane)
-            .is_ok_and(|v| v["parent"].is_string() || v["labels"]["vega.role"] == "sentinel")
+        && terminal::get(pane).is_ok_and(|v| {
+            v.parent.is_some()
+                || v.meta
+                    .get("vega.role")
+                    .is_some_and(|role| role == "sentinel")
+        })
 }
 
 fn step_for(sentinel: bool) -> &'static str {
@@ -617,9 +631,17 @@ fn step_for(sentinel: bool) -> &'static str {
 /// the text says how to look.
 pub fn reviewer_state(r: &Review) -> String {
     match terminal::get(&r.pane) {
-        Ok(v) if v["state"] == "live" => match v["status"]["state"].as_str().unwrap_or("unknown") {
+        Ok(v) if v.state == vega_herdr::mux::State::Live => match v
+            .agent
+            .as_ref()
+            .map(|a| a.status.as_str())
+            .unwrap_or("unknown")
+        {
             "blocked" => format!("blocked at a dialog or question: hc read {}", r.pane),
-            "idle" if v["turn"] == 0 || v["first_message"]["sent"] == false => {
+            "idle"
+                if v.agent.as_ref().is_some_and(|a| a.turn == 0)
+                    || v.first_message_sent == Some(false) =>
+            {
                 format!("stuck: idle without taking its prompt: hc read {}", r.pane)
             }
             status => status.to_string(),
@@ -745,7 +767,7 @@ fn make_clone(dir: &Path, clone: &Path, head: &str) -> Result<(), String> {
 /// `launcher` (local hosts that have one, vega-alc) the reviewer's `env VEGA_GATE_ROLE=...
 /// <kind>` command runs inside the toolbox: `<launcher> env ...`.
 #[allow(clippy::too_many_arguments)]
-pub fn hc_spawn_args(
+pub fn spawn_spec(
     tab: &str,
     review: &str,
     kind: &str,
@@ -754,28 +776,22 @@ pub fn hc_spawn_args(
     model: &[String],
     space: Option<&str>,
     launcher: Option<&str>,
-) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "run",
-        "--bg",
-        "--no-parent",
-        "--outlive-parent",
-        "--name",
-        tab,
-        "--cwd",
-        &clone.to_string_lossy(),
-        "--label",
-        "vega.role=gate-reviewer",
-        "--label",
-        &format!("vega.review={review}"),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+) -> vega_herdr::mux::Spawn {
+    let mut spec = vega_herdr::mux::Spawn {
+        name: Some(tab.into()),
+        cwd: Some(clone.to_string_lossy().into_owned()),
+        outlive_parent: true,
+        meta: [
+            ("vega.role".into(), "gate-reviewer".into()),
+            ("vega.review".into(), review.into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
     if let Some(space) = space {
-        args.extend(["--label".into(), format!("herdr.space={space}")]);
+        spec.meta.insert("herdr.space".into(), space.into());
     }
-    args.push("--".into());
+    let mut args = Vec::new();
     args.extend(launcher.map(String::from));
     args.extend(["env".into(), "VEGA_GATE_ROLE=reviewer".into(), kind.into()]);
     args.extend(
@@ -785,7 +801,8 @@ pub fn hc_spawn_args(
     );
     args.extend(model.iter().filter(|s| !s.is_empty()).cloned());
     args.push(task.into());
-    args
+    spec.argv = args;
+    spec
 }
 
 /// The cause of a failed spawn: the rows of its `error{code,message,hint}:`
@@ -884,23 +901,19 @@ fn spawn_review(
         "Read {} and carry out the gate review.",
         prompt_file.display()
     );
-    let args = hc_spawn_args(
+    let spec = spawn_spec(
         &tab,
         &review,
         &cand.kind,
         &clone,
         &task,
         &model_args(cand, model),
-        info["labels"]["herdr.space"].as_str(),
-        // hc_on(None, ..) below starts the reviewer on this host.
+        info.meta.get("herdr.space").map(String::as_str),
+        // The reviewer starts on this host.
         vega_herdr::launch::toolbox_launcher().as_deref(),
     );
-    let (text, pane) = match vega_herdr::hc_on(
-        None,
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        Some(Duration::from_secs(30)),
-    ) {
-        Ok(v) => (String::new(), v["address"].as_str().map(String::from)),
+    let (text, pane) = match vega_herdr::mux::current().and_then(|mux| mux.spawn(&spec)) {
+        Ok(t) => (String::new(), Some(t.id.address())),
         Err(e) => (e.message, None),
     };
     let Some(pane) = pane else {
@@ -1071,7 +1084,7 @@ mod tests {
 
     #[test]
     fn hc_spawn_shares_harness_defaults_and_passes_real_model_arguments() {
-        let args = hc_spawn_args(
+        let args = spawn_spec(
             "gate-r",
             "r",
             "pi",
@@ -1087,7 +1100,7 @@ mod tests {
             None,
             None,
         );
-        assert!(args.ends_with(
+        assert!(args.argv.ends_with(
             &[
                 "pi",
                 "--approve",
@@ -1099,8 +1112,8 @@ mod tests {
             ]
             .map(String::from)
         ));
-        assert!(!args.iter().any(String::is_empty));
-        let args = hc_spawn_args(
+        assert!(!args.argv.iter().any(String::is_empty));
+        let args = spawn_spec(
             "gate-r",
             "r",
             "codex",
@@ -1111,20 +1124,20 @@ mod tests {
             None,
         );
         assert!(args
+            .argv
             .windows(2)
             .any(|a| a == ["-c", "check_for_update_on_startup=false"]));
     }
 
     #[test]
     fn hc_spawn_wraps_the_reviewer_in_the_toolbox_launcher_when_given() {
-        let args = |l| hc_spawn_args("gate-r", "r", "pi", Path::new("/clone"), "t", &[], None, l);
+        let args = |l| spawn_spec("gate-r", "r", "pi", Path::new("/clone"), "t", &[], None, l);
         let plain = args(None);
-        let at = plain.iter().position(|a| a == "--").unwrap();
-        assert_eq!(plain[at + 1], "env");
+        assert_eq!(plain.argv[0], "env");
         let wrapped = args(Some("/h/.local/bin/hc-toolbox-shell"));
-        assert_eq!(wrapped[..=at], plain[..=at]);
-        assert_eq!(wrapped[at + 1], "/h/.local/bin/hc-toolbox-shell");
-        assert_eq!(wrapped[at + 2..], plain[at + 1..]);
+        assert_eq!(wrapped.meta, plain.meta);
+        assert_eq!(wrapped.argv[0], "/h/.local/bin/hc-toolbox-shell");
+        assert_eq!(wrapped.argv[1..], plain.argv);
     }
 
     #[test]
