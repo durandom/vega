@@ -102,6 +102,7 @@ impl Stream {
 
     fn parse(&mut self, v: Value) -> Result<Option<Event>, Failure> {
         if !self.synced {
+            validate_subscription_reply(&v)?;
             let result = crate::hc::decode(
                 "events.subscribe",
                 crate::RpcLine {
@@ -246,5 +247,27 @@ impl Drop for Stream {
         if let Some(child) = self.child.take() {
             crate::kill_and_reap(child);
         }
+    }
+}
+
+fn validate_subscription_reply(v: &Value) -> Result<(), Failure> {
+    if v["jsonrpc"] != "2.0" || v["id"] != 1 {
+        return Err(bad("invalid events.subscribe reply"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscription_rejects_mismatched_envelopes_before_accepting_a_snapshot() {
+        for value in [json!({"jsonrpc":"2.0","id":2}), json!({"id":1})] {
+            let error = validate_subscription_reply(&value).unwrap_err();
+            assert!(error.is_bad_output());
+            assert_eq!(error.message, "invalid events.subscribe reply");
+        }
+        assert!(validate_subscription_reply(&json!({"jsonrpc":"2.0","id":1})).is_ok());
     }
 }
