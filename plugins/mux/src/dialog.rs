@@ -116,15 +116,15 @@ impl Pane for LivePane {
         ))
     }
     fn key(&mut self, key: &str) -> Result<(), Failure> {
-        vega_herdr::hc::hc_local(&["keys", &crate::backend::address(&self.0), key]).map(|_| ())
+        vega_herdr::mux::current()?.keys(&crate::backend::id(&self.0)?, &[key])
     }
     fn text(&mut self, text: &str) -> Result<(), Failure> {
         // hc keys accepts one literal Unicode character per key, without Enter.
         let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
-        let addr = crate::backend::address(&self.0);
-        let mut args = vec!["keys", addr.as_str()];
-        args.extend(chars.iter().map(String::as_str));
-        vega_herdr::hc::hc_local(&args).map(|_| ())
+        vega_herdr::mux::current()?.keys(
+            &crate::backend::id(&self.0)?,
+            &chars.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
     }
 }
 fn checked(pane: &mut impl Pane, original: &Dialog) -> Result<Dialog, Failure> {

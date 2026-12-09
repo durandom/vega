@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-struct Fixture(tempfile::TempDir);
+struct Fixture(tempfile::TempDir, std::os::unix::net::UnixListener);
 impl Fixture {
     fn new() -> Self {
         let d = tempfile::tempdir().unwrap();
@@ -16,14 +16,20 @@ impl Fixture {
             fs::write(bin.join(name),text).unwrap();fs::set_permissions(bin.join(name),fs::Permissions::from_mode(0o755)).unwrap();
         }
         fs::create_dir_all(d.path().join("config/herdr-app")).unwrap();
-        fs::write(d.path().join("config/herdr-app/herdr-app.sock"), "").unwrap();
-        Self(d)
+        let socket = std::os::unix::net::UnixListener::bind(
+            d.path().join("config/herdr-app/herdr-app.sock"),
+        )
+        .unwrap();
+        socket.set_nonblocking(true).unwrap();
+        Self(d, socket)
     }
     fn root(&self) -> &Path {
         self.0.path()
     }
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_vega-mux"));
+        // Detection probes connectivity; accept them before the next subprocess.
+        while self.1.accept().is_ok() {}
         c.env_clear()
             .env(
                 "PATH",
@@ -156,15 +162,77 @@ fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
         .any(|w| w[0] == "resume" && w[1] == "session-8"));
 }
 #[test]
+fn hook_session_refresh_preserves_spawn_policy_and_ignores_session_end() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    f.spawn();
+    let path = f.root().join("state/vega/spawns/local_hc-7438");
+    let before: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (event, session, expected) in [
+        ("SessionStart", "fresh-session", "fresh-session"),
+        ("Stop", "after-clear", "after-clear"),
+        ("SessionEnd", "ignored", "after-clear"),
+    ] {
+        let mut child = f
+            .cmd()
+            .env("HC_TERMINAL_ID", "t8")
+            .args(["hook", "state"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                serde_json::json!({"hook_event_name":event,"session_id":session})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(success(child.wait_with_output().unwrap()), "");
+        let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["session"], expected);
+        for field in ["argv", "env", "parent", "model", "cwd"] {
+            assert_eq!(record[field], before[field], "{field}");
+        }
+    }
+}
+
+#[test]
 fn explicit_hc_target_and_self_close_refusal() {
     let f = Fixture::new();
     f.spawn();
     success(f.cmd().args(["show", "hc:t8"]).output().unwrap());
+    success(f.cmd().args(["show", "hc:worker"]).output().unwrap());
     let o = f.cmd().args(["close", "t7"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stdout).contains("self_close"));
     assert!(!f.calls().iter().any(|v| v[0] == "kill"));
 }
+#[test]
+fn paused_remote_targets_are_refused_before_transport() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.root().join("config/vega")).unwrap();
+    fs::write(f.root().join("config/vega/paused-machines"), "corp\n").unwrap();
+    for args in [
+        vec!["show", "corp/t8"],
+        vec!["--machine", "corp", "show", "worker"],
+        vec!["mode", "corp/t8"],
+    ] {
+        let output = f.cmd().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("machine corp is paused"));
+    }
+    assert!(!f
+        .calls()
+        .iter()
+        .any(|c| c[0] == "exec" || c[1] == "corp/t8" || c[1] == "corp/worker"));
+}
+
 #[test]
 fn blocked_send_and_trust_answer_never_force_or_press_keys() {
     let f = Fixture::new();

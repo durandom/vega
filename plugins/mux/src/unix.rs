@@ -9,7 +9,6 @@ mod hook;
 mod next;
 mod remote_mode;
 mod remote_spawn;
-mod remote_space;
 mod reopen;
 mod spawn_record;
 mod tier;
@@ -397,9 +396,7 @@ fn main() -> ExitCode {
         print_failure(&f);
         return ExitCode::from(2);
     }
-    if std::env::var_os("HC_TERMINAL_ID").is_some_and(|p| !p.is_empty()) {
-        let _ = vega_herdr::hc::own_terminal();
-    }
+    let _ = vega_herdr::mux::current().and_then(|mux| mux.own());
     let mode_json = matches!(
         cli.cmd,
         Some(Cmd::Mode { json: true, .. } | Cmd::RecordSpawn { .. } | Cmd::Prepare { .. })

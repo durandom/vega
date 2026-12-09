@@ -31,8 +31,8 @@ pub fn receive(payload: &str) -> Result<(), Failure> {
         && !matches!(record.kind.as_str(), "codex" | "claude"))
         || machine().is_some()
         || request["schema"] != 1
-        || record.backend != "hc"
-        || !vega_herdr::pane::is_hc_id(&record.pane)
+        || !vega_herdr::mux::TerminalId::parse(&format!("{}:{}", record.backend, record.pane))
+            .is_some_and(|id| id.machine.is_none() && id.id == record.pane)
         || !valid_agent_name(&record.name)
         || Mode::parse(&record.mode).is_none()
         || !Path::new(&record.cwd).is_absolute()

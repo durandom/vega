@@ -27,16 +27,7 @@ pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Fa
         ModeArg::Headed => "headed",
         ModeArg::Headless => "headless",
     });
-    let mut args = vec![
-        "exec",
-        "--timeout",
-        "15",
-        "--",
-        "vega-mux",
-        "mode",
-        &local,
-        "--json",
-    ];
+    let mut args = vec!["vega-mux", "mode", &local, "--json"];
     if let Some(mode) = wanted {
         args.push(mode);
     }
@@ -58,4 +49,35 @@ pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Fa
     Ok(Some(result))
 }
 
-pub use vega_herdr::remote_mode::execute;
+pub fn execute(
+    host: &str,
+    args: &[&str],
+    fail: &impl Fn(String) -> Failure,
+) -> Result<Value, Failure> {
+    vega_herdr::paused::check(host).map_err(|f| fail(f.message))?;
+    let output = vega_herdr::mux::current()?
+        .exec(
+            Some(host),
+            &vega_herdr::mux::Exec {
+                argv: args.iter().map(|s| s.to_string()).collect(),
+                timeout: std::time::Duration::from_secs(15),
+                ..Default::default()
+            },
+        )
+        .map_err(|f| fail(f.message))?;
+    let code = output.code.map_or_else(|| "null".into(), |c| c.to_string());
+    if output.timed_out || output.truncated {
+        return Err(fail(format!(
+            "remote command timed out or returned incomplete output (exit {code})"
+        )));
+    }
+    let result: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| fail("incompatible remote reply; expected JSON".into()))?;
+    if output.code != Some(0) {
+        let reason = result["error"]["message"]
+            .as_str()
+            .unwrap_or("remote command failed");
+        return Err(fail(format!("{reason} (exit {code})")));
+    }
+    Ok(result)
+}

@@ -1,7 +1,7 @@
 //! Target transport. Explicit addresses and durable records precede caller context.
 use super::*;
 use serde_json::json;
-use vega_herdr::hc::{hc_local, own_terminal};
+use vega_herdr::mux::{self, Guard, Lines, Sent, State, Status, Terminal, TerminalId};
 use vega_herdr::pane::parse;
 pub fn address(target: &str) -> String {
     let t = target.strip_prefix("hc:").unwrap_or(target);
@@ -10,60 +10,79 @@ pub fn address(target: &str) -> String {
         _ => t.into(),
     }
 }
-pub fn info(target: &str) -> Result<Value, Failure> {
-    hc_local(&["get", &address(target)])
+pub fn info(target: &str) -> Result<Terminal, Failure> {
+    let target = address(target);
+    let (name, host) = target
+        .split_once('/')
+        .map_or((target.as_str(), None), |(host, name)| (name, Some(host)));
+    if let Some(host) = host {
+        vega_herdr::paused::check(host)?;
+    }
+    mux::current()?.resolve(name, host)
 }
-pub fn normalize(t: &Value) -> Value {
-    let kind = match t["status"]["app"]
-        .as_str()
-        .or(t["labels"]["vega.harness"].as_str())
-        .or(t["labels"]["vega.kind"].as_str())
-        .unwrap_or("")
-    {
-        "claude-code" => "claude",
-        k => k,
-    };
-    let pane = t["address"].as_str().unwrap_or("");
-    let name = t["name"].as_str().unwrap_or("");
+/// The mux command's existing output schema, enriched with vega policy records.
+pub fn agent_view(t: &Terminal) -> Value {
+    let kind = t.agent.as_ref().map_or("", |a| a.kind.as_str());
+    let pane = t.id.address();
     let session =
-        vega_herdr::state::spawn_of_on(machine(), pane, name, kind).and_then(|r| r.session);
-    let argv: Vec<String> = t["argv"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    let model = t["labels"]["vega.model"]
-        .as_str()
-        .map(String::from)
-        .or_else(|| tier::explicit_model(&argv));
-    json!({"parent":t["parent"].as_str().or(t["labels"]["vega.parent"].as_str()),
-        "tier_why":t["labels"]["vega.tier-why"],"bead":t["labels"]["vega.bead"],
-        "effort":t["labels"]["vega.effort"],
-        "mode":t["labels"]["vega.mode"],"tier":t["labels"]["vega.tier"],"model":model,
-        "pane_id":pane,"name":name,"agent":kind,"agent_status":t["status"]["state"],"backend":"hc",
-        "cwd":t["foreground"]["cwd"].as_str().or(t["cwd"].as_str()).unwrap_or(""),
-        "agent_session":{"value":session},"completion_seq":t["turn"]})
+        vega_herdr::state::spawn_of_on(machine(), &pane, &t.name, kind).and_then(|r| r.session);
+    let model = t
+        .meta
+        .get("vega.model")
+        .cloned()
+        .or_else(|| tier::explicit_model(&t.argv));
+    let parent = t
+        .parent
+        .as_ref()
+        .map(TerminalId::address)
+        .or_else(|| t.meta.get("vega.parent").cloned());
+    json!({"parent":parent,
+        "tier_why":t.meta.get("vega.tier-why"),"bead":t.meta.get("vega.bead"),
+        "effort":t.meta.get("vega.effort"),"mode":t.meta.get("vega.mode"),
+        "tier":t.meta.get("vega.tier"),"model":model,
+        "pane_id":pane,"name":t.name,"agent":kind,
+        "agent_status":t.agent.as_ref().map(|a| a.status.as_str()),"backend":t.id.backend.to_string(),
+        "cwd":t.cwd,"agent_session":{"value":session},
+        "completion_seq":t.agent.as_ref().map(|a| a.turn)})
 }
 pub fn agent(target: &str) -> Result<Value, Failure> {
-    Ok(json!({"result":{"agent":normalize(&info(target)?)}}))
+    Ok(json!({"result":{"agent":agent_view(&info(target)?)}}))
 }
-pub fn read(target: &str, lines: u32) -> Result<String, Failure> {
-    let v = hc_local(&["read", &address(target), "--lines", &lines.to_string()])?;
-    v["text"].as_str().map(String::from).ok_or_else(|| {
+pub fn id(target: &str) -> Result<TerminalId, Failure> {
+    let id = TerminalId::parse(&address(target))
+        .map(Ok)
+        .unwrap_or_else(|| info(target).map(|t| t.id))?;
+    if let Some(host) = &id.machine {
+        vega_herdr::paused::check(host)?;
+    }
+    Ok(id)
+}
+pub fn own() -> Result<TerminalId, Failure> {
+    mux::current()?.own()?.ok_or_else(|| {
         Failure::new(
-            "hc_bad_output",
-            "terminal read has no text",
-            "check hc --version",
+            "not_in_terminal",
+            "no terminal hosts this process",
+            "run this from a terminal with its context and process ancestry intact",
         )
     })
 }
+pub fn read(target: &str, lines: u32) -> Result<String, Failure> {
+    mux::current()?.read(
+        &id(target)?,
+        if lines == 0 {
+            Lines::Visible
+        } else {
+            Lines::Last(lines)
+        },
+    )
+}
 pub fn body(text: &str, footer: Footer, remote: bool) -> Result<String, Failure> {
-    let caller = own_terminal()?;
-    let (origin, reply, host) = reply_origin(caller.pane(), remote);
+    let caller = own()?;
+    let caller_pane = caller.address();
+    let (origin, reply, host) = reply_origin(&caller_pane, remote);
     let f = footer_text(
         footer,
-        caller.pane(),
+        &caller_pane,
         &reply,
         host.as_deref(),
         machine().is_some_and(vega_herdr::state::is_inbox_only),
@@ -72,22 +91,24 @@ pub fn body(text: &str, footer: Footer, remote: bool) -> Result<String, Failure>
 }
 pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
     let t = info(target)?;
-    let pane = str_of(&t, "address");
-    let caller = own_terminal()?;
-    if pane == caller.pane() && machine().is_none() {
+    let pane = t.id.address();
+    let caller = own()?;
+    let caller_pane = caller.address();
+    if pane == caller_pane && machine().is_none() {
         return Err(Failure::new(
             "self_send",
             "target is your own terminal",
             "run `vega mux` to list other agents",
         ));
     }
-    let remote = machine().is_some() || parse(pane).is_some_and(|p| p.machine.is_some());
-    wait_for_empty_input(pane)?;
-    let sent = hc_local(&["send", pane, &body(text, footer, remote)?])?;
+    let remote = machine().is_some() || parse(&pane).is_some_and(|p| p.machine.is_some());
+    wait_for_empty_input(&t.id)?;
+    let mux = mux::current()?;
+    let sent = mux.send(&t.id, &body(text, footer, remote)?, Guard::None)?;
     // vega-rzxt: Codex on Windows ConPTY can keep a long multiline paste in its
     // composer; hc then reports started:false. One Enter submits it.
-    if unsubmitted(&sent, &info(pane)?) {
-        hc_local(&["keys", pane, "enter"])?;
+    if unsubmitted(&sent, &mux.get(&t.id)?) {
+        mux.keys(&t.id, &["enter"])?;
     }
     Ok(())
 }
@@ -95,16 +116,15 @@ pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
 /// (vega config unit hc.config, `draft_wait = 0`), so wait until the visible
 /// input box is empty, at most `VEGA_MUX_DRAFT_WAIT_MS` (default 60 s). A
 /// screen without a known input box (shell, unreadable) goes ahead.
-fn wait_for_empty_input(pane: &str) -> Result<(), Failure> {
+fn wait_for_empty_input(id: &TerminalId) -> Result<(), Failure> {
+    let pane = id.address();
     let wait = env::var("VEGA_MUX_DRAFT_WAIT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(60_000);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
     loop {
-        let shown = hc_local(&["read", "--lines", "0", pane])
-            .ok()
-            .and_then(|v| v["text"].as_str().map(String::from));
+        let shown = mux::current()?.read(id, Lines::Visible).ok();
         if !shown.as_deref().is_some_and(holds_draft) {
             return Ok(());
         }
@@ -123,11 +143,13 @@ fn holds_draft(screen: &str) -> bool {
     matches!(draft(screen), Draft::Text(_) | Draft::Opaque)
 }
 /// The send did not start a turn and the agent is still idle at that turn.
-fn unsubmitted(sent: &Value, now: &Value) -> bool {
-    sent["started"] == false
-        && sent["status"] != "working"
-        && now["status"]["state"] != "working"
-        && now["turn"] == sent["turn"]
+fn unsubmitted(sent: &Sent, now: &Terminal) -> bool {
+    sent.started == Some(false)
+        && sent.status != Some(Status::Working)
+        && now
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.status != Status::Working && a.turn == sent.turn)
 }
 pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
@@ -138,57 +160,56 @@ pub fn close(target: &str) -> Result<(), Failure> {
         }
         Err(f) => return Err(f),
     };
-    let pane = str_of(&t, "address");
-    if machine().is_none() && own_terminal().is_ok_and(|c| c.pane() == pane) {
+    let pane = t.id.address();
+    if machine().is_none() && own().is_ok_and(|c| c.address() == pane) {
         return Err(Failure::new(
             "self_close",
             "refusing to close your own terminal",
             "close another agent",
         ));
     }
-    reopen::snapshot(&normalize(&t));
-    let placeholder = t["labels"]["vega.worktree-placeholder"]
-        .as_str()
-        .filter(|p| vega_herdr::pane::is_hc_id(p));
-    if let Some(p) = placeholder {
-        let all = vega_herdr::hc::terminal_list()?;
+    reopen::snapshot(&agent_view(&t));
+    let mux = mux::current()?;
+    if t.meta
+        .get("vega.worktree-placeholder")
+        .is_some_and(|p| TerminalId::parse(p).is_some())
+    {
+        let all = mux.list()?;
         if let Some(shell) = worktree_placeholder(&t, &all) {
-            if shell["state"] == "live" {
-                hc_local(&["kill", p])?;
+            if shell.state == State::Live {
+                mux.kill(&shell.id)?;
             }
-            hc_local(&["rm", p])?;
+            mux.remove(&shell.id)?;
         }
     }
-    if t["state"] == "live" {
-        hc_local(&["kill", pane])?;
+    if t.state == State::Live {
+        mux.kill(&t.id)?;
     }
-    hc_local(&["rm", pane])?;
-    forget(pane);
+    mux.remove(&t.id)?;
+    forget(&pane);
     println!("closed: {pane}");
     Ok(())
 }
 
 // A worktree space starts with a shell created by space.new. Only remove that
 // explicitly owned placeholder, and only when nobody else uses its space.
-fn worktree_placeholder<'a>(worker: &Value, all: &'a Value) -> Option<&'a Value> {
-    let rows = all["terminals"].as_array()?;
-    let pane = worker["address"].as_str()?;
-    let space = worker["labels"]["herdr.space"].as_str()?;
-    let id = worker["labels"]["vega.worktree-placeholder"].as_str()?;
-    let shell = rows.iter().find(|t| {
-        t["address"] == id
-            && t["labels"]["vega.worktree-owner"] == pane
-            && t["labels"]["herdr.space"] == space
+fn worktree_placeholder<'a>(worker: &Terminal, all: &'a [Terminal]) -> Option<&'a Terminal> {
+    let pane = worker.id.address();
+    let space = worker.meta.get("herdr.space")?;
+    let id = worker.meta.get("vega.worktree-placeholder")?;
+    let shell = all.iter().find(|t| {
+        t.id.address() == *id
+            && t.meta.get("vega.worktree-owner") == Some(&pane)
+            && t.meta.get("herdr.space") == Some(space)
     })?;
-    if rows.iter().any(|t| {
-        t["state"] == "live"
-            && t["labels"]["herdr.space"] == space
-            && t["address"] != pane
-            && t["address"] != id
+    if all.iter().any(|t| {
+        t.state == State::Live
+            && t.meta.get("herdr.space") == Some(space)
+            && t.id != worker.id
+            && t.id != shell.id
     }) {
         return None;
     }
-    // A shell now running another program belongs to its user.
     let basename = |s: &str| {
         s.rsplit('/')
             .next()
@@ -196,10 +217,17 @@ fn worktree_placeholder<'a>(worker: &Value, all: &'a Value) -> Option<&'a Value>
             .trim_start_matches('-')
             .to_string()
     };
-    let launch = shell["argv"][0].as_str().map(basename);
-    let foreground = shell["foreground"]["name"]
-        .as_str()
-        .or(shell["foreground"]["argv"][0].as_str())
+    let launch = shell.argv.first().map(|s| basename(s));
+    let foreground = shell
+        .foreground
+        .as_ref()
+        .and_then(|p| {
+            if p.name.is_empty() {
+                p.argv.first().map(String::as_str)
+            } else {
+                Some(p.name.as_str())
+            }
+        })
         .map(basename);
     if foreground.is_some() && foreground != launch {
         return None;
@@ -215,21 +243,16 @@ pub fn home(all: bool) -> Result<(), Failure> {
             "run `vega mux` on that machine",
         ));
     }
-    let list = vega_herdr::hc::terminal_list()?;
-    let own = own_terminal().ok();
-    let caller = own.as_ref().and_then(|o| info(o.pane()).ok());
-    let space = caller
-        .as_ref()
-        .and_then(|v| v["labels"]["herdr.space"].as_str());
-    let rows: Vec<_> = list["terminals"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mux = mux::current()?;
+    let list = mux.list()?;
+    let caller = mux.own().ok().flatten().and_then(|id| mux.get(&id).ok());
+    let space = caller.as_ref().and_then(|t| t.meta.get("herdr.space"));
+    let rows: Vec<_> = list
+        .iter()
         .filter(|t| {
-            t["state"] == "live"
-                && (all || space.is_none() || t["labels"]["herdr.space"].as_str() == space)
+            t.state == State::Live && (all || space.is_none() || t.meta.get("herdr.space") == space)
         })
-        .map(normalize)
+        .map(agent_view)
         .collect();
     if rows.is_empty() {
         println!("agents: 0 live agents");
@@ -244,39 +267,94 @@ pub fn home(all: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vega_herdr::mux::{Agent, Program};
+    fn terminal(id: &str) -> Terminal {
+        Terminal {
+            id: TerminalId::parse(id).unwrap(),
+            name: String::new(),
+            state: State::Live,
+            agent: Some(Agent {
+                kind: "codex".into(),
+                status: Status::Idle,
+                turn: 3,
+            }),
+            argv: vec![],
+            cwd: String::new(),
+            launch_cwd: String::new(),
+            pids: vec![],
+            parent: None,
+            meta: Default::default(),
+            title: String::new(),
+            pid: None,
+            foreground: None,
+            first_message_sent: None,
+            keep: false,
+        }
+    }
     #[test]
     fn an_unstarted_send_to_an_idle_agent_needs_one_enter() {
-        let idle = json!({"status":{"state":"idle"},"turn":3});
-        assert!(unsubmitted(&json!({"started":false,"status":"done","turn":3}), &idle));
-        let claude = |input: &str| {
-            format!("transcript\n────────\n❯ {input}\n────────\n  ? for shortcuts\n")
+        let mut idle = terminal("t1");
+        let mut sent = Sent {
+            started: Some(false),
+            status: Some(Status::Done),
+            turn: 3,
         };
+        assert!(unsubmitted(&sent, &idle));
+        let claude =
+            |input: &str| format!("transcript\n────────\n❯ {input}\n────────\n  ? for shortcuts\n");
         assert!(holds_draft(&claude("half a sentence")));
         assert!(!holds_draft(&claude("")));
         assert!(!holds_draft("~\n❯ ls\n"), "a shell prompt is no input box");
-        assert!(!unsubmitted(&json!({"started":true,"status":"working","turn":4}), &idle));
-        let working = json!({"status":{"state":"working"},"turn":3});
-        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &working));
-        let next = json!({"status":{"state":"idle"},"turn":4});
-        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &next));
+        sent.started = None;
+        assert!(!unsubmitted(&sent, &idle));
+        sent.started = Some(false);
+        sent.status = Some(Status::Working);
+        assert!(!unsubmitted(&sent, &idle));
+        sent.status = Some(Status::Done);
+        sent.started = Some(true);
+        assert!(!unsubmitted(&sent, &idle));
+        sent.started = Some(false);
+        idle.agent.as_mut().unwrap().status = Status::Working;
+        assert!(!unsubmitted(&sent, &idle));
+        idle.agent.as_mut().unwrap().status = Status::Idle;
+        idle.agent.as_mut().unwrap().turn = 4;
+        assert!(!unsubmitted(&sent, &idle));
     }
     #[test]
     fn worktree_cleanup_only_takes_owned_unshared_placeholder() {
-        let worker =
-            json!({"address":"t8","labels":{"herdr.space":"sp2","vega.worktree-placeholder":"t9"}});
-        let shell = json!({"address":"t9","state":"live","argv":["/bin/zsh","-l"],"foreground":{"name":"zsh","argv":["-zsh"],"cwd":"/repo"},"labels":{"herdr.space":"sp2","vega.worktree-owner":"t8"}});
-        let mut all = json!({"terminals":[worker,shell]});
+        let mut worker = terminal("t8");
+        worker.meta.extend([
+            ("herdr.space".into(), "sp2".into()),
+            ("vega.worktree-placeholder".into(), "t9".into()),
+        ]);
+        let mut shell = terminal("t9");
+        shell.argv = vec!["/bin/zsh".into(), "-l".into()];
+        shell.foreground = Some(Program {
+            name: "zsh".into(),
+            argv: vec!["-zsh".into()],
+            pid: None,
+        });
+        shell.meta.extend([
+            ("herdr.space".into(), "sp2".into()),
+            ("vega.worktree-owner".into(), "t8".into()),
+        ]);
+        let mut all = vec![worker.clone(), shell.clone()];
         assert!(worktree_placeholder(&worker, &all).is_some());
-        all["terminals"][1]["labels"]["vega.worktree-owner"] = "other".into();
+        all[1]
+            .meta
+            .insert("vega.worktree-owner".into(), "other".into());
         assert!(worktree_placeholder(&worker, &all).is_none());
-        all["terminals"][1] = shell.clone();
-        all["terminals"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"address":"t10","state":"live","labels":{"herdr.space":"sp2"}}));
+        all[1] = shell;
+        let mut other = terminal("t10");
+        other.meta.insert("herdr.space".into(), "sp2".into());
+        all.push(other);
         assert!(worktree_placeholder(&worker, &all).is_none());
-        all["terminals"].as_array_mut().unwrap().pop();
-        all["terminals"][1]["foreground"] = json!({"argv":["vim"]});
+        all.pop();
+        all[1].foreground = Some(Program {
+            name: String::new(),
+            argv: vec!["vim".into()],
+            pid: None,
+        });
         assert!(worktree_placeholder(&worker, &all).is_none());
     }
 }
