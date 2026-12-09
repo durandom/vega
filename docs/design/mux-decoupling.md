@@ -4,15 +4,24 @@ Status: draft for vega-105f.2, 2026-12-09. Not approved yet. Follows [hc-migrati
 
 ## Goal
 
-vega runs on hc + herdr-app today. It should run on another multiplexer (first candidate: Rex 1.0.1) later,
-and on both at once while hosts move. A second multiplexer must be one new implementation of one interface,
-not a second branch at every call site.
+vega runs on hc + herdr-app today and keeps doing so; no switch is planned. The goal is an architecture in
+which both halves are replaceable:
+
+- **Terminals** (`Mux`): another multiplexer, or none, must be one new implementation of one interface, not a
+  second branch at every call site.
+- **UI** (`Ui`): herdr-app with its mods and windows is one UI. Another UI, including vega's own, must be one
+  new implementation plus a client of the same data contract, not a fork of the mods.
+
+Rex 1.0.1 serves as the hypothetical second multiplexer: its mapping below tests that the interface is not
+hc in disguise. It is not a plan to build it.
 
 State after vega-105f.1: one backend (hc), but no interface. Callers pass hc verbs (`hc_local(&["get", ..])`,
 `hc::rpc("terminal.run", ..)`) and read hc JSON (`labels`, `address`, `status.state`, `turn`,
-`foreground.cwd`). Three plugins each carry their own `normalize()` of an hc terminal.
+`foreground.cwd`). Three plugins each carry their own `normalize()` of an hc terminal. herdr-app is called
+directly (`herdr-app do space.new|agent.focus`), and the mods read hc labels (`vega.project`, `vega.host`,
+`vega.waiting`, `vega.group`) next to `vega … --json` commands.
 
-Out of scope: a Rex backend, new features, renaming the `vega-herdr` crate.
+Out of scope: a Rex backend, another UI, new features, renaming the `vega-herdr` crate.
 
 ## Terms
 
@@ -23,7 +32,8 @@ Out of scope: a Rex backend, new features, renaming the `vega-herdr` crate.
 | backend | the implementation: `hc` | `rex` |
 | agent | a terminal whose program reports a status | the same |
 | metadata | labels (`k=v`) | none: vega-side store |
-| placement | herdr-app space / tab (labels `herdr.space`, `herdr.tab`) | session / window / split / detached |
+| UI | herdr-app (mods, windows, spaces, tabs) | Rex app (window / split; Lua `init.lua`) |
+| placement (UI) | herdr-app space / tab (labels `herdr.space`, `herdr.tab`) | session / window / split / detached |
 
 ## The interface
 
@@ -43,8 +53,7 @@ pub struct Terminal {
     pub launch_cwd: String,
     pub pids: Vec<u32>,               // root and foreground pid: identity proof
     pub parent: Option<TerminalId>,   // native link if the backend has one
-    pub meta: BTreeMap<String, String>,   // vega.* keys and backend placement keys
-    pub placement: Option<Placement>,
+    pub meta: BTreeMap<String, String>,   // vega.* keys; UI keys (herdr.space, herdr.tab) pass through
 }
 pub struct Agent { pub kind: String, pub status: Status, pub turn: u64 }  // kind: claude | codex | pi | ...
 pub enum Status { Idle, Working, Done, Blocked, Error, Unknown }
@@ -60,7 +69,7 @@ pub trait Mux {
     fn resolve(&self, name_or_id: &str, machine: Option<&str>) -> Result<Terminal, Failure>;
 
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure>;  // argv, env, cwd, name, machine, meta,
-                                                                 // parent, outlive_parent, placement, wait
+                                                                 // parent, outlive_parent, wait
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure>;  // paste + Enter
     fn keys(&self, id: &TerminalId, keys: &[&str]) -> Result<(), Failure>;
     fn read(&self, id: &TerminalId, lines: Lines) -> Result<String, Failure>;            // Visible | Last(n)
@@ -71,9 +80,11 @@ pub trait Mux {
 
     fn events(&self) -> Result<Box<dyn Events>, Failure>;        // blocking stream, see Events
     fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure>;  // argv, stdin, timeout
-    fn focus(&self, id: &TerminalId) -> Result<(), Failure>;     // bring it in front of the human
 }
 ```
+
+Where a terminal is shown and how the human is pointed at it is not the multiplexer's business: see
+[The UI seam](#the-ui-seam).
 
 `Guard` is `None | IfIdle | Force`; `Sent` is `{ started: bool, turn: u64 }`. `Until` is `Exit | Status(..)`.
 `Events` yields `Snapshot(Vec<Terminal>)`, `Created`, `Changed` (status, turn, title, meta), `Finished`,
@@ -96,7 +107,6 @@ cannot be emulated, so callers ask for a capability, never for a backend name:
 | `status` | native | `Reported` (OSC 7501, only if the program emits it) | agents show `Unknown`; delivery falls back to screen checks |
 | `atomic_idle_send` | yes (`send --if idle`) | no | check-then-send race; vega's draft hold still applies |
 | `merged_inventory` | yes (one core lists every machine) | no (one server per host) | backend asks each host |
-| `ui_mods` | herdr-app JS mods | no (Lua `init.lua`: key bindings and palette prompts) | no inbox, sidebar, console |
 
 ### Operation map
 
@@ -115,8 +125,6 @@ cannot be emulated, so callers ask for a capability, never for a backend name:
 | `set_meta` | `terminal.label` | vega-side store |
 | `events` | `events.subscribe` (snapshot, created, finished, removed, status, turn, title, labels, `missed`, heartbeat) | `rex events --json --all` per host (`block_created`, `block_closed`, `program_status_changed`, `title_changed`, ...) |
 | `exec` | `machine.exec` | `rex -S host run --wait` + capture, or ssh |
-| `focus` | `herdr-app do agent.focus --terminal` | `session.focus_block` |
-| placement | labels `herdr.space` / `herdr.tab`; `herdr-app do space.new` | session / window / split / detached block |
 
 Unknown for Rex, each needs a spike before a backend is written: whether Claude Code and Codex emit OSC 7501;
 resume (`OSC 7577`: Claude yes through Rex's hook, Codex not yet); Rex under WSL.
@@ -169,13 +177,46 @@ Which backend does an operation use? By address prefix or shape; for a new termi
 else the configured default (`VEGA_MUX`, then the only installed one). Inventory is the union over enabled
 backends, so both can run during a move.
 
-## herdr-app stays herdr-app
+## The UI seam
 
-The vega mods (`config/herdr-app/mods/**`: inbox, sidebar, console, window tabs) are UI for one multiplexer.
-They read hc labels directly and are not behind the interface. `vega config` units for herdr-app, layouts and
-`layout.switch` stay hc-specific too. With another backend these surfaces do not exist; mail, mux, uac, gate
-and the registry work without them. vegad's `native_sidebar` (labels written for the mod, `doc.get herdr-app`)
-moves into the hc backend as a backend-specific service, started only when that backend is enabled.
+A UI is where the human sees terminals and vega's state: herdr-app today, perhaps vega's own UI later. Two
+directions cross the seam, and they get two different shapes.
+
+**vega → UI: a small trait** for what vega asks of the screen. It sits next to `Mux` in
+`crates/vega-herdr/src/ui/`, with herdr-app as the only implementation and `Headless` (no UI: a remote host,
+vegad, CI) as the fallback.
+
+```rust
+pub enum Place { Tab, NewSpace { name: String }, Background }   // where a new terminal should appear
+
+pub trait Ui {
+    fn kind(&self) -> UiKind;                                    // HerdrApp | Headless
+    fn place(&self, spec: &mut Spawn, place: &Place, mux: &dyn Mux) -> Result<Placed, Failure>;
+                                                                 // before spawn: add UI meta, open a space
+    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure>;  // after spawn: select, warn
+    fn focus(&self, id: &TerminalId) -> Result<(), Failure>;     // bring it in front of the human
+    fn toast(&self, note: &Note) -> Result<(), Failure>;         // today: channel_unavailable
+}
+```
+
+For herdr-app, `place` writes `herdr.space` / `herdr.tab` into the spawn's meta and runs
+`herdr-app do space.new`, `placed` runs `space.select`, `focus` runs `agent.focus`: exactly what `hc_spawn.rs`
+and `remote_space.rs` do now. `Headless` returns `Placed::Unplaced` and the message vega prints today
+("placement: child remains unplaced …"). The UI is picked by detection (herdr-app socket reachable), not by
+the multiplexer: herdr-app needs hc, but hc does not need herdr-app.
+
+**UI → vega: a data contract, not a trait.** The mods already get most of their data from `vega … --json`
+(`notify list`, `post notes`, `project config`, `bd status`, `ci`, `capacity`, `browser ls`) and act through
+`vega` commands (`uac answer`, `mux dismiss`, `window …`, `notify <action>`). That is the contract: a UI is a
+client of the `vega` CLI and, for live updates, of vegad. What breaks it is the mods reading hc terminal labels
+directly (`vega.project`, `vega.host`, `vega.waiting`, `vega.group`, `terminal.parent`). Those reads move to a
+vega read model (`vega mux ls --json` or a vegad stream, in `Terminal` terms), so a second UI needs no hc
+knowledge. vegad's `native_sidebar` (labels written for the mod, `doc.get herdr-app`) is herdr-app adapter
+code and runs only when that UI is present.
+
+**Stays herdr-app-specific**, by nature: the mods themselves, `vega window` profiles and overlays,
+`layout.switch`, and the `vega config` units `herdr-app.*`. They are the herdr-app adapter, grouped under that
+name, not spread through plugins. Another UI brings its own equivalents and reuses the contract above.
 
 ## Errors
 
@@ -194,8 +235,12 @@ No behaviour change; the fake `hc` in the tests stays the contract.
    review, orchestration, uber, theme-sync.
 3. Done when no plugin calls `hc_local` / `hc_on` / `hc::rpc` or reads raw hc JSON, and `mise run check` exits 0.
 
-herdr-app CLI calls that are UI (`space.new`, `space.select`, `agent.focus`) move behind `spawn` placement and
-`focus`; `layout.switch` and the config units stay in `plugins/config`.
+4. In the same bead, the Rust-side herdr-app calls (`space.new`, `space.select`, `agent.focus`, `ls`) move
+   behind `Ui` (herdr-app + `Headless`); `layout.switch`, `vega window` and the config units stay in
+   `plugins/config` as herdr-app adapter code.
+
+Not in vega-105f.3: moving the mods off direct hc label reads onto a vega read model. That is JS work with
+visible UI risk and gets its own bead after vega-105f.3.
 
 ## Open questions for the Slayer
 
@@ -203,4 +248,4 @@ herdr-app CLI calls that are UI (`space.new`, `space.select`, `agent.focus`) mov
 2. Metadata store for label-less backends: local file per machine as above (recommended), or the NATS registry?
    Nothing is built for it in vega-105f.3 either way.
 3. Transport error codes: keep `hc_*` (recommended, no behaviour change), or rename to `mux_*` now?
-4. Placement: a small `Placement` enum in the interface (recommended), or keep spaces/tabs entirely hc-specific?
+4. Mods data contract: own bead after vega-105f.3 (recommended), or part of vega-105f.3?
