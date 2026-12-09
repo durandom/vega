@@ -22,6 +22,7 @@ pub enum UiKind {
 }
 
 /// Opaque adapter state carried from before spawn to after spawn.
+#[derive(Debug)]
 pub enum Placed {
     Unplaced,
     HerdrApp(herdr_app::Placement),
@@ -35,11 +36,19 @@ pub trait Ui {
     fn toast(&self, note: &Note) -> Result<(), Failure>;
 }
 
-/// Detect the UI independently from the terminal backend.
-pub fn current() -> Box<dyn Ui> {
-    if herdr_app::reachable() {
+/// Detect placement for this target: a local app, or a reachable app on a saved
+/// host for remote terminals. Detection only reads; it never creates a space.
+pub fn detect(machine: Option<&str>) -> Box<dyn Ui> {
+    if herdr_app::reachable()
+        || machine.is_some() && crate::mux::current().is_ok_and(herdr_app::remote_reachable)
+    {
         Box::new(herdr_app::HerdrApp)
     } else {
         Box::new(headless::Headless)
     }
+}
+
+/// Detect the UI for local operations.
+pub fn current() -> Box<dyn Ui> {
+    detect(None)
 }

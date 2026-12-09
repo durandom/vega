@@ -9,13 +9,24 @@ use std::{
 use vega_herdr::{
     mux::{hc::Hc, Spawn, TerminalId},
     notes::Note,
-    ui::{self, Place, Placed, UiKind},
+    ui::{self, Place, Placed, Ui, UiKind},
 };
 
 #[test]
 fn ui_detection_and_placement_keep_the_app_contract() {
     if let Ok(case) = env::var("VEGA_UI_TEST") {
         let ui = ui::current();
+        let mut detached = Spawn {
+            machine: Some("io".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            ui::headless::Headless
+                .place(&mut detached, &Place::Tab, &Hc)
+                .unwrap(),
+            Placed::Unplaced
+        ));
+        assert!(detached.meta.is_empty());
         if case == "headless" || case == "stale" {
             assert_eq!(ui.kind(), UiKind::Headless);
             let mut spec = Spawn::default();
@@ -180,8 +191,9 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':t if r['method']=='termi
 #[test]
 fn remote_ui_can_place_from_a_headless_host_in_the_target_namespace() {
     if env::var_os("VEGA_REMOTE_UI_TEST").is_some() {
-        let ui = ui::current();
-        assert_eq!(ui.kind(), UiKind::Headless);
+        assert_eq!(ui::current().kind(), UiKind::Headless);
+        let ui = ui::detect(Some("io"));
+        assert_eq!(ui.kind(), UiKind::HerdrApp);
         let mut spec = Spawn {
             machine: Some("io".into()),
             cwd: Some("/repo".into()),
@@ -262,7 +274,7 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}))
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(calls.len(), 6);
-    assert_eq!(calls[4]["method"], "terminal.kill");
-    assert_eq!(calls[5]["method"], "terminal.rm");
+    assert_eq!(calls.len(), 8);
+    assert_eq!(calls[6]["method"], "terminal.kill");
+    assert_eq!(calls[7]["method"], "terminal.rm");
 }

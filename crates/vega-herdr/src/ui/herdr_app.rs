@@ -183,16 +183,7 @@ pub fn prepare(
     name: &str,
     mux: &dyn Mux,
 ) -> Result<RemotePlacement, Failure> {
-    let mut endpoints = vec![Window(None)];
-    if let Ok(machines) = mux.machines() {
-        endpoints.extend(
-            machines
-                .into_iter()
-                .filter(|m| crate::hc::check_direction(&m.name).is_ok())
-                .map(|m| Window(Some(m.name))),
-        );
-    }
-    for window in endpoints {
+    for window in windows(mux) {
         let Ok(snapshot) = window.call(&["ls"]) else {
             continue;
         };
@@ -240,6 +231,25 @@ pub fn prepare(
     Err(unavailable())
 }
 
+fn windows(mux: &dyn Mux) -> Vec<Window> {
+    let mut endpoints = vec![Window(None)];
+    if let Ok(machines) = mux.machines() {
+        endpoints.extend(
+            machines
+                .into_iter()
+                .filter(|m| crate::hc::check_direction(&m.name).is_ok())
+                .map(|m| Window(Some(m.name))),
+        );
+    }
+    endpoints
+}
+
+pub(super) fn remote_reachable(mux: &dyn Mux) -> bool {
+    windows(mux)
+        .into_iter()
+        .any(|w| w.call(&["ls"]).is_ok_and(|v| v["spaces"].is_array()))
+}
+
 impl RemotePlacement {
     pub fn cleanup(&self, pane: &str, target: &str) {
         let Some(shell) = &self.placeholder else {
@@ -284,7 +294,7 @@ impl RemotePlacement {
     }
 }
 
-/// The remote placement path is also used on local hosts without an app window.
+/// Remote placement may use another saved host's app window.
 pub(super) fn place_remote(spec: &mut Spawn, mux: &dyn Mux) -> Result<Placed, Failure> {
     let target = spec.machine.as_deref().expect("remote placement");
     match prepare(

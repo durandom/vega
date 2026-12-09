@@ -7,27 +7,19 @@ impl Ui for Headless {
     fn kind(&self) -> UiKind {
         UiKind::Headless
     }
-    fn place(&self, spec: &mut Spawn, place: &Place, mux: &dyn Mux) -> Result<Placed, Failure> {
+    fn place(&self, spec: &mut Spawn, place: &Place, _mux: &dyn Mux) -> Result<Placed, Failure> {
         if matches!(place, Place::Background) {
             return Ok(Placed::Unplaced);
         }
-        if spec.machine.is_some() {
-            return herdr_app::place_remote(spec, mux);
-        } else {
-            // As in the original tab fallback, preserve the caller's space when known.
-            if let Some(own) = mux.own().ok().flatten() {
-                if let Some(space) = mux.get(&own)?.meta.get("herdr.space") {
-                    spec.meta.insert("herdr.space".into(), space.clone());
-                }
-            }
-            if matches!(place, Place::NewSpace { .. }) {
-                println!("placement: no local herdr-app; started as a tab in the caller's space");
-            }
+        if let Some(target) = &spec.machine {
+            println!("placement: child remains unplaced (no reachable herdr-app placement); open herdr-app on a saved hc host connected to {target} and retry placement there");
+        } else if matches!(place, Place::NewSpace { .. }) {
+            println!("placement: no local herdr-app; started as a tab in the caller's space");
         }
         Ok(Placed::Unplaced)
     }
-    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure> {
-        herdr_app::HerdrApp.placed(t, placed)
+    fn placed(&self, _t: &Terminal, _placed: &Placed) -> Result<(), Failure> {
+        Ok(())
     }
     fn focus(&self, _id: &TerminalId) -> Result<(), Failure> {
         Err(Failure::new(

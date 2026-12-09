@@ -211,8 +211,11 @@ pub trait Ui {
 For herdr-app, `place` writes `herdr.space` / `herdr.tab` into the spawn's meta and runs
 `herdr-app do space.new`, `placed` runs `space.select`, `focus` runs `agent.focus`: exactly what `hc_spawn.rs`
 and `remote_space.rs` do now. `Headless` returns `Placed::Unplaced` and the message vega prints today
-("placement: child remains unplaced …"). The UI is picked by detection (herdr-app socket reachable), not by
-the multiplexer: herdr-app needs hc, but hc does not need herdr-app.
+("placement: child remains unplaced …"). `ui::detect(machine)` picks the UI per target: a reachable local
+herdr-app socket, or for a remote spawn a reachable herdr-app window on a saved hc host, otherwise
+`Headless`. Detection only reads; the herdr-app adapter owns remote discovery and placement, and Headless
+always returns `Placed::Unplaced`. The UI is independent of the multiplexer: herdr-app needs hc, but hc
+does not need herdr-app.
 
 **UI → vega: a data contract, not a trait.** The mods already get most of their data from `vega … --json`
 (`notify list`, `post notes`, `project config`, `bd status`, `ci`, `capacity`, `browser ls`) and act through
