@@ -562,6 +562,7 @@ mod tests {
                 pid: None,
                 foreground: None,
                 first_message_sent: None,
+                keep: false,
             });
             Ok(address)
         }

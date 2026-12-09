@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{env, process::Command, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Terminal {
+pub(crate) enum Terminal {
     Hc(String),
 }
 
@@ -14,41 +14,11 @@ impl Terminal {
             Self::Hc(pane) => pane,
         }
     }
-
-    /// Local agent metadata, in vega's agent shape.
-    pub fn agent(&self) -> Result<Value, Failure> {
-        match self {
-            Self::Hc(pane) => {
-                let info = hc_local(&["get", pane])?;
-                let kind = match info["status"]["app"].as_str().unwrap_or("") {
-                    "claude-code" => "claude",
-                    k => k,
-                };
-                Ok(serde_json::json!({
-                    "pane_id": info["address"], "name": info["name"],
-                    "kind": kind, "parent": info["parent"],
-                    "cwd": info["foreground"]["cwd"].as_str().or(info["cwd"].as_str()).unwrap_or("")
-                }))
-            }
-        }
-    }
-
-    /// An adoption in vega overrides the native hc parent link.
-    pub fn parent(&self, agent: &Value) -> Option<crate::state::Parent> {
-        crate::state::parent_of(self.pane(), crate::agent_name(agent)).or_else(|| {
-            let parent = agent["parent"].as_str().filter(|p| !p.is_empty())?;
-            let address = crate::pane::parse(parent)?;
-            Some(crate::state::Parent {
-                pane: address.pane,
-                host: address.machine.unwrap_or_else(crate::state::post_host),
-            })
-        })
-    }
 }
 
 /// The hc terminal that hosts this process, verified by process ancestry.
 /// No environment means no terminal.
-pub fn own_terminal() -> Result<Terminal, Failure> {
+pub(crate) fn own_terminal() -> Result<Terminal, Failure> {
     let missing = || {
         Failure::new(
             "not_in_terminal",
@@ -91,17 +61,13 @@ pub fn own_terminal() -> Result<Terminal, Failure> {
     }
 }
 
-pub fn hc(args: &[&str]) -> Result<Value, Failure> {
-    hc_on(crate::machine(), args, None)
-}
-
-pub fn hc_local(args: &[&str]) -> Result<Value, Failure> {
+pub(crate) fn hc_local(args: &[&str]) -> Result<Value, Failure> {
     hc_on(None, args, None)
 }
 
 /// Compatibility argv for vega's existing callers, translated to schema-covered
 /// RPC requests. No CLI display JSON is parsed. Unknown arguments fail closed.
-pub fn hc_on(
+pub(crate) fn hc_on(
     target: Option<&str>,
     args: &[&str],
     timeout: Option<Duration>,
@@ -225,7 +191,7 @@ pub fn hc_on(
 /// Full Terminal inventory (including remote machine addresses). hc's CLI `ls`
 /// display summaries are never parsed: they omit labels and foreground metadata.
 /// Consumers must scope local-only operations by address themselves.
-pub fn terminal_list() -> Result<Value, Failure> {
+pub(crate) fn terminal_list() -> Result<Value, Failure> {
     let result = rpc("terminal.list", serde_json::json!({}), DAEMON_CALL_TIMEOUT)?;
     if !result["terminals"].is_array() {
         return Err(Failure::new(
@@ -235,24 +201,6 @@ pub fn terminal_list() -> Result<Value, Failure> {
         ));
     }
     Ok(result)
-}
-
-/// hc owns the fleet. Errors are not an empty fleet: never deploy against a
-/// stale fallback.
-pub fn machines() -> Result<Value, Failure> {
-    let v = hc_local(&["machine", "ls"])?;
-    let rows = v["machines"].as_array().ok_or_else(|| {
-        Failure::new(
-            "hc_bad_output",
-            "machine list has no machines array",
-            "check hc --version",
-        )
-    })?;
-    let paused = crate::paused::list();
-    Ok(Value::Array(rows.iter().map(|m| {
-        let off = m["name"].as_str().is_some_and(|n| paused.iter().any(|p| p == n));
-        serde_json::json!({"label":m["name"],"target":m["target"],"host":m["host"],"enabled":!off,"paused":off,"via":m["via"],"backend":"hc"})
-    }).collect()))
 }
 
 /// A corp/inbox-only host must never acquire command access to a private host.
@@ -272,7 +220,7 @@ pub fn check_direction(target: &str) -> Result<(), Failure> {
 /// One JSON-lines RPC over hc's supported stdio transport. Unlike `hc run`,
 /// terminal.run accepts an environment separately from argv. EOF closes the
 /// one-shot connection after its reply; no core lifecycle command is issued.
-pub fn rpc(method: &str, params: Value, timeout: Duration) -> Result<Value, Failure> {
+pub(crate) fn rpc(method: &str, params: Value, timeout: Duration) -> Result<Value, Failure> {
     rpc_with_timeout(method, params, Some(timeout))
 }
 
@@ -422,6 +370,6 @@ pub fn validate_result(method: &str, result: &Value) -> Result<(), Failure> {
     })
 }
 
-#[path = "hc_connection.rs"]
-mod connection;
-pub use connection::Connection;
+#[cfg(all(test, unix))]
+#[path = "hc_tests.rs"]
+mod tests;

@@ -37,7 +37,7 @@ fn main() -> ExitCode {
             .iter()
             .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
     {
-        let _ = vega_herdr::own_terminal();
+        let _ = vega_herdr::mux::current().map(|m| m.own());
     }
 
     let bin = format!("{PREFIX}{name}");

@@ -1,6 +1,5 @@
-#![cfg(unix)]
+use crate::hc::{hc_local, hc_on, own_terminal, Terminal};
 use std::{env, fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
-use vega_herdr::{hc_local, hc_on, own_terminal, Terminal};
 
 #[test]
 fn fake_hc_contract() {
@@ -11,9 +10,11 @@ fn fake_hc_contract() {
             }
             "hc_agent_cwd" | "hc_agent_launch_cwd" => {
                 let terminal = own_terminal().unwrap();
-                let metadata = terminal.agent().unwrap();
+                use crate::mux::Mux;
+                let id = crate::mux::TerminalId::parse(terminal.pane()).unwrap();
+                let cwd = crate::mux::hc::Hc.get(&id).unwrap().cwd;
                 assert_eq!(
-                    metadata["cwd"],
+                    cwd,
                     if case == "hc_agent_cwd" {
                         "/agent/rally-coach"
                     } else {
@@ -32,7 +33,7 @@ fn fake_hc_contract() {
                 );
             }
             "bounded_send" => {
-                vega_herdr::bound_daemon_calls();
+                crate::bound_daemon_calls();
                 assert_eq!(
                     hc_local(&["send", "t8", "literal --text"]).unwrap()["turn"],
                     1
@@ -170,7 +171,7 @@ print(json.dumps({{"jsonrpc":"2.0","id":r['id'],"result":t}}))
         let request = dir.path().join("request");
         let _ = fs::remove_file(&args);
         let mut cmd = Command::new(env::current_exe().unwrap());
-        cmd.args(["--exact", "fake_hc_contract", "--nocapture"])
+        cmd.args(["--exact", "hc::tests::fake_hc_contract", "--nocapture"])
             .env("VEGA_HC_TEST", case)
             .env("VEGA_HC_ARGS", &args)
             .env("VEGA_HC_REQUEST", &request)
@@ -227,62 +228,13 @@ print(json.dumps({{"jsonrpc":"2.0","id":r['id'],"result":t}}))
 }
 
 #[test]
-fn fleet_reads_hc_machines_without_a_fallback() {
-    if let Ok(case) = env::var("VEGA_FLEET_TEST") {
-        let result = vega_herdr::hc::machines();
-        match case.as_str() {
-            "hc" => {
-                let list = result.unwrap();
-                assert_eq!(list[0]["label"], "corp");
-                assert_eq!(list[0]["target"], "user@corp:22");
-                assert_eq!(list[0]["backend"], "hc");
-            }
-            "empty" => assert_eq!(result.unwrap(), serde_json::json!([])),
-            "bad" => assert_eq!(result.unwrap_err().code, "hc_bad_output"),
-            _ => assert_eq!(result.unwrap_err().code, "hc_bad_output"),
-        }
-        return;
-    }
-    let d = tempfile::tempdir().unwrap();
-    let hc = d.path().join("hc");
-    fs::write(
-        &hc,
-        r#"#!/usr/bin/python3
-import json,os,sys
-r=json.loads(sys.stdin.readline()); c=os.environ['VEGA_FLEET_TEST']
-if c=='failed':sys.exit(1)
-v={'machines':[]} if c=='empty' else {} if c=='bad' else {'machines':[{'name':'corp','target':'user@corp:22','host':'corp','via':False,'state':'connected','id':'id','version':'0.1.18'}]}
-print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}))
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
-    for case in ["hc", "empty", "bad", "failed"] {
-        let o = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "fleet_reads_hc_machines_without_a_fallback"])
-            .env_clear()
-            .env("HOME", d.path())
-            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
-            .env("VEGA_FLEET_TEST", case)
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        );
-    }
-}
-
-#[test]
 fn rpc_keeps_stdin_open_and_bounds_process_cleanup() {
     if let Ok(case) = env::var("VEGA_HC_PIPE_TEST") {
         let start = std::time::Instant::now();
         let result = if case == "unbounded" {
             hc_local(&["exec", "--", "true"])
         } else {
-            vega_herdr::hc::rpc(
+            crate::hc::rpc(
                 "machine.exec",
                 serde_json::json!({"argv":["true"]}),
                 // Generous under load (python startup); the fake sleeps 30 s, so
@@ -332,7 +284,7 @@ time.sleep(30)
         let out = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
-                "rpc_keeps_stdin_open_and_bounds_process_cleanup",
+                "hc::tests::rpc_keeps_stdin_open_and_bounds_process_cleanup",
                 "--nocapture",
             ])
             .env_clear()
@@ -370,7 +322,7 @@ time.sleep(30)
 #[test]
 fn rpc_contract() {
     if let Ok(case) = env::var("VEGA_HC_RPC_TEST") {
-        let result = vega_herdr::hc::rpc(
+        let result = crate::hc::rpc(
             "terminal.run",
             serde_json::json!({
                 "argv":["codex","literal $text; no shell"], "env":{"SPECIAL":"a b"},
@@ -418,7 +370,7 @@ esac
     ] {
         let args = dir.path().join("args");
         let out = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "rpc_contract", "--nocapture"])
+            .args(["--exact", "hc::tests::rpc_contract", "--nocapture"])
             .env("VEGA_HC_RPC_TEST", case)
             .env("VEGA_HC_ARGS", &args)
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
@@ -440,7 +392,7 @@ esac
 #[test]
 fn history_events_bind_no_inherited_pane_or_session() {
     if env::var_os("VEGA_HC_EMPTY_TEST").is_some() {
-        let event = vega_herdr::history::event("host", "test", serde_json::json!({}));
+        let event = crate::history::event("host", "test", serde_json::json!({}));
         assert!(event["pane"].is_null(), "{event}");
         assert!(event["session"].is_null(), "{event}");
         return;
@@ -448,7 +400,7 @@ fn history_events_bind_no_inherited_pane_or_session() {
     let out = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            "history_events_bind_no_inherited_pane_or_session",
+            "hc::tests::history_events_bind_no_inherited_pane_or_session",
             "--nocapture",
         ])
         .env_clear()
@@ -470,7 +422,7 @@ fn history_events_bind_no_inherited_pane_or_session() {
 fn terminal_list_contract_preserves_full_metadata() {
     use serde_json::{json, Value};
     if env::var_os("VEGA_HC_LIST_TEST").is_some() {
-        let list = vega_herdr::hc::terminal_list().unwrap();
+        let list = crate::hc::terminal_list().unwrap();
         let terminal = &list["terminals"][0];
         assert_eq!(terminal["status"]["app"], "claude-code");
         assert_eq!(terminal["status"]["state"], "working");
@@ -523,7 +475,7 @@ esac
     let out = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            "terminal_list_contract_preserves_full_metadata",
+            "hc::tests::terminal_list_contract_preserves_full_metadata",
             "--nocapture",
         ])
         .env_remove("HC_TERMINAL_ID")
@@ -550,7 +502,7 @@ esac
 #[test]
 fn terminal_list_without_machines_reads_as_empty() {
     if env::var("VEGA_HC_NO_MACHINES").is_ok() {
-        let list = vega_herdr::hc::terminal_list().unwrap();
+        let list = crate::hc::terminal_list().unwrap();
         assert_eq!(list["machines"], serde_json::json!([]));
         assert_eq!(list["terminals"][0]["address"], "t3");
         return;
@@ -566,7 +518,7 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"terminals":[{"addre
     let out = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            "terminal_list_without_machines_reads_as_empty",
+            "hc::tests::terminal_list_without_machines_reads_as_empty",
             "--nocapture",
         ])
         .env("VEGA_HC_NO_MACHINES", "1")
