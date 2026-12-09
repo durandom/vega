@@ -5,6 +5,12 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::{env, path::Path, process::Command, time::Duration};
 
+/// The shared herdr-app layout document. UI adapters choose their existing
+/// deadline without exposing the hc transport to plugin consumers.
+pub fn document(timeout: Duration) -> Result<Value, Failure> {
+    hc::rpc("doc.get", json!({"name":"herdr-app"}), timeout)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HerdrApp {
     offline: bool,
