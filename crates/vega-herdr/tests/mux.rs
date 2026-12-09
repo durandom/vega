@@ -32,22 +32,24 @@ fn contract() {
     assert_eq!(mux.resolve("worker", Some("io")).unwrap().id, id);
     assert!(mux.resolve("hc:other/t7", Some("io")).is_err());
     assert!(mux.resolve("rex:abc", None).is_err());
-    let t = mux
-        .spawn(&Spawn {
-            argv: vec!["codex".into(), "literal $text; no shell".into()],
-            env: [("SPECIAL".into(), "a b".into())].into(),
-            cwd: Some("/repo".into()),
-            name: Some("worker".into()),
-            machine: Some("io".into()),
-            meta: [("vega.role".into(), "sentinel".into())].into(),
-            parent: TerminalId::parse("t2"),
-            outlive_parent: true,
-            keep: true,
-            ..Default::default()
-        })
-        .unwrap();
+    let mut spec = Spawn {
+        argv: vec!["codex".into(), "literal $text; no shell".into()],
+        env: [("SPECIAL".into(), "a b".into())].into(),
+        cwd: Some("/repo".into()),
+        name: Some("worker".into()),
+        machine: Some("io".into()),
+        meta: [("vega.role".into(), "sentinel".into())].into(),
+        parent: TerminalId::parse("t2"),
+        outlive_parent: true,
+        keep: true,
+        ..Default::default()
+    };
+    let t = mux.spawn(&spec).unwrap();
     assert_eq!(t.id, id);
     assert_eq!(t.first_message_sent, Some(false));
+    spec.wait = true;
+    // The fake keeps a first turn running beyond the old 30-second RPC cap.
+    assert_eq!(mux.spawn(&spec).unwrap().id, id);
     for guard in [Guard::None, Guard::IfIdle, Guard::Force] {
         assert_eq!(
             mux.send(&id, "literal\n--text", guard).unwrap(),
@@ -138,7 +140,7 @@ fn contract() {
             Duration::from_millis(100)
         )
         .unwrap_err()
-        .is_timeout());
+        .is_not_found());
 }
 
 #[test]
@@ -181,9 +183,14 @@ elif m=='terminal.list':reply({'hidden_finished':0,'machines':[],'terminals':[di
 elif m=='terminal.run':
  assert p['argv']==['codex','literal $text; no shell'] and p['env']=={'SPECIAL':'a b'}
  assert p['on']=='io' and p['cwd']=='/repo' and p['labels']=={'vega.role':'sentinel'}
- assert p['parent']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep'] and not p['wait']
+ assert p['parent']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep']
+ if p['wait']:
+  assert p['timeout']==180;time.sleep(30.2)
+ else:assert 'timeout' not in p
  reply(dict(t,first_message={'sent':False}))
 elif m=='terminal.get':
+ if p['terminal']=='t99':
+  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'message':'no terminal t99','data':{'kind':'not_found'}}}));sys.exit()
  c=os.environ.get('VEGA_OWN_CASE')
  if c:
   assert p['terminal']=='t7' and p['caller']=='t7'

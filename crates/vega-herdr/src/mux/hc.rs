@@ -249,7 +249,15 @@ impl Mux for Hc {
             "parent":spec.parent.as_ref().map(TerminalId::address),
             "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
         caller(&mut p);
-        terminal(&crate::hc::rpc("terminal.run", p, Duration::from_secs(30))?)
+        let launch_budget = Duration::from_secs(30);
+        let timeout = if spec.wait {
+            let wait = Duration::from_secs(180);
+            p["timeout"] = wait.as_secs_f64().into();
+            wait + launch_budget
+        } else {
+            launch_budget
+        };
+        terminal(&crate::hc::rpc("terminal.run", p, timeout)?)
     }
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {
         let mut p = json!({"terminal":id.address(),"text":text});
@@ -291,6 +299,14 @@ impl Mux for Hc {
         let deadline = std::time::Instant::now() + timeout;
         // Subscribe first so a transition between reading and waiting cannot be lost.
         let mut events = self.events()?;
+        let satisfies = |t: &Terminal| match until {
+            Until::Exit => matches!(t.state, State::Finished { .. }),
+            Until::Status(s) => t.agent.as_ref().is_some_and(|a| a.status == s),
+        };
+        let current = self.get(id)?;
+        if satisfies(&current) {
+            return Ok(current);
+        }
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             let Some(event) = events.next(remaining)? else {
@@ -311,10 +327,7 @@ impl Mux for Hc {
                 _ => None,
             };
             if let Some(t) = found {
-                if match until {
-                    Until::Exit => matches!(t.state, State::Finished { .. }),
-                    Until::Status(s) => t.agent.as_ref().is_some_and(|a| a.status == s),
-                } {
+                if satisfies(&t) {
                     return Ok(t);
                 }
             }

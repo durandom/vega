@@ -6,7 +6,19 @@ use serde_json::{json, Value};
 use std::{env, path::Path, process::Command, time::Duration};
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HerdrApp;
+pub struct HerdrApp {
+    offline: bool,
+}
+
+impl HerdrApp {
+    /// An absent window does not erase placement inherited from a verified caller.
+    pub(super) fn offline_for_caller() -> Option<Self> {
+        let mux = crate::mux::current().ok()?;
+        let own = mux.own().ok()??;
+        mux.get(&own).ok()?.meta.get("herdr.space")?;
+        Some(Self { offline: true })
+    }
+}
 
 #[derive(Debug)]
 pub enum Placement {
@@ -332,6 +344,12 @@ impl Ui for HerdrApp {
                 spec.meta.insert("herdr.space".into(), space.clone());
             }
         }
+        if self.offline {
+            if matches!(place, Place::NewSpace { .. }) {
+                println!("placement: no local herdr-app; started as a tab in the caller's space");
+            }
+            return Ok(Placed::Unplaced);
+        }
         let Place::NewSpace { name } = place else {
             return Ok(Placed::HerdrApp(Placement::Tab));
         };
@@ -387,6 +405,13 @@ impl Ui for HerdrApp {
         Ok(())
     }
     fn focus(&self, id: &TerminalId) -> Result<(), Failure> {
+        if self.offline {
+            return Err(Failure::new(
+                "app_unavailable",
+                "no local app socket",
+                "open herdr-app",
+            ));
+        }
         app(&["do", "agent.focus", "--terminal", &id.address()]).map(|_| ())
     }
     fn toast(&self, note: &Note) -> Result<(), Failure> {

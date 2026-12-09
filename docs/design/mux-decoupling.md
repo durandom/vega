@@ -202,18 +202,21 @@ pub trait Ui {
     fn kind(&self) -> UiKind;                                    // HerdrApp | Headless
     fn place(&self, spec: &mut Spawn, place: &Place, mux: &dyn Mux) -> Result<Placed, Failure>;
                                                                  // before spawn: add UI meta, open a space
-    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure>;  // after spawn: select, warn
+    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure>;  // after spawn: confirm adoption, clean placeholders, warn
     fn focus(&self, id: &TerminalId) -> Result<(), Failure>;     // bring it in front of the human
     fn toast(&self, note: &Note) -> Result<(), Failure>;         // today: channel_unavailable
 }
 ```
 
 For herdr-app, `place` writes `herdr.space` / `herdr.tab` into the spawn's meta and runs
-`herdr-app do space.new`, `placed` runs `space.select`, `focus` runs `agent.focus`: exactly what `hc_spawn.rs`
-and `remote_space.rs` do now. `Headless` returns `Placed::Unplaced` and the message vega prints today
+`herdr-app do space.new` and restores the previously shown space with `space.select`. After spawn,
+`placed` confirms remote adoption and cleans up placeholder shells; `focus` runs `agent.focus`: exactly
+what `hc_spawn.rs` and `remote_space.rs` do now. `Headless` returns `Placed::Unplaced` and the message vega prints today
 ("placement: child remains unplaced …"). `ui::detect(machine)` picks the UI per target: a reachable local
-herdr-app socket, or for a remote spawn a reachable herdr-app window on a saved hc host, otherwise
-`Headless`. Detection only reads; the herdr-app adapter owns remote discovery and placement, and Headless
+herdr-app socket, or for a remote spawn a reachable herdr-app window on a saved hc host. For local spawns,
+a verified caller carrying `herdr.space` selects the herdr-app adapter in offline mode: it preserves that
+space label without a window and prints the existing tab fallback message for a new-space request.
+Otherwise detection selects `Headless`. Detection only reads; the herdr-app adapter owns remote discovery and placement, and Headless
 always returns `Placed::Unplaced`. The UI is independent of the multiplexer: herdr-app needs hc, but hc
 does not need herdr-app.
 

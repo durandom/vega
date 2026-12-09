@@ -42,7 +42,13 @@ pub fn detect(machine: Option<&str>) -> Box<dyn Ui> {
     if herdr_app::reachable()
         || machine.is_some() && crate::mux::current().is_ok_and(herdr_app::remote_reachable)
     {
-        Box::new(herdr_app::HerdrApp)
+        Box::new(herdr_app::HerdrApp::default())
+    } else if let Some(ui) = machine
+        .is_none()
+        .then(herdr_app::HerdrApp::offline_for_caller)
+        .flatten()
+    {
+        Box::new(ui)
     } else {
         Box::new(headless::Headless)
     }

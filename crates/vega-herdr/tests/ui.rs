@@ -28,13 +28,39 @@ fn ui_detection_and_placement_keep_the_app_contract() {
         ));
         assert!(detached.meta.is_empty());
         if case == "headless" || case == "stale" {
-            assert_eq!(ui.kind(), UiKind::Headless);
+            assert_eq!(
+                ui.kind(),
+                if case == "headless" {
+                    UiKind::HerdrApp
+                } else {
+                    UiKind::Headless
+                }
+            );
             let mut spec = Spawn::default();
             assert!(matches!(
                 ui.place(&mut spec, &Place::Tab, &Hc).unwrap(),
                 Placed::Unplaced
             ));
-            assert!(spec.meta.is_empty());
+            if case == "headless" {
+                assert_eq!(spec.meta["herdr.space"], "sp1");
+                let mut background = Spawn::default();
+                ui.place(&mut background, &Place::Background, &Hc).unwrap();
+                assert!(background.meta.is_empty());
+                assert!(matches!(
+                    ui.place(
+                        &mut spec,
+                        &Place::NewSpace {
+                            name: "branch".into()
+                        },
+                        &Hc
+                    )
+                    .unwrap(),
+                    Placed::Unplaced
+                ));
+                assert_eq!(spec.meta["herdr.space"], "sp1");
+            } else {
+                assert!(spec.meta.is_empty());
+            }
             assert_eq!(
                 ui.focus(&TerminalId::parse("t7").unwrap())
                     .unwrap_err()
@@ -120,9 +146,12 @@ print(json.dumps(v))
 import json,sys,os
 r=json.loads(sys.stdin.readline())
 with open(os.environ['VEGA_UI_LOG'],'a') as f:f.write(json.dumps(r)+'\n')
-assert r['method'] in ['terminal.kill','terminal.rm'] and r['params']=={'terminal':'t9'}
 t={'address':'t9','labels':{},'state':'finished','argv':[],'cwd':'/repo','created_ms':0,'screen':'exact','cols':80,'rows':24}
-print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':t if r['method']=='terminal.kill' else {'removed':'t9'}}))
+if r['method']=='terminal.get':
+ assert r['params']=={'terminal':'t7','caller':'t7'}
+ t.update(address='t7',state='live',pid=int(os.environ['VEGA_UI_PARENT_PID']),labels={'herdr.space':'sp1'})
+else:assert r['method'] in ['terminal.kill','terminal.rm'] and r['params']=={'terminal':'t9'}
+print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':{'removed':'t9'} if r['method']=='terminal.rm' else t}))
 "#).unwrap();
     fs::set_permissions(&hc, fs::Permissions::from_mode(0o755)).unwrap();
     for case in [
@@ -162,6 +191,8 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':t if r['method']=='termi
             .env("HERDR_APP_HOME", app_home)
             .env("VEGA_UI_TEST", case)
             .env("VEGA_UI_LOG", &log)
+            .env("HC_TERMINAL_ID", if case == "headless" { "t7" } else { "" })
+            .env("VEGA_UI_PARENT_PID", std::process::id().to_string())
             .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
             .output()
             .unwrap();
@@ -172,8 +203,19 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':t if r['method']=='termi
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        if case == "headless" || case == "stale" {
+        if case == "stale" {
             assert!(!log.exists());
+        }
+        if case == "headless" {
+            let calls: Vec<Value> = fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert!(calls.len() >= 4);
+            assert!(calls.iter().all(|c| c["method"] == "terminal.get"));
+            assert!(String::from_utf8_lossy(&out.stdout)
+                .contains("placement: no local herdr-app; started as a tab in the caller's space"));
         }
         if case == "app" {
             let calls: Vec<Value> = fs::read_to_string(log)
