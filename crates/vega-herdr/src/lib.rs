@@ -34,6 +34,7 @@ pub mod routes;
 pub mod service_config;
 pub mod state;
 pub mod theme;
+pub mod ui;
 pub mod vegad_env;
 pub mod waiting;
 #[cfg(unix)]
