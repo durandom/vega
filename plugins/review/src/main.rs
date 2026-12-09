@@ -24,7 +24,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use vega_herdr::state::{mode_of, redirects_questions, state_file};
-use vega_herdr::{agent_name, cell, machine, own_terminal, print_failure, Failure};
+use vega_herdr::{cell, machine, print_failure, Failure};
 
 use inbox::{
     mail_text, read_request, valid_patch_name, write_response, Inbox, MAX_PATCH, STATUSES,
@@ -317,7 +317,16 @@ fn lock_review(dir: &Path) -> Result<fs::File, Failure> {
 }
 
 fn my_pane() -> Result<String, Failure> {
-    own_terminal().map(|m| m.pane().to_string())
+    vega_herdr::mux::current()?
+        .own()?
+        .map(|id| id.address())
+        .ok_or_else(|| {
+            Failure::new(
+                "not_in_terminal",
+                "no terminal hosts this process",
+                "run this from a terminal with its context and process ancestry intact",
+            )
+        })
 }
 
 /// Whether the owner works in this pane: no parent, or a headed child.
@@ -326,12 +335,17 @@ fn owner_works_here(pane: &str) -> bool {
     if !vega_herdr::pane::is_hc_id(pane) {
         return false;
     }
-    let terminal = vega_herdr::Terminal::Hc(pane.into());
-    let Ok(a) = terminal.agent() else {
+    let Ok(t) = vega_herdr::mux::current().and_then(|mux| mux.resolve(pane, None)) else {
         return false;
     };
-    let name = agent_name(&a);
-    !redirects_questions(terminal.parent(&a).as_ref(), mode_of(machine(), pane, name))
+    let name = if t.name.is_empty() { "-" } else { &t.name };
+    let parent = vega_herdr::state::parent_of(pane, name).or_else(|| {
+        t.parent.map(|id| vega_herdr::state::Parent {
+            pane: id.id,
+            host: id.machine.unwrap_or_else(vega_herdr::state::post_host),
+        })
+    });
+    !redirects_questions(parent.as_ref(), mode_of(machine(), pane, name))
 }
 
 fn random_hex(bytes: usize) -> Result<String, Failure> {
