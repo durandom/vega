@@ -157,7 +157,13 @@ fn send(cmd: &Cmd) -> Result<(), vega_herdr::Failure> {
             "sidebar rows are hc labels",
         ));
     }
-    vega_herdr::hc::hc_local(&refs[1..]).map(|_| ())
+    let id = vega_herdr::mux::TerminalId::parse(refs[2]).expect("sidebar terminal address");
+    let changes: Vec<_> = refs[3..]
+        .iter()
+        .filter_map(|s| s.split_once('='))
+        .map(|(key, value)| (key, Some(value)))
+        .collect();
+    vega_herdr::mux::current()?.set_meta(&id, &changes)
 }
 
 /// All project claims owned by this pane, including group members without a
@@ -247,7 +253,7 @@ fn run(rx: mpsc::Receiver<(Vec<Cmd>, bool)>) {
                 Ok(_) => state.withdrawn_ok(&k),
                 Err(f) => {
                     // A target that is gone needs no clearing.
-                    let gone = f.code.ends_with("not_found");
+                    let gone = f.is_not_found() || f.is_missing_backend();
                     if state.withdraw_failed(k.clone(), cmd, gone) {
                         crate::log(&format!(
                             "sidebar: clearing {} failed, retrying: {} {}",
@@ -269,7 +275,7 @@ fn run(rx: mpsc::Receiver<(Vec<Cmd>, bool)>) {
                         "metadata failed for {}: {} {}",
                         k.1, f.code, f.message
                     ));
-                    gone |= f.code.ends_with("not_found");
+                    gone |= f.is_not_found() || f.is_missing_backend();
                 }
             }
             if gone {

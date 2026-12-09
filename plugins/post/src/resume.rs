@@ -16,7 +16,7 @@ pub fn spawn() {
                     crate::log(&summary(mode, &pass));
                     return;
                 }
-                Err(f) if f.code == "hc_not_found" => return,
+                Err(f) if f.is_missing_backend() => return,
                 Err(f) => {
                     if !std::mem::replace(&mut logged, true) {
                         crate::log(&format!("resume: waiting for hc ({})", f.message));

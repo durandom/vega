@@ -1,6 +1,9 @@
 //! Local discovery and target transport for hc terminals.
 use serde_json::{json, Value};
-use vega_herdr::{hc::hc_local, Failure};
+use vega_herdr::{
+    mux::{self, Guard, State, Terminal, TerminalId},
+    Failure,
+};
 
 /// Internal pane spelling. Canonical addresses and bare IDs share an inbox.
 pub fn bare(pane: &str) -> &str {
@@ -15,77 +18,34 @@ pub fn is_hc(pane: &str) -> bool {
     vega_herdr::pane::parse(pane).is_some()
 }
 
-/// Only this core's terminals: remote cwd/identity belongs to its own vegad.
-pub fn local_terminal(t: &Value) -> bool {
-    t["address"]
-        .as_str()
-        .is_some_and(vega_herdr::pane::is_hc_id)
-}
-
-pub fn hc_agents(v: &Value) -> Result<Vec<Value>, Failure> {
-    let terminals = v["terminals"].as_array().ok_or_else(|| {
-        Failure::new(
-            "hc_bad_output",
-            "terminal.list has no terminals list",
-            "check hc --version",
-        )
-    })?;
-    Ok(terminals
+/// Relay/registry projection of typed inventory. These are vega policy fields,
+/// not hc wire terminals; preserve the established consumer/output schema.
+pub fn agents(terminals: &[Terminal]) -> Vec<Value> {
+    terminals
         .iter()
-        .filter(|t| local_terminal(t) && t["state"] == "live")
+        .filter(|t| t.id.machine.is_none() && t.state == State::Live)
         .map(|t| {
-            let kind = match t["status"]["app"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or(t["labels"]["vega.harness"].as_str())
-                .unwrap_or("")
-            {
-                "claude-code" => "claude",
-                k => k,
-            };
             json!({
-                "pane_id": t["address"], "backend": "hc",
-                "address": format!("hc:{}", t["address"].as_str().unwrap()),
-                "name": t["name"], "agent": kind, "labels": t["labels"],
-                "agent_status": t["status"]["state"].as_str().unwrap_or("unknown"),
-                "completion_seq": t["turn"], "parent": t["parent"],
-                "cwd": t["foreground"]["cwd"].as_str().or(t["cwd"].as_str()).unwrap_or(""),
-                // Its own launch shell in front (also hc keep's recovery shell).
-                "launch_shell": t["pid"].is_u64() && t["foreground"]["pid"] == t["pid"]
+                "pane_id": t.id.address(), "backend": t.id.backend.to_string(),
+                "address": t.id.to_string(), "name": t.name,
+                "agent": t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or(""),
+                "labels": t.meta,
+                "agent_status": t.agent.as_ref().map(|a| a.status.as_str()).unwrap_or("unknown"),
+                "completion_seq": t.agent.as_ref().map(|a| a.turn),
+                "parent": t.parent.as_ref().map(TerminalId::address),
+                "cwd": t.cwd, "launch_shell": t.launch_shell()
             })
         })
-        .collect())
+        .collect()
 }
 
 pub fn hc_list() -> Result<Vec<Value>, Failure> {
-    let list = vega_herdr::hc::terminal_list()?;
-    vega_herdr::resume::record_scan(&list);
-    let mut agents = hc_agents(&list)?;
-    // This machine's shared layout supplies a project folder when the launch
-    // shell and foreground leader both remain at home. Never inspect remote paths.
-    if let Ok(doc) = vega_herdr::hc::rpc(
-        "doc.get",
-        json!({"name":"herdr-app"}),
-        std::time::Duration::from_secs(2),
-    ) {
-        apply_spaces(&mut agents, &doc);
-    }
+    let list = mux::current()?.list()?;
+    vega_herdr::resume::record_terminals(&list);
+    let mut agents = agents(&list);
+    // The herdr-app adapter enriches local projects without UI detection.
+    crate::herdr_app::enrich(&mut agents);
     Ok(agents)
-}
-
-pub(crate) fn apply_spaces(agents: &mut [Value], doc: &Value) {
-    for agent in agents {
-        let space = agent["labels"]["herdr.space"].as_str();
-        if let Some(s) = doc["value"]["spaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|s| space.is_some() && s["id"].as_str() == space)
-        {
-            agent["space_folder"] = s["folder"].clone();
-            agent["space_name"] = s["name"].clone();
-        }
-    }
 }
 
 /// A failed source is not an empty one.
@@ -165,9 +125,15 @@ pub fn send_hc(pane: &str, text: &str, queued: bool) -> Result<(), Failure> {
 
 pub fn send_hc_with(pane: &str, text: &str, queued: bool, unknown_ok: bool) -> Result<(), Failure> {
     let pane = bare(pane);
-    let t = hc_local(&["get", pane])?;
-    let status = t["status"]["state"].as_str().unwrap_or("unknown");
-    if t["state"] != "live" {
+    let mux = mux::current()?;
+    let id = TerminalId::parse(pane).expect("validated terminal address");
+    let t = mux.get(&id)?;
+    let status = t
+        .agent
+        .as_ref()
+        .map(|a| a.status.as_str())
+        .unwrap_or("unknown");
+    if t.state != State::Live {
         return Err(Failure::new(
             "pane_gone",
             "terminal finished",
@@ -181,20 +147,17 @@ pub fn send_hc_with(pane: &str, text: &str, queued: bool, unknown_ok: bool) -> R
             "wait for an idle or done terminal",
         ));
     };
-    let mut args = vec!["send"];
-    args.extend(guard);
-    args.extend([pane, text]);
-    hc_local(&args)?;
+    mux.send(&id, text, guard)?;
     Ok(())
 }
 
-/// The `hc send` guard flags for a terminal status, or `None` to refuse.
-fn send_guard(status: &str, queued: bool, unknown_ok: bool) -> Option<&'static [&'static str]> {
+/// The atomic delivery guard for a terminal status, or None to refuse.
+fn send_guard(status: &str, queued: bool, unknown_ok: bool) -> Option<Guard> {
     match status {
-        "idle" => Some(&["--if", "idle"]),
-        "done" => Some(&[]),
-        "working" if queued => Some(&[]),
-        "unknown" if unknown_ok => Some(&[]),
+        "idle" => Some(Guard::IfIdle),
+        "done" => Some(Guard::None),
+        "working" if queued => Some(Guard::None),
+        "unknown" if unknown_ok => Some(Guard::None),
         _ => None,
     }
 }
@@ -258,15 +221,12 @@ mod tests {
 
     #[test]
     fn unknown_terminals_take_a_line_only_when_the_caller_saw_an_empty_box() {
-        assert_eq!(
-            send_guard("idle", false, false),
-            Some(&["--if", "idle"][..])
-        );
-        assert_eq!(send_guard("done", false, false), Some(&[][..]));
+        assert_eq!(send_guard("idle", false, false), Some(Guard::IfIdle));
+        assert_eq!(send_guard("done", false, false), Some(Guard::None));
         assert_eq!(send_guard("working", false, false), None);
-        assert_eq!(send_guard("working", true, false), Some(&[][..]));
+        assert_eq!(send_guard("working", true, false), Some(Guard::None));
         assert_eq!(send_guard("unknown", true, false), None, "vega-lhc.257");
-        assert_eq!(send_guard("unknown", false, true), Some(&[][..]));
+        assert_eq!(send_guard("unknown", false, true), Some(Guard::None));
         assert_eq!(send_guard("blocked", true, true), None);
     }
 
@@ -278,8 +238,14 @@ mod tests {
             {"address":"t3","state":"live","cwd":"/home/user","status":null,"labels":{"herdr.space":"sp1","vega.harness":"codex"}},
             {"address":"remote/t1","state":"live","cwd":"/remote"}
         ]});
-        let mut agents = hc_agents(&snapshot).unwrap();
-        apply_spaces(
+        let typed: Vec<_> = snapshot["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| mux::hc::terminal(t).unwrap())
+            .collect();
+        let mut agents = agents(&typed);
+        crate::herdr_app::apply_spaces(
             &mut agents,
             &json!({"version":1,"value":{"spaces":[{"id":"sp1","name":"vega","folder":"/repo","tabs":[]}]}}),
         );
@@ -311,10 +277,7 @@ mod tests {
         let down = Inventory {
             hc: Err("down".into()),
         };
-        assert_eq!(
-            down.checked().unwrap_err(),
-            "hc snapshot unavailable: down"
-        );
+        assert_eq!(down.checked().unwrap_err(), "hc snapshot unavailable: down");
         assert!(down.agents().is_empty());
         let up = Inventory {
             hc: Ok(vec![json!({"pane_id":"t1","backend":"hc"})]),

@@ -448,9 +448,11 @@ fn local_pane_open(pane: &str) -> Option<bool> {
     if !terminals::is_hc(pane) {
         return Some(false);
     }
-    match vega_herdr::hc::hc_local(&["get", pane]) {
-        Ok(t) => Some(t["state"] == "live"),
-        Err(e) if e.code == "pane_not_found" => Some(false),
+    match vega_herdr::mux::current()
+        .and_then(|mux| mux.resolve(pane, None))
+    {
+        Ok(t) => Some(t.state == vega_herdr::mux::State::Live),
+        Err(e) if e.is_not_found() => Some(false),
         Err(_) => None,
     }
 }
@@ -547,8 +549,13 @@ async fn resolve_target(
     if reached == reach::Reach::Gone {
         if let Some(machine) = machine.as_deref() {
             let address = format!("{machine}/{target}");
-            let terminal = vega_herdr::hc::hc_on(None, &["get", &address], Some(reach::WAIT));
-            if terminal.is_ok_and(|t| t["state"] == "live") {
+            let terminal = vega_herdr::mux::current().and_then(|mux| {
+                mux.get_within(
+                    &vega_herdr::mux::TerminalId::parse(&address).unwrap(),
+                    reach::WAIT,
+                )
+            });
+            if terminal.is_ok_and(|t| t.state == vega_herdr::mux::State::Live) {
                 return Ok((target, to_host, None));
             }
         }
@@ -638,15 +645,13 @@ fn send(
     };
     let me = match me {
         Ok(m) => m,
-        Err(f) if f.code == "not_in_terminal" && done.is_none() => {
-            vega_herdr::Me {
-                pane: String::new(),
-                workspace: String::new(),
-                agent: "the user".into(),
-                program: String::new(),
-                cwd: cwd(),
-            }
-        }
+        Err(f) if f.code == "not_in_terminal" && done.is_none() => vega_herdr::Me {
+            pane: String::new(),
+            workspace: String::new(),
+            agent: "the user".into(),
+            program: String::new(),
+            cwd: cwd(),
+        },
         Err(f) => return Err(f),
     };
     let my_host = self::host();
@@ -698,8 +703,14 @@ fn send(
     let pause_until = if to_host == my_host {
         pause::until(target)
     } else {
-        rt.block_on(vega_registry::get_one(&client, &vega_registry::agent_key(&to_host, target)))
-            .ok().flatten().as_ref().and_then(pause::active_until)
+        rt.block_on(vega_registry::get_one(
+            &client,
+            &vega_registry::agent_key(&to_host, target),
+        ))
+        .ok()
+        .flatten()
+        .as_ref()
+        .and_then(pause::active_until)
     };
     let ack = rt.block_on(async {
         let js = vega_registry::broker_context(client);
@@ -726,7 +737,10 @@ fn send(
     }
     let warn = || {
         if let Some(until) = pause_until {
-            println!("pause: paused until {} (urgent and parent mail break through)", pause::label(until));
+            println!(
+                "pause: paused until {} (urgent and parent mail break through)",
+                pause::label(until)
+            );
         }
         if let Some(w) = &warning {
             println!("warning: {w}");
@@ -843,22 +857,39 @@ async fn connect_patiently() -> Result<async_nats::Client, Failure> {
     .await
 }
 
+fn own_id() -> Result<vega_herdr::mux::TerminalId, Failure> {
+    vega_herdr::mux::current()?.own()?.ok_or_else(|| {
+        Failure::new(
+            "not_in_terminal",
+            "no terminal hosts this process",
+            "run this from a terminal with its context and process ancestry intact",
+        )
+    })
+}
+
 fn me() -> Result<vega_herdr::Me, Failure> {
-    let terminal = vega_herdr::own_terminal()?;
-    let vega_herdr::Terminal::Hc(ref pane) = terminal;
-    let a = terminal.agent()?;
+    let id = own_id()?;
+    let t = vega_herdr::mux::current()?.get(&id)?;
     Ok(vega_herdr::Me {
-        pane: pane.clone(),
+        pane: id.address(),
         workspace: String::new(),
         program: String::new(),
-        agent: a["kind"].as_str().unwrap_or("").into(),
-        cwd: a["cwd"].as_str().unwrap_or("").into(),
+        agent: t.agent.map(|a| a.kind).unwrap_or_default(),
+        cwd: t.cwd,
     })
 }
 
 fn own_parent() -> Option<st::Parent> {
-    let terminal = vega_herdr::own_terminal().ok()?;
-    terminal.parent(&terminal.agent().ok()?)
+    let id = own_id().ok()?;
+    let t = vega_herdr::mux::current().ok()?.get(&id).ok()?;
+    let name = if t.name.is_empty() { "-" } else { &t.name };
+    st::parent_of(&id.address(), name).or_else(|| {
+        let parent = t.parent?;
+        Some(st::Parent {
+            pane: parent.id,
+            host: parent.machine.unwrap_or_else(st::post_host),
+        })
+    })
 }
 
 fn inbox(keep: bool, max: usize) -> Result<(), Failure> {
@@ -1442,12 +1473,19 @@ async fn paused_arrivals(
     after: u64,
 ) -> Result<(u64, Option<delivery::Sender>), Failure> {
     let (unread, floor) = unread_and_floor(stream, host, pane).await?;
-    if unread == 0 { return Ok((after.max(floor), None)); }
+    if unread == 0 {
+        return Ok((after.max(floor), None));
+    }
     let mut sequence = after.max(floor);
     let mut sender = None;
     loop {
-        let msg = match stream.raw_message_builder().sequence(sequence.saturating_add(1))
-            .next_by_subject(pane_filter(host, pane)).send().await {
+        let msg = match stream
+            .raw_message_builder()
+            .sequence(sequence.saturating_add(1))
+            .next_by_subject(pane_filter(host, pane))
+            .send()
+            .await
+        {
             Ok(m) => m,
             Err(e) if e.kind() == stream::RawMessageErrorKind::NoMessageFound => break,
             Err(e) => return Err(broker_err(e)),
@@ -1459,7 +1497,8 @@ async fn paused_arrivals(
         } else if sender != Some(delivery::Sender::Urgent) {
             let from_host = parse_subject(&msg.subject).map(|(_, f)| f).unwrap_or("");
             let granted = from_host == host && hv("Vega-Inbox-Only-Host").is_some();
-            if !granted && hv(h::FROM_PANE).is_some_and(|from| pause_parent(pane, from_host, from)) {
+            if !granted && hv(h::FROM_PANE).is_some_and(|from| pause_parent(pane, from_host, from))
+            {
                 sender = Some(delivery::Sender::Parent);
             }
         }

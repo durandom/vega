@@ -1,3 +1,4 @@
+mod herdr_app;
 include!("client_common.rs");
 // `vega post`: agent mail over a NATS JetStream broker (spike, see
 // docs/design/vega-mux-broker-spike.md).
@@ -1557,12 +1558,7 @@ impl Jobs {
         }
     }
 
-    fn snapshot(
-        &mut self,
-        panes: HashMap<String, String>,
-        d: &mut Delivery,
-        sup: &mut Supervisor,
-    ) {
+    fn snapshot(&mut self, panes: HashMap<String, String>, d: &mut Delivery, sup: &mut Supervisor) {
         let now = vega_herdr::notes::now_ms() as i64;
         let changed = self.waiting.snapshot_where(&panes, now, terminals::is_hc);
         self.waiting_save(changed);
@@ -2116,12 +2112,27 @@ async fn serve(
                             if let Some((pane, _)) = parse_subject(&subject) {
                                 d.rescanned(pane);
                                 if pause::until(pane).is_some() {
-                                    match outage::bounded("pause rescan", paused_arrivals(&stream, &host, pane, d.pause_scanned(pane))).await {
+                                    match outage::bounded(
+                                        "pause rescan",
+                                        paused_arrivals(
+                                            &stream,
+                                            &host,
+                                            pane,
+                                            d.pause_scanned(pane),
+                                        ),
+                                    )
+                                    .await
+                                    {
                                         Ok((sequence, sender)) => {
                                             d.scanned_pause(pane, sequence);
-                                            if let Some(sender) = sender { d.breakthrough(pane, sender); }
-                                        },
-                                        Err(f) => { rescan = true; log(&format!("pause rescan failed: {}", f.message)); }
+                                            if let Some(sender) = sender {
+                                                d.breakthrough(pane, sender);
+                                            }
+                                        }
+                                        Err(f) => {
+                                            rescan = true;
+                                            log(&format!("pause rescan failed: {}", f.message));
+                                        }
                                     }
                                 }
                             }
@@ -2915,9 +2926,11 @@ fn screen(pane: &str) -> Option<String> {
     if !terminals::is_hc(pane) {
         return None;
     }
-    vega_herdr::hc::hc_local(&["read", "--lines", "0", terminals::bare(pane)])
+    let id = vega_herdr::mux::TerminalId::parse(pane)?;
+    vega_herdr::mux::current()
+        .ok()?
+        .read(&id, vega_herdr::mux::Lines::Visible)
         .ok()
-        .and_then(|v| v["text"].as_str().map(String::from))
 }
 
 fn notify(pane: &str, line: &str) -> Result<(), Failure> {
@@ -3734,7 +3747,6 @@ impl Layout {
         self.pane(id)
             .is_some_and(|p| vega_herdr::in_project(key, p))
     }
-
 }
 
 /// A sentinel's sidebar name: the `sentinel` symbol, then its name.
@@ -4703,10 +4715,13 @@ fn final_attention_line(pane: &str, waiting_on: Option<&[String]>) -> String {
 /// of the screen. An exhausted quota without a reset in its text takes
 /// token-burn's.
 fn provider_abort(pane: &str, screen: &str) -> Option<st::Quota> {
-    let agent = vega_herdr::hc::hc_local(&["get", terminals::bare(pane)])
-        .map(|v| serde_json::json!({"agent":v["status"]["app"]}))
-        .unwrap_or_default();
-    let kind = agent["agent"].as_str().unwrap_or("");
+    let terminal = vega_herdr::mux::TerminalId::parse(pane)
+        .and_then(|id| vega_herdr::mux::current().ok()?.get(&id).ok());
+    let kind = terminal
+        .as_ref()
+        .and_then(|t| t.agent.as_ref())
+        .map(|a| a.kind.as_str())
+        .unwrap_or("");
     let abort = quota::from_screen(screen)?;
     let now = vega_herdr::capacity::now();
     let fallback = (!abort.transient && abort.reset.is_none())
@@ -4904,7 +4919,7 @@ mod tests {
                 let result = notify(p, &pointer(1));
                 d.typed(p, 0, result.is_ok());
                 if p == "t1" {
-                    assert_eq!(result.unwrap_err().code, "hc_timeout");
+                    assert!(result.unwrap_err().is_timeout());
                     assert_eq!(d.decide(p, 1, 0), Decision::Type);
                 } else {
                     assert!(result.is_ok());
@@ -4930,11 +4945,7 @@ mod tests {
                 .env("FAKE_PID", "1")
                 .env(
                     "PATH",
-                    format!(
-                        "{}:{}",
-                        bin.display(),
-                        env::var("PATH").unwrap_or_default()
-                    ),
+                    format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default()),
                 ),
             Duration::from_secs(12),
         )
@@ -5372,10 +5383,7 @@ mod tests {
         }.resolve_projects();
         assert_eq!(layout.panes[0]["project"], "github.com/team/vega");
         assert_eq!(layout.panes[0]["cwd"], repo.path().to_str().unwrap());
-        assert_eq!(
-            layout.project_token("t2"),
-            ["--token", "project=vega"]
-        );
+        assert_eq!(layout.project_token("t2"), ["--token", "project=vega"]);
         assert_eq!(layout.agent_kind("t2"), Some("codex"));
     }
 
@@ -5403,17 +5411,14 @@ mod tests {
                 .unwrap()
                 .success());
         }
-        let mut panes = terminals::hc_agents(&serde_json::json!({"terminals":[{
+        let mut panes = test_agents(&serde_json::json!({"terminals":[{
             "address":"t34","state":"live","cwd":launch.path(),
             "foreground":{"cwd":active.path(),"argv":["claude","--resume","session"]},
             "status":{"app":"claude-code","state":"idle"},"labels":{"herdr.space":"sp1"}
         }]}))
         .unwrap();
         panes[0]["space_folder"] = serde_json::json!(launch.path());
-        let layout = Layout {
-            panes,
-        }
-        .resolve_projects();
+        let layout = Layout { panes }.resolve_projects();
         assert_eq!(layout.panes[0]["cwd"], active.path().to_str().unwrap());
         assert_eq!(layout.panes[0]["project"], "github.com/team/rally-coach");
         let args = layout.project_token("t34").to_vec();
@@ -5453,10 +5458,9 @@ mod tests {
                 "foreground":{"pid":pid,"cwd":home.path(),"argv":["/bin/zsh","-l"]},
                 "status":null,"labels":{"herdr.space":"sp1"}})
         };
-        let mut panes = terminals::hc_agents(
-            &serde_json::json!({"terminals":[shell("t2b", 10), shell("t28", 11)]}),
-        )
-        .unwrap();
+        let mut panes =
+            test_agents(&serde_json::json!({"terminals":[shell("t2b", 10), shell("t28", 11)]}))
+                .unwrap();
         for p in &mut panes {
             p["space_folder"] = serde_json::json!(other.path());
         }
@@ -5465,11 +5469,7 @@ mod tests {
             "t2b".to_string(),
             0,
         )];
-        let layout = Layout {
-            panes,
-        }
-        .resolve_projects()
-        .apply_claims(&uacs);
+        let layout = Layout { panes }.resolve_projects().apply_claims(&uacs);
         let cmd = |pane: &str, role: Option<&str>| {
             let args = layout.project_token(pane).to_vec();
             hc_metadata_cmd(&layout, &Delivery::default(), pane, role, args).unwrap()
@@ -5948,4 +5948,15 @@ mod tests {
         );
         assert!(!pointer(3).contains('\n'));
     }
+}
+
+#[cfg(test)]
+fn test_agents(snapshot: &serde_json::Value) -> Result<Vec<serde_json::Value>, Failure> {
+    let ts: Result<Vec<_>, _> = snapshot["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(vega_herdr::mux::hc::terminal)
+        .collect();
+    Ok(terminals::agents(&ts?))
 }

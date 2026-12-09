@@ -14,7 +14,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use vega_herdr::{hc, platform, Failure};
+use vega_herdr::{platform, Failure};
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const BEAT_EVERY: Duration = Duration::from_secs(10);
@@ -243,12 +243,11 @@ async fn serve(projects: &Projects) -> Result<(), Failure> {
     let file = root()?.join("delivery.json");
     let mut d = Delivery::default();
     let mut saved = None;
-    let mut hc = hc::Connection::default();
     if let Ok(v) = fs::read(&file) {
         d.import(&serde_json::from_slice::<Value>(&v).map_err(fail)?);
     }
     loop {
-        if let Err(e) = session(&mut d, &file, &mut saved, &mut hc, projects).await {
+        if let Err(e) = session(&mut d, &file, &mut saved, projects).await {
             eprintln!("relay: {}: {}", e.code, e.message);
         }
         tokio::time::sleep(POLL_EVERY).await;
@@ -258,7 +257,6 @@ async fn session(
     d: &mut Delivery,
     file: &std::path::Path,
     saved: &mut Option<Value>,
-    hc: &mut hc::Connection,
     projects: &Projects,
 ) -> Result<(), Failure> {
     crate::client_identity::verify_local()?;
@@ -285,9 +283,9 @@ async fn session(
     let mut next_beat = tokio::time::Instant::now();
     loop {
         // Failed inventory is not empty: retain state and let the heartbeat age.
-        let agents = match hc
-            .call("terminal.list", json!({}))
-            .and_then(|value| terminals::hc_agents(&value))
+        let agents = match vega_herdr::mux::current()
+            .and_then(|mux| mux.list())
+            .map(|ts| terminals::agents(&ts))
         {
             Ok(agents) => agents,
             Err(error) => {
@@ -366,17 +364,12 @@ async fn session(
                 continue;
             }
             // Fail closed for drafts, unknown screens, failed reads and status races.
-            let mut params = json!({"terminal": pane, "lines": 0});
-            if let Ok(caller) = std::env::var("HC_TERMINAL_ID") {
-                if !caller.is_empty() {
-                    params["caller"] = caller.into();
-                }
-            }
-            let screen = hc.call("terminal.read", params);
+            let screen = vega_herdr::mux::current()?.read(
+                &vega_herdr::mux::TerminalId::parse(pane).unwrap(),
+                vega_herdr::mux::Lines::Visible,
+            );
             if !matches!(
-                screen
-                    .ok()
-                    .and_then(|v| v["text"].as_str().map(delivery::draft)),
+                screen.ok().map(|text| delivery::draft(&text)),
                 Some(Draft::None)
             ) {
                 continue;

@@ -1,3 +1,4 @@
+mod herdr_app;
 // Native mail client and minimal local pointer worker; no full vegad jobs.
 mod client_identity;
 mod client_key;

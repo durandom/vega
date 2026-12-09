@@ -1,14 +1,13 @@
 //! Local hc labels continue to reconcile while the broker is unavailable.
 use crate::{native_project::Projects, terminals};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{path::Path, sync::mpsc, time::Duration};
-use vega_herdr::{hc, state, Failure};
+use vega_herdr::{mux, state, Failure};
 
 pub fn start(projects: Projects) -> mpsc::Sender<()> {
     let (lifetime, stop) = mpsc::channel();
     std::thread::spawn(move || {
         let mut previous_error = None;
-        let mut hc = hc::Connection::default();
         let mut health = vega_herdr::daemon_health::Health {
             native: Some(
                 vega_herdr::daemon_health::read()
@@ -19,18 +18,16 @@ pub fn start(projects: Projects) -> mpsc::Sender<()> {
         };
         loop {
             let native = health.native.as_mut().unwrap();
-            let inventory = hc.call("terminal.list", json!({})).and_then(|value| {
-                let mut agents = terminals::hc_agents(&value)?;
-                if let Ok(doc) = hc.call("doc.get", json!({"name":"herdr-app"})) {
-                    terminals::apply_spaces(&mut agents, &doc);
-                }
-                Ok(agents)
+            let inventory = mux::current().and_then(|mux| mux.list()).map(|ts| {
+                let mut agents = terminals::agents(&ts);
+                crate::herdr_app::enrich(&mut agents);
+                agents
             });
             native.inventory.record(
                 vega_herdr::capacity::now(),
                 inventory.as_ref().err().map(|e| e.message.clone()),
             );
-            let result = inventory.and_then(|agents| reconcile(agents, &projects, &mut hc));
+            let result = inventory.and_then(|agents| reconcile(agents, &projects));
             projects.prune();
             health.at = vega_herdr::capacity::now();
             let error = result.err().map(|e| (e.code, e.message));
@@ -57,7 +54,7 @@ pub fn start(projects: Projects) -> mpsc::Sender<()> {
     lifetime
 }
 
-fn reconcile(agents: Vec<Value>, projects: &Projects, hc: &mut hc::Connection) -> Result<(), Failure> {
+fn reconcile(agents: Vec<Value>, projects: &Projects) -> Result<(), Failure> {
     let host = crate::host();
     let glyph = vega_herdr::theme::symbols().host_label(&host);
     let claims = state::project_uac_records();
@@ -92,18 +89,23 @@ fn reconcile(agents: Vec<Value>, projects: &Projects, hc: &mut hc::Connection) -
         let mut desired = vec![("vega.host", glyph.clone()), ("vega.role", role.to_owned())];
         match project {
             Ok(Some(label)) => desired.push(("vega.project", label)),
-            Ok(None) => {},
+            Ok(None) => {}
             Err(e) => {
                 first_error.get_or_insert(e);
             }
         }
-        let changed: serde_json::Map<String, Value> = desired
+        let changed: Vec<(&str, String)> = desired
             .into_iter()
             .filter(|(key, value)| agent["labels"][key].as_str().unwrap_or("") != value)
-            .map(|(key, value)| (key.into(), value.into()))
             .collect();
         if !changed.is_empty() {
-            if let Err(e) = hc.call("terminal.label", json!({"terminal": pane, "labels": changed})) {
+            let changes: Vec<_> = changed
+                .iter()
+                .map(|(key, value)| (*key, Some(value.as_str())))
+                .collect();
+            if let Err(e) =
+                mux::current()?.set_meta(&mux::TerminalId::parse(pane).unwrap(), &changes)
+            {
                 first_error.get_or_insert(e);
             }
         }

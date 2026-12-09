@@ -83,11 +83,11 @@ pub fn deliver(
     // Canonicalize names as mux does; this also rejects closed panes before paste.
     let target = terminals::bare(target);
     let agent = if terminals::is_hc(target) {
-        let t = vega_herdr::hc::hc_local(&["get", target])?;
-        if t["state"] != "live" {
+        let t = vega_herdr::mux::current()?.resolve(target, None)?;
+        if t.state != vega_herdr::mux::State::Live {
             return Err(Failure::new("pane_gone", "terminal finished", LOCAL_HINT));
         }
-        serde_json::json!({"pane_id":t["address"]})
+        serde_json::json!({"pane_id":t.id.address()})
     } else {
         let hc = terminals::hc_list()?;
         let matching: Vec<_> = hc.iter().filter(|a| a["name"] == target).collect();

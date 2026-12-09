@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use vega_herdr::{pane::is_hc_id, project::encode_component, state};
+use vega_herdr::{mux::TerminalId, project::encode_component, state};
 use vega_registry as registry;
 
 const MAX_PAYLOAD: usize = 256 * 1024;
@@ -46,7 +46,7 @@ struct Waiter {
 }
 
 fn local_pane(pane: &str) -> bool {
-    pane.len() <= 32 && is_hc_id(pane.strip_prefix("hc:").unwrap_or(pane))
+    pane.len() <= 32 && TerminalId::parse(pane).is_some_and(|id| id.machine.is_none())
 }
 
 fn waiting_attention(s: &str) -> bool {
