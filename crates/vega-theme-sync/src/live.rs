@@ -11,7 +11,9 @@ pub const MAX_ATTEMPTS: u32 = 3;
 
 /// A deadline after sending does not prove that the text was refused.
 pub fn maybe_delivered(error: &str) -> bool {
-    error.starts_with("hc_timeout")
+    // Journals retain the existing printable "code message" error format.
+    let code = error.split_whitespace().next().unwrap_or("");
+    vega_herdr::Failure::new(code, "", "").is_timeout()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
