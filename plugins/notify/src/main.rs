@@ -252,8 +252,20 @@ fn store() -> Result<Store, Failure> {
         )
     })
 }
+fn own_pane() -> Result<String, Failure> {
+    vega_herdr::mux::current()?
+        .own()?
+        .map(|id| id.address())
+        .ok_or_else(|| {
+            Failure::new(
+                "not_in_terminal",
+                "no terminal hosts this process",
+                "run this from a terminal with its context and process ancestry intact",
+            )
+        })
+}
 fn context() -> Result<(String, String), Failure> {
-    let pane = vega_herdr::own_terminal()?.pane().to_string();
+    let pane = own_pane()?;
     let cwd = env::current_dir().map_err(io_error)?;
     let project = vega_herdr::project::resolve(&cwd, &vega_herdr::state::post_host())?;
     Ok((pane, project.id.to_string()))
@@ -308,7 +320,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 // Resolve only missing context: explicit pane works outside a terminal.
                 let pane = match flags.remove("--pane") {
                     Some(p) => p,
-                    None => vega_herdr::own_terminal()?.pane().to_string(),
+                    None => own_pane()?,
                 };
                 let project = match flags.remove("--project") {
                     Some(p) => p,

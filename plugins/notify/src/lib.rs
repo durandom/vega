@@ -45,7 +45,10 @@ impl Channel for Toast {
         Class::Seat
     }
     fn send(&self, ask: &Ask, _why: Why) -> Result<Receipt, Failure> {
-        vega_herdr::notes::toast(&ask.title, &body(ask))
+        let mut note = ask.clone();
+        note.body = body(ask);
+        vega_herdr::ui::current()
+            .toast(&note)
             .map_err(|e| unavailable("toast", &e.message))?;
         Ok(receipt(ask))
     }
