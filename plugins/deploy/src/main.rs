@@ -175,18 +175,17 @@ struct Machine {
 }
 
 fn machines() -> Result<Vec<Machine>, Failure> {
-    let list = vega_herdr::hc::machines().map_err(|f| Failure::new(&f.code, f.message, &f.hint))?;
+    let list = vega_herdr::mux::current()
+        .and_then(|mux| mux.machines())
+        .map_err(|f| Failure::new(&f.code, f.message, &f.hint))?;
+    let paused = vega_herdr::paused::list();
     Ok(list
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter(|m| m["enabled"].as_bool().unwrap_or(false) || m["paused"] == true)
+        .into_iter()
         .map(|m| Machine {
-            label: m["label"].as_str().unwrap_or("-").into(),
-            target: m["target"].as_str().unwrap_or("-").into(),
-            via: m["via"].as_bool().unwrap_or(false),
-            paused: m["paused"] == true,
+            paused: paused.contains(&m.name),
+            label: m.name,
+            target: m.target,
+            via: m.via,
         })
         .collect())
 }
