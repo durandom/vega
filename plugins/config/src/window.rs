@@ -99,7 +99,7 @@ fn profile_name(s: &str) -> Result<String, String> {
 }
 
 trait Backend {
-    fn inventory(&mut self) -> Result<Value, String>;
+    fn inventory(&mut self) -> Result<Vec<vega_herdr::mux::Terminal>, String>;
     fn available(&mut self, terminal: &Terminal) -> Result<bool, String>;
     fn start(&mut self, window: &str, terminal: &Terminal) -> Result<String, String>;
     fn open(&mut self, home: &Path) -> Result<(), String>;
@@ -109,43 +109,39 @@ struct Live {
     raise: bool,
 }
 impl Backend for Live {
-    fn inventory(&mut self) -> Result<Value, String> {
-        vega_herdr::hc::terminal_list().map_err(|e| e.message)
+    fn inventory(&mut self) -> Result<Vec<vega_herdr::mux::Terminal>, String> {
+        vega_herdr::mux::current()
+            .and_then(|mux| mux.list())
+            .map_err(|e| e.message)
     }
     fn available(&mut self, t: &Terminal) -> Result<bool, String> {
-        let out = Command::new("hc")
-            .args([
-                "exec",
-                "--on",
-                &t.machine,
-                "--timeout",
-                "10",
-                "--",
-                "sh",
-                "-lc",
-                r#"command -v -- "$1" >/dev/null"#,
-                "vega-window",
-                &t.argv[0],
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        Ok(out.status.success())
+        let output = vega_herdr::mux::current()
+            .and_then(|mux| {
+                mux.exec(
+                    (t.machine != "local").then_some(t.machine.as_str()),
+                    &vega_herdr::mux::Exec {
+                        argv: [
+                            "sh",
+                            "-lc",
+                            r#"command -v -- "$1" >/dev/null"#,
+                            "vega-window",
+                            &t.argv[0],
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                        timeout: Duration::from_secs(10),
+                        ..Default::default()
+                    },
+                )
+            })
+            .map_err(|e| e.message)?;
+        Ok(output.code == Some(0))
     }
     fn start(&mut self, window: &str, t: &Terminal) -> Result<String, String> {
-        let out = Command::new("hc")
-            .args(start_args(window, t))
-            .output()
-            .map_err(|e| e.to_string())?;
-        let reply: Value = serde_json::from_slice(&out.stdout)
-            .map_err(|_| format!("starting {}: invalid terminal reply", t.name))?;
-        if !out.status.success() {
-            return Err(format!("starting {} failed: {reply}", t.name));
-        }
-        reply["address"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("starting {}: missing terminal address", t.name))
+        vega_herdr::mux::current()
+            .and_then(|mux| mux.spawn(&spawn_spec(window, t)))
+            .map(|t| t.id.address())
+            .map_err(|e| format!("starting {} failed: {}", t.name, e.message))
     }
     fn open(&mut self, home: &Path) -> Result<(), String> {
         if !self.raise {
@@ -200,35 +196,19 @@ impl Backend for Live {
     }
 }
 
-fn start_args(window: &str, t: &Terminal) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "run",
-        "--json",
-        "--bg",
-        "--no-parent",
-        "--no-notify",
-        "--on",
-        &t.machine,
-        "--name",
-        &t.name,
-        "--label",
-        &format!("vega.window={window}"),
-        "--label",
-        &format!("vega.window.slot={}", t.name),
-        "--",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    if t.machine == "local" {
-        let on = args.iter().position(|a| a == "--on").unwrap();
-        args.drain(on..on + 2);
+fn spawn_spec(window: &str, t: &Terminal) -> vega_herdr::mux::Spawn {
+    vega_herdr::mux::Spawn {
+        argv: t.argv.clone(),
+        machine: (t.machine != "local").then(|| t.machine.clone()),
+        name: Some(t.name.clone()),
+        keep: t.keep,
+        meta: [
+            ("vega.window".into(), window.into()),
+            ("vega.window.slot".into(), t.name.clone()),
+        ]
+        .into(),
+        ..Default::default()
     }
-    if t.keep {
-        args.insert(1, "--keep".into());
-    }
-    args.extend(t.argv.clone());
-    args
 }
 
 #[derive(Debug, Default)]
@@ -258,19 +238,16 @@ fn launch(
     let mut validated = layout.clone();
     profiles::build_tabs(&mut validated, p, &placeholders)?;
     profiles::resolve_layout(&mut validated, &placeholders)?;
-    let inventory = backend.inventory()?;
-    let all = inventory["terminals"]
-        .as_array()
-        .ok_or("terminal inventory has no terminals array")?;
+    let all = backend.inventory()?;
     let mut addresses = BTreeMap::new();
     let mut result = Launch::default();
     for t in p.terminals() {
         let matches: Vec<_> = all
             .iter()
             .filter(|x| {
-                x["state"] == "live"
-                    && x["labels"]["vega.window"] == name
-                    && x["labels"]["vega.window.slot"] == t.name
+                x.state == vega_herdr::mux::State::Live
+                    && x.meta.get("vega.window").is_some_and(|v| v == name)
+                    && x.meta.get("vega.window.slot") == Some(&t.name)
             })
             .collect();
         if matches.len() > 1 {
@@ -280,11 +257,7 @@ fn launch(
             ));
         }
         let address = if let Some(existing) = matches.first() {
-            existing["address"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("existing terminal has no address")?
-                .to_string()
+            existing.id.address()
         } else {
             if t.optional {
                 match backend.available(t) {
@@ -553,7 +526,7 @@ mod tests {
     use serde_json::json;
     #[derive(Default)]
     struct Fake {
-        terminals: Vec<Value>,
+        terminals: Vec<vega_herdr::mux::Terminal>,
         starts: usize,
         opens: usize,
         fail: bool,
@@ -561,8 +534,8 @@ mod tests {
         probes: usize,
     }
     impl Backend for Fake {
-        fn inventory(&mut self) -> Result<Value, String> {
-            Ok(json!({"terminals": self.terminals}))
+        fn inventory(&mut self) -> Result<Vec<vega_herdr::mux::Terminal>, String> {
+            Ok(self.terminals.clone())
         }
         fn available(&mut self, _: &Terminal) -> Result<bool, String> {
             self.probes += 1;
@@ -574,7 +547,22 @@ mod tests {
             }
             self.starts += 1;
             let address = format!("{}/t{}", t.machine, self.starts);
-            self.terminals.push(json!({"address": address, "state":"live", "labels":{"vega.window":window,"vega.window.slot":t.name}}));
+            self.terminals.push(vega_herdr::mux::Terminal {
+                id: vega_herdr::mux::TerminalId::parse(&address).unwrap(),
+                name: t.name.clone(),
+                state: vega_herdr::mux::State::Live,
+                agent: None,
+                argv: t.argv.clone(),
+                cwd: String::new(),
+                launch_cwd: String::new(),
+                pids: vec![],
+                parent: None,
+                meta: spawn_spec(window, t).meta,
+                title: String::new(),
+                pid: None,
+                foreground: None,
+                first_message_sent: None,
+            });
             Ok(address)
         }
         fn open(&mut self, _: &Path) -> Result<(), String> {
@@ -616,19 +604,18 @@ mod tests {
         let rendered = fs::read_to_string(dir.path().join("layouts/vega-window.json")).unwrap();
         assert!(rendered.contains("ganymede/t3"));
         assert!(!rendered.contains("\"terminal\": \"profile:"));
-        fake.terminals[0]["state"] = "finished".into();
+        fake.terminals[0].state = vega_herdr::mux::State::Finished { exit_code: Some(0) };
         assert_eq!(
             launch(dir.path(), "status", &p, l, &mut fake)
                 .unwrap()
                 .started,
             1
         );
-        let args = start_args("status", p.terminals().last().unwrap());
-        assert!(args.windows(2).any(|a| a == ["--on", "ganymede"]));
-        assert!(args.windows(3).any(|a| a == ["--", "token-burn", "tui"]));
-        assert!(!args
-            .iter()
-            .any(|a| a.contains("herdr.space") || a.contains("herdr.tab")));
+        let spec = spawn_spec("status", p.terminals().last().unwrap());
+        assert_eq!(spec.machine.as_deref(), Some("ganymede"));
+        assert_eq!(spec.argv, ["token-burn", "tui"]);
+        assert!(!spec.meta.contains_key("herdr.space"));
+        assert!(!spec.meta.contains_key("herdr.tab"));
     }
     #[test]
     fn optional_group_is_skipped_then_added_and_live_slot_avoids_probes() {

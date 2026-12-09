@@ -24,18 +24,20 @@ with (root/'calls').open('a') as f: f.write(json.dumps([pathlib.Path(sys.argv[0]
 state = root/'terminals.json'
 terms = json.loads(state.read_text()) if state.exists() else []
 if pathlib.Path(sys.argv[0]).name == 'hc':
-    if a == ['connect']:
-        req = json.loads(sys.stdin.readline())
-        assert req['method'] == 'terminal.list'
-        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'terminals':terms,'hidden_finished':0}}))
-    elif a[0] == 'exec':
-        assert a == ['exec','--on','io','--timeout','10','--','sh','-lc','command -v -- "$1" >/dev/null','vega-window','btop']
-        sys.exit(1)
+    assert a == ['connect']
+    req = json.loads(sys.stdin.readline())
+    method, p = req['method'], req['params']
+    if method == 'terminal.list':
+        result = {'terminals':terms,'hidden_finished':0}
+    elif method == 'machine.exec':
+        assert p['on'] == 'io' and p['timeout'] == 10
+        assert p['argv'] == ['sh','-lc','command -v -- "$1" >/dev/null','vega-window','btop']
+        result = dict(code=1, stdout='', stderr='', elapsed_ms=0)
     else:
-        assert a[0] == 'run' and '--no-parent' in a and '--bg' in a
-        labels = dict(a[i+1].split('=',1) for i,x in enumerate(a) if x == '--label')
-        t = dict(address=(a[a.index('--on')+1] if '--on' in a else 'local')+'/t'+str(len(terms)+1), labels=labels, argv=a[a.index('--')+1:], cwd='/', state='live', created_ms=0, screen='exact', cols=80, rows=24)
-        terms.append(t); state.write_text(json.dumps(terms)); print(json.dumps(t))
+        assert method == 'terminal.run' and p['no_parent'] and not p['wait']
+        t = dict(address=(p.get('on') or 'local')+'/t'+str(len(terms)+1), labels=p['labels'], argv=p['argv'], cwd='/', state='live', created_ms=0, screen='exact', cols=80, rows=24)
+        terms.append(t); state.write_text(json.dumps(terms)); result = t
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}))
 else:
     if a and a[0] == 'check':
         assert pathlib.Path(a[1], 'main.js').is_file()
