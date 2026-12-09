@@ -1,51 +1,42 @@
-//! Identity and inventory from hc.
+//! Identity and inventory from the multiplexer.
 use super::*;
-use vega_herdr::hc::{hc_local, own_terminal};
+use vega_herdr::mux::{self, Lines, State, Terminal};
 use vega_herdr::pane::parse;
 
 pub fn identity() -> Result<Me, Failure> {
-    let terminal = own_terminal()?;
-    let a = terminal.agent()?;
+    let mux = mux::current()?;
+    let id = mux.own()?.ok_or_else(|| {
+        Failure::new(
+            "not_in_terminal",
+            "no terminal hosts this process",
+            "run this from a terminal with its context and process ancestry intact",
+        )
+    })?;
+    let t = mux.get(&id)?;
+    let kind = t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or("");
     Ok(Me {
-        pane: terminal.pane().into(),
+        pane: id.address(),
         workspace: String::new(),
-        agent: str_of(&a, "kind").into(),
-        program: str_of(&a, "kind").into(),
-        cwd: str_of(&a, "cwd").into(),
+        agent: kind.into(),
+        program: kind.into(),
+        cwd: t.cwd,
     })
 }
 
-fn normalize(t: &Value) -> Value {
-    let kind = match t["status"]["app"].as_str().unwrap_or("") {
-        "claude-code" => "claude",
-        k => k,
-    };
-    serde_json::json!({"pane_id":t["address"], "backend":"hc", "name":t["name"],
-        "agent":kind, "agent_status":t["status"]["state"],
-        "cwd":t["foreground"]["cwd"].as_str().or(t["cwd"].as_str()).unwrap_or("")})
+/// The existing UAC output schema, projected from the typed terminal contract.
+fn agent_row(t: &Terminal) -> Value {
+    serde_json::json!({"pane_id":t.id.address(), "backend":t.id.backend.to_string(), "name":t.name,
+        "agent":t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or(""),
+        "agent_status":t.agent.as_ref().map(|a| a.status.as_str()), "cwd":t.cwd})
 }
 
 pub fn local() -> Result<Snapshot, Failure> {
-    let agents = vega_herdr::hc::terminal_list()?["terminals"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter(|t| {
-                    t["state"] == "live"
-                        && t["address"]
-                            .as_str()
-                            .is_some_and(vega_herdr::pane::is_hc_id)
-                })
-                .map(normalize)
-                .collect::<Vec<_>>()
-        })
-        .ok_or_else(|| {
-            Failure::new(
-                "hc_bad_output",
-                "terminal.list has no terminals list",
-                "check hc --version",
-            )
-        })?;
+    let agents = mux::current()?
+        .list()?
+        .iter()
+        .filter(|t| t.state == State::Live && t.id.machine.is_none())
+        .map(agent_row)
+        .collect();
     Ok(Snapshot {
         machine: None,
         agents,
@@ -54,25 +45,19 @@ pub fn local() -> Result<Snapshot, Failure> {
     })
 }
 
-/// A remote machine's terminals. hc's own `terminal.list` already carries every connected machine's
-/// terminals as `machine/tN`, so one local call answers for all of them.
 pub fn remote(machine: &str) -> Result<Snapshot, Failure> {
-    let v = vega_herdr::hc::terminal_list()?;
-    let prefix = format!("{machine}/");
-    let agents = v["terminals"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["state"] == "live")
-        .filter_map(|t| {
-            let local = t["address"].as_str()?.strip_prefix(&prefix)?;
-            let mut a = normalize(t);
-            a["pane_id"] = local.into();
-            Some(a)
+    let agents = mux::current()?
+        .list()?
+        .iter()
+        .filter(|t| t.state == State::Live && t.id.machine.as_deref() == Some(machine))
+        .map(|t| {
+            let mut row = agent_row(t);
+            row["pane_id"] = t.id.id.clone().into();
+            row
         })
         .collect();
     Ok(Snapshot {
-        machine: Some(machine.to_string()),
+        machine: Some(machine.into()),
         agents,
         workspaces: vec![],
         tabs: vec![],
@@ -87,13 +72,10 @@ pub fn agent(target: &str, machine: Option<&str>) -> Result<Value, Failure> {
             "use an hc target such as hc:t7, or the agent's name",
         ));
     }
+    // UAC also accepts the legacy backend-prefixed name form.
     let target = target.strip_prefix("hc:").unwrap_or(target);
-    let target = match machine {
-        Some(m) if !target.contains('/') => format!("{m}/{target}"),
-        _ => target.into(),
-    };
-    let t = hc_local(&["get", &target])?;
-    let mut a = normalize(&t);
+    let t = mux::current()?.resolve(target, machine)?;
+    let mut a = agent_row(&t);
     // State records use the selected machine plus its local pane ID.
     if machine.is_some() {
         if let Some((_, pane)) = str_of(&a, "pane_id").rsplit_once('/') {
@@ -131,10 +113,8 @@ pub fn scope(target: &str, machine: Option<&str>) -> Result<(String, Option<Stri
 }
 
 pub fn screen(pane: &str) -> Option<String> {
-    parse(pane)?;
-    hc_local(&["read", "--lines", "0", pane]).ok()?["text"]
-        .as_str()
-        .map(String::from)
+    let id = mux::TerminalId::parse(pane)?;
+    mux::current().ok()?.read(&id, Lines::Visible).ok()
 }
 
 /// Fresh registry publications supply remote hc agents absent from the local terminal list.

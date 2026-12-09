@@ -228,13 +228,13 @@ struct Snapshot {
 
 /// Labels of the enabled machines (hc's fleet); none if the list cannot be read.
 fn machines() -> Vec<String> {
-    vega_herdr::hc::machines()
-        .ok()
-        .and_then(|v| v.as_array().cloned())
+    let paused = vega_herdr::paused::list();
+    vega_herdr::mux::current()
+        .and_then(|mux| mux.machines())
         .unwrap_or_default()
-        .iter()
-        .filter(|m| m["enabled"] != false)
-        .filter_map(|m| m["label"].as_str().map(str::to_string))
+        .into_iter()
+        .map(|m| m.name)
+        .filter(|name| !paused.contains(name))
         .collect()
 }
 
@@ -1322,8 +1322,9 @@ fn answer_here(id: &str, text: &str) -> Result<(), Failure> {
     let key = vega_herdr::project::resolve(&cwd, &st::post_host())?
         .id
         .to_string();
-    let me = vega_herdr::hc::own_terminal()
-        .map(|t| t.pane().to_string())
+    let me = vega_herdr::mux::current()
+        .and_then(|mux| mux.own())
+        .map(|t| t.map(|id| id.address()).unwrap_or_default())
         .unwrap_or_default();
     let reg = thread::spawn(|| vega_registry::read_blocking_cli(Duration::from_secs(4)));
     let agents = terminal::local().map(|s| s.agents);
