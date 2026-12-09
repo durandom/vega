@@ -1,6 +1,6 @@
 # Decoupling vega from the terminal multiplexer
 
-Status: draft for vega-105f.2, 2026-12-09. Not approved yet. Follows [hc-migration](hc-migration.md).
+Status: approved by the Slayer, 2026-12-09 (vega-105f.2). Follows [hc-migration](hc-migration.md).
 
 ## Goal
 
@@ -242,10 +242,10 @@ No behaviour change; the fake `hc` in the tests stays the contract.
 Not in vega-105f.3: moving the mods off direct hc label reads onto a vega read model. That is JS work with
 visible UI risk and gets its own bead after vega-105f.3.
 
-## Open questions for the Slayer
+## Decisions (Slayer, 2026-12-09)
 
-1. Crate name: keep `vega-herdr` in vega-105f.3 and rename in a later chore (recommended), or rename now?
-2. Metadata store for label-less backends: local file per machine as above (recommended), or the NATS registry?
-   Nothing is built for it in vega-105f.3 either way.
-3. Transport error codes: keep `hc_*` (recommended, no behaviour change), or rename to `mux_*` now?
-4. Mods data contract: own bead after vega-105f.3 (recommended), or part of vega-105f.3?
+1. Crate name: `vega-herdr` stays in vega-105f.3; a rename is a later chore.
+2. Metadata store for label-less backends: a local file per terminal and machine under
+   `$XDG_STATE_HOME/vega/mux-meta/`, not the NATS registry. Not built in vega-105f.3.
+3. Transport error codes stay `hc_*`; callers test them through `Failure::is_unavailable()` and friends.
+4. Moving the mods onto the vega data contract is its own bead after vega-105f.3.
