@@ -21,7 +21,7 @@ use std::env;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vega_herdr::state::{self as st, Outcome};
-use vega_herdr::{cell, collapse_home, herdr, local_time, print_failure, Failure};
+use vega_herdr::{cell, collapse_home, local_time, print_failure, Failure};
 include!("client_common.rs");
 
 #[derive(Parser)]
