@@ -170,7 +170,28 @@ pub fn app_error(file: &Path, since: SystemTime, wait: Duration) -> Option<Strin
 /// The vega mod owns its entire folder; local overrides resolve per shipped file.
 const MOD_FILES: [&str; 3] = ["main.js", "mod.json", "terminals.js"];
 
-fn mod_files(name: &str) -> &[&str] {
+/// Herdr resolves imports inside each mod directory, so shared modules are
+/// copied from the mod that owns them into every mod that imports them.
+pub(crate) fn source_path(mod_name: &str, file: &str) -> String {
+    let source_mod = match file {
+        "terminals.js" => "vega",
+        "project-window.js" => "vega-sidebar",
+        "console.js" => "vega-window-tabs",
+        _ => mod_name,
+    };
+    format!("herdr-app/mods/{source_mod}/{file}")
+}
+
+/// Files a mod imports from other mods' source folders.
+pub(crate) fn shared_files(mod_name: &str) -> Vec<(&'static str, String)> {
+    mod_files(mod_name)
+        .iter()
+        .map(|f| (*f, source_path(mod_name, f)))
+        .filter(|(f, src)| *src != format!("herdr-app/mods/{mod_name}/{f}"))
+        .collect()
+}
+
+pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
     if name == "vega" {
         &[
             "main.js",
@@ -273,17 +294,7 @@ pub fn plan(ctx: &crate::Ctx, unit: crate::Unit) -> Result<crate::Plan, String> 
         let dir = home(&ctx.env).join("mods").join(mod_name);
         let files = mod_files(mod_name);
         for name in files {
-            // Herdr resolves imports inside each mod directory.
-            let source_mod = if *name == "terminals.js" {
-                "vega"
-            } else if *name == "project-window.js" {
-                "vega-sidebar"
-            } else if *name == "console.js" {
-                "vega-window-tabs"
-            } else {
-                mod_name
-            };
-            let src = sources::get(&ctx.env, &format!("herdr-app/mods/{source_mod}/{name}"))?;
+            let src = sources::get(&ctx.env, &source_path(mod_name, name))?;
             p.files.push(whole(dir.join(name), src.text.clone())?);
             p.sources.push(src);
         }

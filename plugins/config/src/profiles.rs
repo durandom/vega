@@ -333,6 +333,14 @@ pub fn plan(ctx: &Ctx) -> Result<Plan, String> {
                 )?);
                 plan.sources.push(src);
             }
+            for (file, path) in crate::herdr_app::shared_files(name) {
+                let src = sources::get(&ctx.env, &path)?;
+                plan.files.push(crate::whole(
+                    target.join("mods").join(name).join(file),
+                    src.text.clone(),
+                )?);
+                plan.sources.push(src);
+            }
         }
     }
     Ok(plan)
@@ -581,6 +589,35 @@ optional = true
         )
         .is_err());
     }
+    #[test]
+    fn profile_mods_get_the_modules_they_import_from_other_mods() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = ctx(temp.path());
+        fs::create_dir_all(crate::herdr_app::home(&ctx.env)).unwrap();
+        let local = sources::local_dir(&ctx.env);
+        fs::create_dir_all(local.join("herdr-app/profiles")).unwrap();
+        fs::write(local.join("herdr-app/profiles/status.toml"), STATUS_FIXTURE).unwrap();
+        let p = plan(&ctx).unwrap();
+        let mods = home(&ctx.env, "status")
+            .unwrap()
+            .join("mods/vega-window-tabs");
+        let console = p
+            .files
+            .iter()
+            .find(|f| f.path == mods.join("console.js"))
+            .expect("console.js planned");
+        assert!(console.text.contains("./terminals.js"));
+        let terminals = p
+            .files
+            .iter()
+            .find(|f| f.path == mods.join("terminals.js"))
+            .expect("terminals.js from the vega mod planned");
+        assert_eq!(
+            terminals.text,
+            sources::default("herdr-app/mods/vega/terminals.js").unwrap()
+        );
+    }
+
     #[test]
     fn local_profiles_and_mods_use_source_overrides_and_check_before_apply() {
         use std::os::unix::fs::PermissionsExt;
