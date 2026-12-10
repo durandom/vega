@@ -8,5 +8,7 @@ description: Prepares native Windows Codex and Claude launches and saves their l
 Use `vega mux spawn <name> --machine <host> --kind codex|claude --cwd 'G:/src/repo'`
 on a Unix coordinator. It selects policy/model and launches direct argv through hc.
 This target supplies `prepare` and internal `record-spawn`; see `--help`.
+UI clients can also use `ls --json` (typed inventory and vegad snapshot path),
+`run --json [--keep] [--meta KEY=VALUE] -- [argv…]`, and `kill <target>`.
 Native harness .exe files must be on the target hc PATH. Worktrees and local
 app commands are unsupported. Trust/permission dialogs stay with the user.

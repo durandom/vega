@@ -110,6 +110,7 @@ pub fn run(action: Action) -> Result<(), Failure> {
                 return Ok(());
             };
             vega_herdr::bound_daemon_calls();
+            let _inventory = vega_herdr::mux::inventory::start();
             let projects = Projects::start(crate::host());
             let _sidebar = crate::native_sidebar::start(projects.clone());
             let stop_file = root()?.join("stop");

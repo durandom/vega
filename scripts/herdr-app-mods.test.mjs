@@ -40,7 +40,7 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
     closeOverlay:s=>calls.push(['close',s]),notify:s=>calls.push(['toast',s]),
     nextCommand:()=>{background=true;return new Promise(r=>commands.push(r));},watchFolder:()=>new Promise(()=>{}),
     exec:async (...a)=>{calls.push(['exec',...a]);return {code:0,stdout:'{}'};},
-    checking:()=>false, appHome:()=>'/scratch/app-home', fs: fakeFs,
+    startTerminals:()=>{}, refreshTerminals:async()=>{}, inventoryReady:()=>true, checking:()=>false, appHome:()=>'/scratch/app-home', fs: fakeFs,
     localStorage:{getItem:k=>storage.get(k)??null,removeItem:k=>storage.delete(k),setItem:(k,v)=>storage.set(k,v)},Date,Map,Set,JSON};
   let code=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/main.js`,import.meta.url),'utf8');
   if (crlf) code=code.replace(/\r?\n/g,'\r\n');
@@ -69,6 +69,85 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
 }
 const row=()=>({schema:2,project:'project-a',checkout:'/repo with spaces',at:Date.now()/1000,decisions:1,
   decision_texts:[{id:'b-1',title:'Choose',question:'What next?',project:'project-a'}],waiting_panes:[]});
+
+function inventoryRuntime() {
+  const state = new Map(), files = new Map(), calls = [], timers = [], reads = [];
+  let response, wake;
+  const api = {
+    shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
+    checking: () => false, appPanes: () => [], appAgents: () => [], appPrograms: () => [],
+    exec: async (program, args) => { calls.push([program, [...args]]); if (response instanceof Error) throw response; return response; },
+    fs: {readFile: async path => { reads.push(path); if (!files.has(path)) throw Error('missing'); return files.get(path); }},
+    watchFolder: path => { calls.push(['watch', path]); return new Promise(resolve => {wake = resolve;}); },
+  };
+  const context = vm.createContext(api);
+  const source = fs.readFileSync(new URL('../config/herdr-app/mods/vega/terminals.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replaceAll('export async function', 'async function').replaceAll('export function', 'function');
+  vm.runInContext(source, context);
+  const cx = {notify() {}, timer: {every: (ms, tick) => timers.push([ms, tick])}, spawn: f => {f(cx);}};
+  return {api:context, state, files, calls, timers, reads, cx,
+    response: data => {response = data instanceof Error ? data : {code:0, stdout:JSON.stringify(data)};},
+    wake: () => wake?.(), tick: () => new Promise(resolve => setImmediate(resolve))};
+}
+const typedTerminal = (id, machine = null, extra = {}) => ({
+  id: {backend:'hc', machine, id}, name:'Worker', title:'Vega title', state:'Live',
+  parent:null, meta:{'vega.project-id':'org/project'}, argv:['codex'], cwd:'/vega/live', launch_cwd:'/vega/launch',
+  agent:{kind:'codex', status:'done', turn:7}, foreground:{name:'codex',pid:42,argv:['codex']}, status_ms:1234,
+  ...extra,
+});
+
+test('terminal adapter uses vega facts with app placement and customizable Program descriptors', () => {
+  const h = inventoryRuntime(), program = {key:'codex',name:'Custom Codex',icon:'my-icon.svg',agent:true};
+  h.api.appPrograms = () => [{program, labels:{'vega.project-id':'wrong'}, address:'wrong', state:'finished', title:'wrong'}];
+  h.api.appPanes = () => [{terminal:'io/t7',pane:'p7',tab:'tab',focused:true,zoomed:true,program,
+    title:'wrong',cwd:'/wrong',status:'working',app:'wrong'}];
+  h.api.appAgents = () => [{address:'io/t7',pane:'p7',space:'io/s',tab:'tab',program,title:'wrong',status:'working'}];
+  h.state.set('vega.mux.inventory.v1', {schema:1,at:1,terminals:[
+    typedTerminal('t7','io',{parent:{backend:'hc',machine:'io',id:'t2'},meta:{'herdr.seen':'7','herdr.pinned':'true','vega.project-id':'org/project'}}),
+    typedTerminal('t8',null), typedTerminal('t9',null,{state:{Finished:{exit_code:0}},agent:null}),
+  ]});
+  const rows = h.api.terminals();
+  assert.equal(rows[0].address,'io/t7');assert.equal(rows[0].parent,'io/t2');
+  assert.equal(rows[0].meta['vega.project-id'],'org/project');assert.equal(rows[0].status,'idle');
+  assert.equal(rows[0].foreground.cwd,'/vega/live');assert.equal(rows[2].state,'finished');
+  assert.equal(rows[1].program.name,'Custom Codex','unplaced terminals retain custom program presentation');
+  const pane = h.api.panes()[0], agent = h.api.agents()[0];
+  for (const row of [pane,agent]) {
+    assert.equal(row.title,'Vega title');assert.equal(row.cwd,'/vega/live');assert.equal(row.status,'idle');
+    assert.equal(row.program.icon,'my-icon.svg');assert.equal(row.pane,'p7');
+  }
+  assert.equal(agent.since,1234);assert.equal(agent.pinned,true);assert.equal(agent.seq,7);
+});
+
+test('terminal snapshot watcher reads after arming, rejects older data and recovers failed CLI reads', async () => {
+  const h = inventoryRuntime(), stream='/state/vega/mux/inventory.json';
+  h.response({schema:1,at:2,stream,terminals:[typedTerminal('t1')]});
+  h.files.set(stream, JSON.stringify({schema:1,at:3,terminals:[typedTerminal('t2','io')]}));
+  h.api.startTerminals(h.cx);await h.tick();
+  assert.deepEqual(h.calls[0],['vega',['mux','ls','--json']]);
+  assert.deepEqual(h.calls[1],['watch','/state/vega/mux']);
+  assert.equal(h.api.terminals()[0].address,'io/t2');assert.equal(h.reads.length,1);
+  h.files.set(stream,JSON.stringify({schema:1,at:1,terminals:[]}));h.wake();await h.tick();
+  assert.equal(h.api.terminals()[0].address,'io/t2','an older stream snapshot cannot erase a newer CLI result');
+  h.files.set(stream,JSON.stringify({schema:1,at:4,terminals:[]}));h.wake();await h.tick();
+  assert.equal(h.api.terminals().length,0,'removal is reflected without a polling interval');
+  h.response(Error('offline'));await assert.rejects(h.api.refreshTerminals(),/offline/);
+  h.response({schema:1,at:5,terminals:[typedTerminal('t3')]});await h.api.refreshTerminals();
+  assert.equal(h.api.terminals()[0].address,'t3');
+});
+
+test('waiting-only inbox stays open until the initial vega inventory is ready', () => {
+  const h = load('vega-inbox');
+  h.api.inventoryReady = () => false;
+  h.setProps({overlay:'inbox'});
+  h.state.set('vega.badges', [{...row(),decision_texts:[],waiting_panes:[{pane:'hc:t99'}]}]);
+  h.mod.init({},h.cx);
+  assert.equal(h.state.get('vega.inbox-open'),true);
+  assert(!h.calls.some(c => c[0] === 'close'));
+  h.api.inventoryReady = () => true;
+  h.mod.prepare(h.cx);
+  assert(h.calls.some(c => c[0] === 'close'));
+});
 
 test('sidebar preference timer redraws only for changes, errors, and recovery', async () => {
   const h = load('vega-sidebar'), timers = new Map();
@@ -169,8 +248,8 @@ test('decision inbox timer redraws when content changes and closes on expiration
 
 test('unspaced remote core agents join project rows without a native agent entry',()=>{
   const h=load('vega-sidebar'),coord='github.com/durandom/rally-ng-app',member='github.com/durandom/rally-ng-maps';
-  const uac={address:'ganymede/t1j',state:'live',status:'idle',labels:{'vega.role':'uac','vega.project-id':coord,'herdr.space':'s1','vega.group-members':JSON.stringify([member])}};
-  const child={address:'io/t36',state:'live',status:'done',parent:uac.address,name:'guide',labels:{'vega.role':'sentinel','vega.harness':'claude','vega.mode':'headed','vega.project-id':member}};
+  const uac={address:'ganymede/t1j',state:'live',status:'idle',meta:{'vega.role':'uac','vega.project-id':coord,'herdr.space':'s1','vega.group-members':JSON.stringify([member])}};
+  const child={address:'io/t36',state:'live',status:'done',parent:uac.address,name:'guide',meta:{'vega.role':'sentinel','vega.harness':'claude','vega.mode':'headed','vega.project-id':member}};
   h.api.terminals=()=>[uac,child];
   h.api.agents=()=>[{...uac,pane:uac.address,space:'ganymede/s1'}];
   h.mod.init({},h.cx);
@@ -189,14 +268,14 @@ test('unspaced remote core agents join project rows without a native agent entry
   nodes=elements(h.render());assert.equal(nodes.filter(n=>n.idValue==='ag-io/t36').length,1);
   h.api.agents=()=>[{...uac,pane:uac.address,space:'ganymede/s1'}];
   // Without a group claim the child remains reachable through its parent tree.
-  delete uac.labels['vega.group-members'];
+  delete uac.meta['vega.group-members'];
   nodes=elements(h.render());assert(nodes.some(n=>n.idValue==='sub-io/t36'));
   // Parent/project inheritance also works without the child's own project label.
-  delete child.labels['vega.project-id'];
+  delete child.meta['vega.project-id'];
   nodes=elements(h.render());assert(nodes.some(n=>n.idValue==='sub-io/t36'));
   assert.equal(h.mod.modelCache.membership.projectOfAgent(child),coord);
   // If its parent disappears, its own project still supplies a top-level row.
-  child.labels['vega.project-id']=member;uac.state='exited';h.api.agents=()=>[];
+  child.meta['vega.project-id']=member;uac.state='exited';h.api.agents=()=>[];
   nodes=elements(h.render());assert(nodes.some(n=>n.idValue==='ag-io/t36'));
   // Saved views retain authority over these synthetic rows.
   h.mod.preferences={projects:{},views:{hidden:{labels:['other'],machines:[]}}};
@@ -208,8 +287,8 @@ test('unspaced remote core agents join project rows without a native agent entry
 
 test('rally group nests io sentinels under one ganymede UAC with member actions and badges',()=>{
   const h=load('vega-sidebar'),coord='github.com/durandom/rally-ng-app',member='github.com/durandom/rally-ng-maps';
-  const uac={address:'ganymede/t1j',state:'live',status:'idle',labels:{'vega.role':'uac','vega.project-id':coord,'vega.project':'rally-ng-app','vega.git':'dirty','vega.group-members':JSON.stringify([coord,member])}};
-  const child={address:'io/t2',state:'live',status:'working',parent:uac.address,labels:{'vega.role':'sentinel','vega.project-id':member}};
+  const uac={address:'ganymede/t1j',state:'live',status:'idle',meta:{'vega.role':'uac','vega.project-id':coord,'vega.project':'rally-ng-app','vega.git':'dirty','vega.group-members':JSON.stringify([coord,member])}};
+  const child={address:'io/t2',state:'live',status:'working',parent:uac.address,meta:{'vega.role':'sentinel','vega.project-id':member}};
   h.api.terminals=()=>[uac,child];
   h.api.agents=()=>[uac,child].map(a=>({...a,pane:a.address,program:{key:'codex'}}));
   h.mod.init({},h.cx);
@@ -264,17 +343,17 @@ test('rally group nests io sentinels under one ganymede UAC with member actions 
   assert(!elements(h.render()).some(n=>n.idValue==='ag-io/t2'));
   assert(elements(h.render()).some(n=>n.idValue==='ag-ganymede/t1j'));
   h.mod.folded.clear();
-  h.state.set('vega.view','all');uac.labels['vega.group-members']='';
+  h.state.set('vega.view','all');uac.meta['vega.group-members']='';
   assert.equal(h.mod.projectGroups([uac,child]).uacs.has(member),false);
 });
 
 test('puck 27-member group hides empty members and keeps folds, order, views and pins at block scope',()=>{
   const h=load('vega-sidebar'),coord='github.com/team/epic-creator';
   const members=Array.from({length:27},(_,i)=>`github.com/team/member-${i}`);
-  const uac={address:'puck/t19',state:'live',status:'idle',labels:{'vega.role':'uac','vega.project-id':coord,'vega.harness':'pi','vega.group-members':JSON.stringify(members)}};
-  const agent=(address,project,status='working')=>({address,state:'live',status,labels:{'vega.project-id':project},program:{key:'codex'}});
+  const uac={address:'puck/t19',state:'live',status:'idle',meta:{'vega.role':'uac','vega.project-id':coord,'vega.harness':'pi','vega.group-members':JSON.stringify(members)}};
+  const agent=(address,project,status='working')=>({address,state:'live',status,meta:{'vega.project-id':project},program:{key:'codex'}});
   const first=agent('io/t2',members[0]),second=agent('puck/t3',members[1],'idle');
-  const own={...agent('t4',members[2]),labels:{'vega.project-id':members[2],'vega.role':'uac'}};
+  const own={...agent('t4',members[2]),meta:{'vega.project-id':members[2],'vega.role':'uac'}};
   const shell={...agent('puck/t5',members[3]),foreground:{name:'zsh'}};
   const dead={...agent('puck/t6',members[4]),state:'exited'};
   const all=[uac,first,second,own,shell,dead];
@@ -296,15 +375,15 @@ test('puck 27-member group hides empty members and keeps folds, order, views and
   h.mod.preferences={projects:{[members[26]]:{labels:['work']}},views:{Work:{labels:['work'],machines:[]},Strict:{labels:['excluded'],machines:[],respect_pins:false}}};
   h.state.set('vega.view','Work');assert(ids().includes('ag-io/t2'),'even an empty member label admits whole block');
   assert(!ids().includes('ag-t4'),'own UAC no longer shares group views');
-  h.state.set('vega.view','Strict');first.labels['herdr.pinned']='true';
+  h.state.set('vega.view','Strict');first.meta['herdr.pinned']='true';
   assert(!ids().includes(`uac-${coord}`),'strict view excludes pinned agent');
   h.mod.preferences.views.Strict.respect_pins=true;
   assert(ids().includes('ag-puck/t19'));assert(ids().includes('ag-io/t2'));
   assert(!ids().includes('ag-puck/t3'),'individual pin does not admit siblings');
-  delete first.labels['herdr.pinned'];uac.labels['herdr.pinned']='true';
+  delete first.meta['herdr.pinned'];uac.meta['herdr.pinned']='true';
   assert.equal(ids().filter(id=>id==='ag-puck/t19').length,1,'pinning UAC admits only one UAC row');
   assert(!ids().includes('ag-io/t2'),'pinning UAC does not admit member agents');
-  delete uac.labels['herdr.pinned'];first.labels['herdr.pinned']='true';
+  delete uac.meta['herdr.pinned'];first.meta['herdr.pinned']='true';
   h.mod.preferences.projects[coord]={pinned:true};
   assert(ids().includes('ag-puck/t3'),'project pin admits whole group');
   h.state.set('vega.hide-inactive',true);h.api.focused=()=>null;
@@ -316,7 +395,7 @@ test('puck 27-member group hides empty members and keeps folds, order, views and
   delete h.mod.preferences.projects[coord].pinned;
   h.mod.preferences.projects[members[26]].pinned=true;
   assert(ids().includes('ag-puck/t3'),'legacy member project pin admits group');
-  h.state.set('vega.view','all');uac.labels['vega.group-members']='';
+  h.state.set('vega.view','all');uac.meta['vega.group-members']='';
   block=elements(h.render()).find(n=>n.idValue===`project-block-${coord}`);
   assert(!elements(block).some(n=>n.idValue==='ag-io/t2'),'removed membership restores independent projects');
   assert(ids().includes(`uac-${members[0]}`));
@@ -325,17 +404,17 @@ test('puck 27-member group hides empty members and keeps folds, order, views and
 
 test('group membership ignores malformed, dead and foreign-role labels; own UAC wins',()=>{
   const h=load('vega-sidebar'),member='github.com/team/maps',coord='github.com/team/app';
-  const group={address:'ganymede/t1',state:'live',labels:{'vega.role':'uac','vega.project-id':coord,'vega.group-members':JSON.stringify([member])}};
+  const group={address:'ganymede/t1',state:'live',meta:{'vega.role':'uac','vega.project-id':coord,'vega.group-members':JSON.stringify([member])}};
   const resolve=terms=>h.mod.projectGroups(terms).uacs.get(member)?.address;
   assert.equal(resolve([group]),group.address);
-  const own={address:'t2',state:'live',labels:{'vega.role':'uac','vega.project-id':member}};
+  const own={address:'t2',state:'live',meta:{'vega.role':'uac','vega.project-id':member}};
   assert.equal(resolve([group,own]),own.address);assert.equal(resolve([own,group]),own.address);
   assert.equal(resolve([{...group,state:'exited'}]),undefined);
-  assert.equal(resolve([{...group,labels:{...group.labels,'vega.project-id':''}}]),undefined,'a group needs a coordination project');
-  for(const role of ['sentinel','uber'])assert.equal(resolve([{...group,labels:{...group.labels,'vega.role':role}}]),undefined);
-  assert.equal(resolve([{...group,labels:{...group.labels,'vega.window':'status'}}]),undefined);
+  assert.equal(resolve([{...group,meta:{...group.meta,'vega.project-id':''}}]),undefined,'a group needs a coordination project');
+  for(const role of ['sentinel','uber'])assert.equal(resolve([{...group,meta:{...group.meta,'vega.role':role}}]),undefined);
+  assert.equal(resolve([{...group,meta:{...group.meta,'vega.window':'status'}}]),undefined);
   for(const value of ['{broken','null','{}','"maps"','[null,42,{},""]']) {
-    assert.equal(resolve([{...group,labels:{...group.labels,'vega.group-members':value}}]),undefined);
+    assert.equal(resolve([{...group,meta:{...group.meta,'vega.group-members':value}}]),undefined);
   }
   assert.equal(resolve([{...group,address:'t1'}]),'t1');
   assert(h.mod.projectGroups([group]).projects.has(member));
@@ -581,9 +660,9 @@ test('answer and dismiss use argv and the recorded project cwd; inputs never aut
 test('waiting child owns the hand and header badge opens a popover without focusing or folding',()=>{
   const h=load('vega-sidebar');
   const project='project-a';
-  const uac={address:'t1',state:'live',space:'s1',labels:{'vega.role':'uac','vega.project-id':project,'vega.waiting':'✋1'}};
+  const uac={address:'t1',state:'live',space:'s1',meta:{'vega.role':'uac','vega.project-id':project,'vega.waiting':'✋1'}};
   const child={address:'ganymede/t2',state:'live',space:'s1',parent:'t1',status:'idle',turn:3,
-    labels:{'vega.project-id':project,'herdr.seen':'3'}};
+    meta:{'vega.project-id':project,'herdr.seen':'3'}};
   h.api.terminals=()=>[uac,child];
   h.api.agents=()=>[{address:'t1',space:'s1',status:'idle'}];
   h.state.set('vega.badges',[{...row(),notes:0,decisions:0,decision_texts:[],waiting:1,
@@ -610,7 +689,7 @@ test('attention popover routes remote Open and Done, decisions and project-scope
       {pane:'hc:ganymede/t3',name:'Dialog',attention:'input',title:'Permission'}]};
   const notes=[{host:'proteus',id:now-1,project:'project-a',unread:true,title:'A note'},
     {host:'proteus',id:now,project:'other',unread:true,title:'Unrelated'}];
-  h.api.terminals=()=>[{address:'ganymede/t1',state:'live',labels:{'vega.role':'uac','vega.project-id':'project-a'}}];
+  h.api.terminals=()=>[{address:'ganymede/t1',state:'live',meta:{'vega.role':'uac','vega.project-id':'project-a'}}];
   h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);
     return bin==='python3'?{code:0,stdout:JSON.stringify({code:0,stdout:'dismissed',stderr:''})}
       :{code:0,stdout:args.includes('clear')?'':notes.map(n=>JSON.stringify(n)).join('\n')};};
@@ -670,7 +749,7 @@ test('attention clock only redraws for displayed age changes and stale badge exp
 test('waiting auto-clears only after a viewed turn advances, once across copies; a new episode can wait again',async()=>{
   for(const remote of [false,true]) {
     const h=load('vega-sidebar');const address=remote?'ganymede/t2':'t2';
-    const term={address,state:'live',turn:4,labels:{'herdr.seen':'3'}};
+    const term={address,state:'live',turn:4,meta:{'herdr.seen':'3'}};
     const w={pane:`hc:${address}`,name:'Worker',attention:'silent',title:''};
     const r={...row(),machine:remote?'ganymede':'',waiting:1,waiting_panes:[w]};
     let focus=null;
@@ -680,7 +759,7 @@ test('waiting auto-clears only after a viewed turn advances, once across copies;
     const reconcile=()=>h.mod.reconcileWaiting(h.cx);
     reconcile();term.turn=5;reconcile();await h.flush();
     assert(!h.calls.some(c=>c[0]==='exec'),'advancing unseen turns leaves the hand');
-    term.labels['herdr.seen']='5';focus={terminal:address};reconcile();await h.flush();
+    term.meta['herdr.seen']='5';focus={terminal:address};reconcile();await h.flush();
     assert(!h.calls.some(c=>c[0]==='exec'),'focus alone leaves the hand');
     focus=null;term.turn=6;reconcile();
     const copy=h.newCopy();copy.dismissBusy=new Set();copy.dismissResults=new Map();copy.reconcileWaiting(h.cx);
@@ -693,12 +772,12 @@ test('waiting auto-clears only after a viewed turn advances, once across copies;
 });
 
 test('waiting sees focus between polls and keeps failed dismiss visible for explicit retry',async()=>{
-  const h=load('vega-sidebar');const term={address:'t2',state:'live',turn:4,labels:{'herdr.seen':'3'}};
+  const h=load('vega-sidebar');const term={address:'t2',state:'live',turn:4,meta:{'herdr.seen':'3'}};
   const w={pane:'hc:t2',attention:'asking',title:'Choice'},r={...row(),waiting:1,waiting_panes:[w]};
   h.api.terminals=()=>[term];h.state.set('vega.badges',[r]);h.mod.init({},h.cx);await h.flush();h.calls.length=0;
   let code=1;h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code,stdout:'failed'};};
   h.mod.reconcileWaiting(h.cx);
-  term.labels['herdr.seen']='4';term.turn=5;w.title='New output';w.attention='silent';h.mod.reconcileWaiting(h.cx);await h.flush();
+  term.meta['herdr.seen']='4';term.turn=5;w.title='New output';w.attention='silent';h.mod.reconcileWaiting(h.cx);await h.flush();
   assert.equal(h.mod.vegaTotals('t1','project-a').waiting,1);
   h.mod.reconcileWaiting(h.cx);await h.flush();
   assert.equal(h.calls.filter(c=>c[0]==='exec').length,1,'no repeated background retries');
@@ -708,13 +787,13 @@ test('waiting sees focus between polls and keeps failed dismiss visible for expl
 });
 
 test('auto-dismiss ignores stale waiters, live input dialogs and seen labels from before the waiting turn',async()=>{
-  const h=load('vega-sidebar');const term={address:'t2',state:'live',turn:6,labels:{}};
+  const h=load('vega-sidebar');const term={address:'t2',state:'live',turn:6,meta:{}};
   const w={pane:'hc:t2',attention:'asking'},r={...row(),waiting:1,waiting_panes:[w]};
   h.api.terminals=()=>[term];h.state.set('vega.badges',[r]);h.mod.init({},h.cx);await h.flush();h.calls.length=0;
   h.mod.reconcileWaiting(h.cx);
-  term.labels['herdr.seen']='4';term.turn=7;h.mod.reconcileWaiting(h.cx);await h.flush();
+  term.meta['herdr.seen']='4';term.turn=7;h.mod.reconcileWaiting(h.cx);await h.flush();
   assert(!h.calls.some(c=>c[0]==='exec'),'old seen label cannot handle the new waiter');
-  term.labels['herdr.seen']='7';h.mod.reconcileWaiting(h.cx);
+  term.meta['herdr.seen']='7';h.mod.reconcileWaiting(h.cx);
   term.turn=8;w.attention='input';h.mod.reconcileWaiting(h.cx);await h.flush();
   assert(!h.calls.some(c=>c[0]==='exec'),'live dialog cannot auto-dismiss');
   w.attention='silent';r.at=Date.now()/1000-61;h.mod.reconcileWaiting(h.cx);await h.flush();
@@ -723,12 +802,12 @@ test('auto-dismiss ignores stale waiters, live input dialogs and seen labels fro
 
 test('each agent icon stops row propagation and routes its own action',()=>{
   const h=load('vega-sidebar');
-  h.mod.vegaTerminals=new Map([['t7',{labels:{'vega.mail':'2','vega.decisions':'1','vega.waiting':'1','vega.kind':'C','vega.uac':'UAC','vega.git':'dirty'}}]]);
+  h.mod.vegaTerminals=new Map([['t7',{meta:{'vega.mail':'2','vega.decisions':'1','vega.waiting':'1','vega.kind':'C','vega.uac':'UAC','vega.git':'dirty'}}]]);
   const icons=h.mod.vegaIcons('t7',{}).items;
   assert.equal(icons.length,2,'uac and kind sit before the name; aggregate waiting and decisions stay off the UAC row');
   for(const icon of icons)icon.handlers.on_click({},h.cx);
   assert.equal(h.calls.filter(c=>c[0]==='stop').length,2);
-  h.mod.vegaTerminals.set('t8',{labels:{'vega.git':'\u2800'}});
+  h.mod.vegaTerminals.set('t8',{meta:{'vega.git':'\u2800'}});
   assert.equal(h.mod.vegaIcons('t8',{}).items.length,0,'a blank token draws nothing');
   assert(!h.calls.some(c=>c[0]==='open'&&c[1].mod==='vega-inbox'),'agent rows no longer open the inbox');
   assert(h.calls.some(c=>c[0]==='open'&&c[1].props?.mail==='t7'));
@@ -908,11 +987,11 @@ test('UAC projects hold their agents across machines in dragged order; other spa
   ];
   h.api.agents=()=>[agent('t5','sp1'),agent('ganymede/t2','ganymede/sp2'),agent('t7','sp4')];
   h.api.terminals=()=>[
-    {address:'ganymede/t2',state:'live',labels:{'herdr.space':'sp2','vega.host':'♃₃','vega.role':'uac','vega.uac':'u▲c','vega.git':'✓','vega.project-id':'github.com/team/lanista','vega.project':'github.com/team/lanista'}},
-    {address:'ganymede/t3',state:'live',parent:'ganymede/t2',labels:{'herdr.space':'sp2','vega.project':'lanista','vega.label':'⚙ feat/x'}},
-    {address:'t5',state:'live',labels:{'herdr.space':'sp1','vega.host':'♆₈','vega.project':'lanista'}},
-    {address:'t6',state:'live',labels:{'herdr.space':'sp3','vega.host':'♆₈'}},
-    {address:'t7',state:'live',labels:{'herdr.space':'sp4','vega.host':'♆₈','vega.role':'uac','vega.project':'github.com/team/vega'}},
+    {address:'ganymede/t2',state:'live',meta:{'herdr.space':'sp2','vega.host':'♃₃','vega.role':'uac','vega.uac':'u▲c','vega.git':'✓','vega.project-id':'github.com/team/lanista','vega.project':'github.com/team/lanista'}},
+    {address:'ganymede/t3',state:'live',parent:'ganymede/t2',meta:{'herdr.space':'sp2','vega.project':'lanista','vega.label':'⚙ feat/x'}},
+    {address:'t5',state:'live',meta:{'herdr.space':'sp1','vega.host':'♆₈','vega.project':'lanista'}},
+    {address:'t6',state:'live',meta:{'herdr.space':'sp3','vega.host':'♆₈'}},
+    {address:'t7',state:'live',meta:{'herdr.space':'sp4','vega.host':'♆₈','vega.role':'uac','vega.project':'github.com/team/vega'}},
   ];
   h.state.set('vega.badges',[
     {...row(),project:'github.com/team/lanista',notes:9,decisions:0,waiting:0},
@@ -950,8 +1029,8 @@ test('the Uber-UAC is one row at the top, outside every project group and withou
   h.api.agents=()=>[agent('t7','sp1'),agent('t9','sp9')];
   const uber={'herdr.space':'sp9','vega.host':'♆₈','vega.role':'uber','vega.engaged':'yes','vega.project-id':'github.com/durandom/vega-uber-uac','vega.project':'vega-uber-uac'};
   h.api.terminals=()=>[
-    {address:'t7',state:'live',labels:{'herdr.space':'sp1','vega.host':'♆₈','vega.role':'uac','vega.project-id':'github.com/team/vega','vega.project':'vega'}},
-    {address:'t9',state:'live',labels:uber},
+    {address:'t7',state:'live',meta:{'herdr.space':'sp1','vega.host':'♆₈','vega.role':'uac','vega.project-id':'github.com/team/vega','vega.project':'vega'}},
+    {address:'t9',state:'live',meta:uber},
   ];
   h.mod.init({},h.cx);
   let tree=h.render(),ids=elements(tree).map(n=>n.idValue).filter(i=>typeof i==='string'),text=texts(tree);
@@ -985,16 +1064,16 @@ test('a finished intermediate parent cannot hide a live child below a listed gra
   const agent=address=>({address,space_name:'vega',space:'s',tab:'tb',pane:address,status:'idle',program:{},seq:1,pinned:false});
   h.api.agents=()=>[agent('t1'),agent('t3')];
   h.api.terminals=()=>[
-    {address:'t1',state:'live',parent:null,labels:{}},
-    {address:'t2',state:'finished',parent:'t1',labels:{}},
-    {address:'t3',state:'live',parent:'t2',labels:{}},
+    {address:'t1',state:'live',parent:null,meta:{}},
+    {address:'t2',state:'finished',parent:'t1',meta:{}},
+    {address:'t3',state:'live',parent:'t2',meta:{}},
   ];
   h.mod.init({},h.cx);const tree=h.render();
   const order=h.calls.find(c=>c[0]==='order')[1];
   assert.equal(JSON.stringify(order),JSON.stringify(['t1','t3']));
   assert(elements(tree).some(n=>n.idValue==='ag-t3'), 'live child has a visible row');
   assert.equal(elements(tree).filter(n=>n.idValue==='sub-t3').length,0,'child has its own top-level row');
-  h.api.terminals=()=>[{address:'t3',state:'live',parent:'missing',labels:{}}];
+  h.api.terminals=()=>[{address:'t3',state:'live',parent:'missing',meta:{}}];
   h.api.agents=()=>[agent('t3')];h.render();
   assert.equal(h.calls.filter(c=>c[0]==='order').at(-1)[1][0],'t3','missing parents also keep a live root visible');
 });
@@ -1035,7 +1114,7 @@ test('pinned listed child stays once under its live parent and once in navigatio
   const h=load('vega-sidebar');
   const agent=(address,pinned)=>({address,pinned,space:'s',space_name:'vega',tab:'tb',pane:address,status:'idle',program:{},seq:1});
   h.api.agents=()=>[agent('t1',false),agent('t2',true)];
-  h.api.terminals=()=>[{address:'t1',state:'live',parent:null,labels:{}},{address:'t2',state:'live',parent:'t1',labels:{'herdr.pinned':'true'}}];
+  h.api.terminals=()=>[{address:'t1',state:'live',parent:null,meta:{}},{address:'t2',state:'live',parent:'t1',meta:{'herdr.pinned':'true'}}];
   h.mod.init({},h.cx);const nodes=elements(h.render());
   assert.equal(nodes.filter(n=>n.idValue==='sub-t2').length,1);
   assert.equal(nodes.filter(n=>n.idValue==='ag-t2').length,0);
@@ -1082,9 +1161,9 @@ test('worktree placeholder shells stay out of the list and the tree',()=>{
   const agent=address=>({address,space_name:'vega',space:'s',tab:'tb',pane:address,status:'done',program:{},seq:1,pinned:false});
   h.api.agents=()=>[agent('t1'),agent('t3c')];
   h.api.terminals=()=>[
-    {address:'t1',state:'live',parent:null,labels:{}},
-    {address:'t3c',state:'live',parent:'t1',labels:{'vega.worktree-owner':'t3d'}},
-    {address:'t3d',state:'live',parent:'t1',labels:{}},
+    {address:'t1',state:'live',parent:null,meta:{}},
+    {address:'t3c',state:'live',parent:'t1',meta:{'vega.worktree-owner':'t3d'}},
+    {address:'t3d',state:'live',parent:'t1',meta:{}},
   ];
   h.mod.init({},h.cx);const nodes=elements(h.render());
   assert(!nodes.some(n=>n.idValue==='ag-t3c'||n.idValue==='sub-t3c'),'placeholder has no row');
@@ -1120,7 +1199,7 @@ test('theme.toml symbol colours override defaults and key host colours by label'
   assert.equal(c.hosts['♃₃'],undefined,'a host without a colour falls back to the theme');
   // A remote space row shows its machine's label, taken from that machine's terminals.
   h.api.spaces=()=>[{id:'ganymede/sp9',name:'tmp',machine:'ganymede',branch:null,active:false,tabs:[]}];
-  h.api.terminals=()=>[{address:'ganymede/t9',state:'live',labels:{'vega.host':'♃₃'}},{address:'t1',state:'live',labels:{'vega.host':'♆₈'}}];
+  h.api.terminals=()=>[{address:'ganymede/t9',state:'live',meta:{'vega.host':'♃₃'}},{address:'t1',state:'live',meta:{'vega.host':'♆₈'}}];
   const text=texts(h.render());
   assert(text.includes('♃₃'),'remote space row names its machine by label');
 });
@@ -1350,10 +1429,10 @@ test('missing sh starts the Windows worker with direct argv and retries real lau
 function projectFixture(h) {
   const project='github.com/team/a';
   h.api.terminals=()=>[
-    {address:'puck/t1',state:'live',labels:{'vega.role':'uac','vega.project-id':project,'vega.project':'a','herdr.space':'uac'}},
-    {address:'t2',state:'live',parent:'puck/t1',labels:{'herdr.space':'sentinel'}},
-    {address:'t3',state:'live',labels:{'vega.project-id':project,'herdr.space':'other'}},
-    {address:'t4',state:'live',labels:{'herdr.space':'scratch'}},
+    {address:'puck/t1',state:'live',meta:{'vega.role':'uac','vega.project-id':project,'vega.project':'a','herdr.space':'uac'}},
+    {address:'t2',state:'live',parent:'puck/t1',meta:{'herdr.space':'sentinel'}},
+    {address:'t3',state:'live',meta:{'vega.project-id':project,'herdr.space':'other'}},
+    {address:'t4',state:'live',meta:{'herdr.space':'scratch'}},
   ];
   h.api.spaces=()=>['puck/uac','sentinel','other','scratch'].map(id=>({id,name:id,machine:id.startsWith('puck/')?'puck':null,tabs:[]}));
   h.api.agents=()=>[['puck/t1','puck/uac'],['t2','sentinel'],['t3','other'],['t4','scratch']].map(([address,space])=>({address,space,pane:address,tab:'tb',status:'idle',program:{}}));
@@ -1414,7 +1493,7 @@ test('sidebar derivation is cached between renders and rebuilt exactly when an i
   assert.equal(h.mod.modelCache,first,'unchanged inputs reuse the cached model');
   // Terminal data: a pin label rebuilds.
   const all=h.api.terminals();h.api.terminals=()=>all;
-  all[1].labels['herdr.pinned']='true';
+  all[1].meta['herdr.pinned']='true';
   h.render();assert.notEqual(h.mod.modelCache,first);
   let model=h.mod.modelCache;h.render();assert.equal(h.mod.modelCache,model);
   const tree = elements(h.render());
@@ -1465,7 +1544,7 @@ test('sidebar derivation is cached between renders and rebuilt exactly when an i
   g.render();assert.notEqual(g.mod.modelCache,restart,'localStorage view fallback rebuilds');
   g.render();assert.equal(g.mod.modelCache,g.mod.modelCache);
   // The rendered tree still follows rebuilt data: unpin removes the marker.
-  all[1].labels={};
+  all[1].meta={};
   h.render();
   assert(!elements(h.render()).some(n=>n.tooltipValue==='Pinned agent'));
 });
@@ -1563,7 +1642,7 @@ test('inactive filter retains UAC context and active descendants; retains done s
     {address:'t7',state:'live',parent:'puck/t1'},
     {address:'t8',state:'live',parent:'puck/t1',status:'done'},
     {address:'t9',state:'exited',parent:'puck/t1',status:'working'},
-    {address:'t10',state:'live',labels:{'vega.role':'uac','vega.project-id':'idle-project'}},
+    {address:'t10',state:'live',meta:{'vega.role':'uac','vega.project-id':'idle-project'}},
     {address:'t11',state:'live',parent:'t10',status:'idle'},
   );
   h.api.terminals=()=>all;
@@ -1748,7 +1827,7 @@ test('names use full IDs, filters keep the UAC tree together and All restores un
 test('same-named repositories have separate config targets and legacy labels cannot join ambiguously',()=>{
   const h=load('vega-sidebar'),id='github.com/team/a',other='gitlab.com/other/a';
   projectFixture(h);const terminals=h.api.terminals();
-  h.api.terminals=()=>[...terminals,{address:'t5',state:'live',labels:{'vega.role':'uac','vega.project-id':other,'vega.project':'a'}},{address:'t6',state:'live',labels:{'vega.project':'a'}}];
+  h.api.terminals=()=>[...terminals,{address:'t5',state:'live',meta:{'vega.role':'uac','vega.project-id':other,'vega.project':'a'}},{address:'t6',state:'live',meta:{'vega.project':'a'}}];
   h.mod.init({},h.cx);h.mod.preferences={projects:{[id]:{name:'One'},[other]:{name:'Two'}},views:{}};
   const text=texts(h.render());assert(text.includes('One'));assert(text.includes('Two'));
   const grouping=h.mod.projectGroups(h.api.terminals());assert.equal(grouping.projectOfAgent({address:'t6'}),null);
@@ -1757,10 +1836,10 @@ test('same-named repositories have separate config targets and legacy labels can
 test('projects survive a missing UAC with orphan sentinels, filters, pins and navigation',async()=>{
   const h=load('vega-sidebar'),project='github.com/b4arena/spellkave';
   let all=[
-    {address:'ganymede/t1n',state:'live',labels:{}},
-    {address:'ganymede/t2',state:'live',parent:'ganymede/t1n',labels:{'vega.project-id':project,'herdr.space':'s'}},
-    {address:'ganymede/t3',state:'live',parent:'ganymede/t1n',labels:{'vega.project':'spellkave','herdr.space':'s'}},
-    {address:'gone',state:'exited',labels:{'vega.role':'uac','vega.project-id':project}},
+    {address:'ganymede/t1n',state:'live',meta:{}},
+    {address:'ganymede/t2',state:'live',parent:'ganymede/t1n',meta:{'vega.project-id':project,'herdr.space':'s'}},
+    {address:'ganymede/t3',state:'live',parent:'ganymede/t1n',meta:{'vega.project':'spellkave','herdr.space':'s'}},
+    {address:'gone',state:'exited',meta:{'vega.role':'uac','vega.project-id':project}},
   ];
   let status='working';
   h.api.terminals=()=>all;
@@ -1782,7 +1861,7 @@ test('projects survive a missing UAC with orphan sentinels, filters, pins and na
   assert(projectHeaders(h).includes(`uac-${project}`),'pin keeps no-UAC header in Active');
   assert(texts(h.render()).includes('no UAC'));
   h.state.set('vega.hide-inactive',false);
-  all=[...all,{address:'ganymede/new-uac',state:'live',labels:{'vega.role':'uac','vega.project-id':project}}];
+  all=[...all,{address:'ganymede/new-uac',state:'live',meta:{'vega.role':'uac','vega.project-id':project}}];
   assert(!texts(h.render()).includes('no UAC'),'marker clears when a UAC claims the project');
   assert.equal(h.mod.projectGroups(all).projects.get(project).address,'ganymede/new-uac');
 });
@@ -1792,13 +1871,13 @@ test('terminals without an agent list under their project; placeholders, exited 
   const fg=(name,argv)=>({name,argv,cwd:'/work/rally'});
   const lab={'vega.project-id':project,'herdr.space':'s'};
   const all=[
-    {address:'ganymede/t1',state:'live',labels:{...lab,'vega.role':'uac'}},
-    {address:'ganymede/t2s',state:'live',labels:lab,foreground:fg('token-burn',['token-burn','tui'])},
-    {address:'ganymede/t2t',state:'live',labels:lab,foreground:fg('zsh',['-zsh'])},
-    {address:'ganymede/t3',state:'live',labels:{...lab,'vega.worktree-owner':'t1'},foreground:fg('zsh',['-zsh'])},
-    {address:'ganymede/t4',state:'exited',labels:lab,foreground:fg('pdc',['pdc'])},
-    {address:'ganymede/t5',state:'live',parent:'ganymede/t1',labels:{},foreground:fg('node',['node'])},
-    {address:'ganymede/t6',state:'live',labels:{'herdr.space':'free'},foreground:fg('vite',['vite'])},
+    {address:'ganymede/t1',state:'live',meta:{...lab,'vega.role':'uac'}},
+    {address:'ganymede/t2s',state:'live',meta:lab,foreground:fg('token-burn',['token-burn','tui'])},
+    {address:'ganymede/t2t',state:'live',meta:lab,foreground:fg('zsh',['-zsh'])},
+    {address:'ganymede/t3',state:'live',meta:{...lab,'vega.worktree-owner':'t1'},foreground:fg('zsh',['-zsh'])},
+    {address:'ganymede/t4',state:'exited',meta:lab,foreground:fg('pdc',['pdc'])},
+    {address:'ganymede/t5',state:'live',parent:'ganymede/t1',meta:{},foreground:fg('node',['node'])},
+    {address:'ganymede/t6',state:'live',meta:{'herdr.space':'free'},foreground:fg('vite',['vite'])},
   ];
   h.api.terminals=()=>all;
   h.api.agents=()=>[{...all[0],space:'ganymede/s',status:'idle',program:{key:'claude'}}];
@@ -1821,10 +1900,10 @@ test('terminals without an agent list under their project; placeholders, exited 
 test('a child of another project renders in its own project group with a parent hint',()=>{
   const h=load('vega-sidebar'),vega='github.com/durandom/vega',spell='github.com/b4arena/spellkave';
   const all=[
-    {address:'proteus/t6p',state:'live',labels:{'vega.role':'uac','vega.project-id':vega,'herdr.space':'s'}},
-    {address:'proteus/t7',state:'live',parent:'proteus/t6p',labels:{'vega.role':'sentinel','vega.project-id':vega,'herdr.space':'s'}},
-    {address:'proteus/t11v',state:'live',parent:'proteus/t6p',labels:{'vega.role':'sentinel','vega.project-id':spell,'herdr.space':'s'}},
-    {address:'ganymede/u',state:'live',labels:{'vega.role':'uac','vega.project-id':spell,'herdr.space':'g'}},
+    {address:'proteus/t6p',state:'live',meta:{'vega.role':'uac','vega.project-id':vega,'herdr.space':'s'}},
+    {address:'proteus/t7',state:'live',parent:'proteus/t6p',meta:{'vega.role':'sentinel','vega.project-id':vega,'herdr.space':'s'}},
+    {address:'proteus/t11v',state:'live',parent:'proteus/t6p',meta:{'vega.role':'sentinel','vega.project-id':spell,'herdr.space':'s'}},
+    {address:'ganymede/u',state:'live',meta:{'vega.role':'uac','vega.project-id':spell,'herdr.space':'g'}},
   ];
   h.api.terminals=()=>all;
   h.api.agents=()=>all.map(a=>({...a,space:a.address.startsWith('ganymede')?'ganymede/g':'proteus/s',status:'working',program:{key:'claude'}}));
@@ -1840,8 +1919,8 @@ test('a child of another project renders in its own project group with a parent 
 test('a child of a project without a UAC stays under its parent',()=>{
   const h=load('vega-sidebar'),meta='github.com/b4arena/rally-ng-meta',app='github.com/b4arena/rally-ng-app';
   const all=[
-    {address:'io/m',state:'live',labels:{'vega.role':'uac','vega.project-id':meta,'herdr.space':'s'}},
-    {address:'io/gdemo',state:'live',parent:'io/m',labels:{'vega.role':'sentinel','vega.project-id':app,'herdr.space':'s'}},
+    {address:'io/m',state:'live',meta:{'vega.role':'uac','vega.project-id':meta,'herdr.space':'s'}},
+    {address:'io/gdemo',state:'live',parent:'io/m',meta:{'vega.role':'sentinel','vega.project-id':app,'herdr.space':'s'}},
   ];
   h.api.terminals=()=>all;
   h.api.agents=()=>all.map(a=>({...a,space:'io/s',status:'working',program:{key:'claude'}}));
@@ -1857,8 +1936,8 @@ test('a child of a project without a UAC stays under its parent',()=>{
 
 test('legacy-only projects stay visible and no-UAC projects retain manual order',()=>{
   const h=load('vega-sidebar'),[a,b,otherB,c]=orderedProjectsFixture(h);
-  const all=h.api.terminals();delete all[0].labels['vega.role'];delete all[3].labels['vega.role'];
-  all.push({address:'legacy',state:'live',labels:{'vega.project':'legacy'}});
+  const all=h.api.terminals();delete all[0].meta['vega.role'];delete all[3].meta['vega.role'];
+  all.push({address:'legacy',state:'live',meta:{'vega.project':'legacy'}});
   h.api.terminals=()=>all;
   const agents=h.api.agents;h.api.agents=()=>[...agents(),{address:'legacy',space:'s',tab:'tb',pane:'legacy',status:'idle',program:{}}];
   h.storage.set('project-order',JSON.stringify([c,b,otherB,a,'legacy']));h.mod.init({},h.cx);
@@ -1881,7 +1960,7 @@ test('agent popup pins live terminals and preserves UAC actions and Escape',()=>
   let nodes=elements(m.render());assert(texts(nodes.find(n=>n.idValue==='pin-agent')).includes('Pin'));
   nodes.find(n=>n.idValue==='pin-agent').handlers.on_click({},m.cx);
   assert.equal(JSON.stringify(m.calls.find(c=>c[0]==='run')),JSON.stringify(['run','terminal.pin',{terminal:'puck/t1',pinned:true}]));
-  all[0].labels['herdr.pinned']='true';nodes=elements(m.render());
+  all[0].meta['herdr.pinned']='true';nodes=elements(m.render());
   assert(texts(nodes.find(n=>n.idValue==='pin-agent')).includes('Unpin'));
   nodes.find(n=>n.idValue==='pin-agent').handlers.on_click({},m.cx);
   assert.equal(m.calls.filter(c=>c[0]==='run').at(-1)[2].pinned,false);
@@ -1897,8 +1976,8 @@ test('agent popup pins live terminals and preserves UAC actions and Escape',()=>
 
 test('pins survive Active and only cross saved view filters with Respect pins',()=>{
   const h=load('vega-sidebar'),project=projectFixture(h);const all=h.api.terminals();
-  for(const address of ['t2','t3','t4'])all.find(t=>t.address===address).labels['herdr.pinned']='true';
-  all.push({address:'puck/sibling',state:'live',parent:'puck/t1',status:'working',labels:{}});
+  for(const address of ['t2','t3','t4'])all.find(t=>t.address===address).meta['herdr.pinned']='true';
+  all.push({address:'puck/sibling',state:'live',parent:'puck/t1',status:'working',meta:{}});
   h.api.terminals=()=>all;h.mod.init({},h.cx);h.state.set('vega.hide-inactive',true);
   const ids=()=>elements(h.render()).map(n=>n.idValue);
   for(const id of ['ag-puck/t1','sub-t2','ag-t3','ag-t4'])assert(ids().includes(id),id);
@@ -1921,7 +2000,7 @@ test('pins survive Active and only cross saved view filters with Respect pins',(
   h.mod.preferences.views.Strict.respect_pins=false;
   assert(!ids().includes(`uac-${project}`),'project pins also obey strict views');
   h.state.set('vega.view','label:other');assert(!ids().includes(`uac-${project}`),'ad-hoc view remains strict');
-  h.state.set('vega.view','all');delete all.find(t=>t.address==='t3').labels['herdr.pinned'];
+  h.state.set('vega.view','all');delete all.find(t=>t.address==='t3').meta['herdr.pinned'];
   assert(!ids().includes('ag-t3'),'unpinning idle agent restores Active filtering');
 });
 
@@ -1963,7 +2042,7 @@ test('view popup selects, saves and deletes CLI-owned views without persisting c
 
 function orderedProjectsFixture(h) {
   const ids=['github.com/team/a','github.com/team/b','gitlab.com/other/b','github.com/team/c'];
-  h.api.terminals=()=>ids.map((id,i)=>({address:`t${i}`,state:'live',labels:{'vega.role':'uac','vega.project-id':id,'vega.project':id.split('/').at(-1)}}));
+  h.api.terminals=()=>ids.map((id,i)=>({address:`t${i}`,state:'live',meta:{'vega.role':'uac','vega.project-id':id,'vega.project':id.split('/').at(-1)}}));
   h.api.agents=()=>ids.map((id,i)=>({address:`t${i}`,space:'s',tab:'tb',pane:`t${i}`,status:'idle',program:{}}));
   return ids;
 }
@@ -2089,7 +2168,7 @@ test('label pills filter the sidebar ad hoc; the view editor toggles known label
 test('waiting panes offer Dismiss for silent and asking only, run vega mux dismiss on the badge machine',async()=>{
   const project='github.com/team/a';
   const w=load('vega-sidebar');
-  w.api.terminals=()=>[{address:'ganymede/t1n',state:'live',labels:{'vega.role':'uac','vega.project-id':project}}];
+  w.api.terminals=()=>[{address:'ganymede/t1n',state:'live',meta:{'vega.role':'uac','vega.project-id':project}}];
   w.setProps({projectConfig:project,tab:'overview',uac:'ganymede/t1n'});
   w.state.set('vega.badges',[{project,machine:'ganymede',checkout:'/remote/a',at:Date.now()/1000,decisions:0,notes:0,waiting:2,
     waiting_panes:[{pane:'hc:ganymede/t1w',name:'fable-chat',attention:'silent',title:''},{pane:'hc:ganymede/t1x',name:'dialog',attention:'input',title:'approve'}]}]);
@@ -2126,14 +2205,14 @@ test('a match-any view shows projects with a chosen label or on a chosen machine
 test('keychain popup opens once globally per lock, click reopens only its own terminal, stays until closed',async()=>{
   const h=load('vega'), now=Date.now()/1000;
   const row={host:'puck',state:'locked',since:now-10,at:now};
-  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code:0,stdout:'{"address":"puck/t42"}'};};
+  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code:0,stdout:'{"id":{"backend":"hc","machine":"puck","id":"t42"}}'};};
   h.mod.applyKeychains([row],now,h.cx);
   h.mod.applyKeychains([{...row,at:now+1}],now+1,h.cx);
   await h.flush();
   let opens=h.calls.filter(c=>c[0]==='open');
   assert.equal(opens.length,1);
-  const start=h.calls.find(c=>c[0]==='exec'&&c[2][0]==='run');
-  assert.deepEqual(start[2].slice(0,8),['run','--json','--bg','--no-parent','--no-notify','--on','puck','--']);
+  const start=h.calls.find(c=>c[0]==='exec'&&c[2][1]==='run');
+  assert.deepEqual(start[2].slice(0,8),['mux','run','--json','--machine','puck','--','sh','-c']);
   assert(!start[2].includes('--label'),'unlock terminal is never adopted into a tab');
   const script=start[2][start[2].indexOf('-c')+1];
   assert(script.indexOf('read -r')<script.indexOf('stty -echo; security unlock-keychain'),'Enter before the unlock runs');
@@ -2151,18 +2230,18 @@ test('keychain popup opens once globally per lock, click reopens only its own te
   const red=elements(h.render()).find(e=>e.idValue==='keychain-puck');
   red.handlers.on_click({},h.cx);await h.flush();
   assert.equal(h.calls.filter(c=>c[0]==='open').length,2,'click reopens a dismissed popup');
-  assert.equal(h.calls.filter(c=>c[0]==='exec'&&c[2][0]==='run').length,1,'reuse existing dedicated terminal');
+  assert.equal(h.calls.filter(c=>c[0]==='exec'&&c[2][1]==='run').length,1,'reuse existing dedicated terminal');
   const before=h.calls.length;
   h.mod.applyKeychains([{...row,state:'unlocked',since:now}],now,h.cx);await h.flush();
   assert(!h.calls.slice(before).some(c=>c[0]==='close'),'an unlock keeps the window for the Slayer to close');
-  assert(!h.calls.some(c=>c[0]==='exec'&&c[2][0]==='kill'));
+  assert(!h.calls.some(c=>c[0]==='exec'&&c[2][1]==='kill'));
   const title=load('vega');title.state.set('vega.keychains',h.state.get('vega.keychains'));
   title.state.set('vega.keychain-popups',h.state.get('vega.keychain-popups'));
   title.mod.init({keychainTitle:'puck',overlay:'kc'},title.cx);
   assert(texts(title.render()).some(x=>x.startsWith('unlocked')),'title shows the new state');
   elements(title.render()).find(e=>e.idValue==='keychain-close').handlers.on_click({},title.cx);await title.flush();
   assert(title.calls.some(c=>c[0]==='close'));
-  assert(title.calls.some(c=>c[0]==='exec'&&c[2][0]==='kill'&&c[2][1]==='puck/t42'),'closing kills only its terminal');
+  assert(title.calls.some(c=>c[0]==='exec'&&c[2][1]==='kill'&&c[2][2]==='puck/t42'),'closing kills only its terminal');
   for(const k of ['vega.keychain-popups']) h.state.set(k,title.state.get(k));
   assert(!h.calls.some(c=>c[0]==='exec'&&['send','keys','read'].includes(c[2][0])));
   h.mod.applyKeychains([{...row,since:now+1}],now,h.cx);await h.flush();
@@ -2183,27 +2262,27 @@ test('keychain status uses theme colours, host and since tooltips, and stale dat
     assert.equal(n.text_colorValue,color);assert(n.tooltipValue.includes(host));assert(n.tooltipValue.includes('since'));
   }
   const opens=h.calls.filter(c=>c[0]==='open').length;
-  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code:0,stdout:'{"address":"t42"}'};};
+  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return {code:0,stdout:'{"id":{"backend":"hc","machine":null,"id":"t42"}}'};};
   lockOf('t1')[0].handlers.on_click({},h.cx);
   lockOf('offline/t3')[0].handlers.on_click({},h.cx);await h.flush();
   // Manual unlock works on green and gray locks too: vegad's probe may run in an older session (vega-zhzx).
   assert.equal(h.calls.filter(c=>c[0]==='open').length,opens+2,'a click opens the unlock window in any state');
-  const runs=h.calls.filter(c=>c[0]==='exec'&&c[2][0]==='run');
-  assert(runs.some(c=>!c[2].includes('--on')),'local unlock runs here');
-  assert(runs.some(c=>c[2].includes('--on')&&c[2].includes('offline')),'remote unlock runs on its machine');
+  const runs=h.calls.filter(c=>c[0]==='exec'&&c[2][1]==='run');
+  assert(runs.some(c=>!c[2].includes('--machine')),'local unlock runs here');
+  assert(runs.some(c=>c[2].includes('--machine')&&c[2].includes('offline')),'remote unlock runs on its machine');
   h.mod.applyKeychains([{host:'puck',state:'locked',since:1,at:now}],now-181,h.cx);
   assert.equal(h.mod.keychains[0].state,'unknown','stopped vegad cannot leave a red/green claim');
 });
 
 test('unlock observation during terminal creation suppresses the popup and kills only the created terminal',async()=>{
   const h=load('vega'), now=Date.now()/1000;let finish;
-  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return args[0]==='run'?await new Promise(r=>{finish=r;}):{code:0,stdout:''};};
+  h.api.exec=async(bin,args)=>{h.calls.push(['exec',bin,[...args]]);return args[1]==='run'?await new Promise(r=>{finish=r;}):{code:0,stdout:''};};
   const row={host:'puck',state:'locked',since:now-1,at:now};
   h.mod.applyKeychains([row],now,h.cx);
   h.mod.applyKeychains([{...row,state:'unlocked',since:now}],now,h.cx);
-  finish({code:0,stdout:'{"address":"puck/t42"}'});await h.flush();
+  finish({code:0,stdout:'{"id":{"backend":"hc","machine":"puck","id":"t42"}}'});await h.flush();
   assert(!h.calls.some(c=>c[0]==='open'));
-  assert(h.calls.some(c=>c[0]==='exec'&&c[2][0]==='kill'&&c[2][1]==='puck/t42'));
+  assert(h.calls.some(c=>c[0]==='exec'&&c[2][1]==='kill'&&c[2][2]==='puck/t42'));
 });
 
 test('keychain popup titlebar has no pollers, provides close, and never adopts or focuses a terminal',()=>{
@@ -2382,7 +2461,7 @@ test('project Models edits only project pins in its recorded checkout and keeps 
 });
 
 test('context and overview read beads in the registry checkout, not the drifted terminal cwd',async()=>{
-  const uac={address:'t6p',state:'live',cwd:'/other/repo',labels:{'vega.role':'uac','vega.project-id':'project-a'}};
+  const uac={address:'t6p',state:'live',cwd:'/other/repo',meta:{'vega.role':'uac','vega.project-id':'project-a'}};
   const h=load('vega');h.state.set('vega.badges',[{...row(),checkout:'/repo'}]);
   h.mod.ctx={project:'project-a',uac,term:uac,kind:''};
   await h.mod.readContext(h.cx);
@@ -2400,8 +2479,8 @@ test('done is blue and kept by the Active filter only while unread (turn past he
   const h=load('vega-sidebar'),project=projectFixture(h);
   const all=h.api.terminals();
   all.push(
-    {address:'t5',state:'live',parent:'puck/t1',status:'done',turn:3,labels:{'herdr.seen':'3'}},
-    {address:'t6',state:'live',parent:'puck/t1',status:'done',turn:4,labels:{'herdr.seen':'3'}},
+    {address:'t5',state:'live',parent:'puck/t1',status:'done',turn:3,meta:{'herdr.seen':'3'}},
+    {address:'t6',state:'live',parent:'puck/t1',status:'done',turn:4,meta:{'herdr.seen':'3'}},
     {address:'t8',state:'live',parent:'puck/t1',status:'done',turn:2},
   );
   h.api.terminals=()=>all;
@@ -2410,7 +2489,7 @@ test('done is blue and kept by the Active filter only while unread (turn past he
   for(const id of ['sub-t6','sub-t8']) assert(ids.includes(id),`${id}: unread done stays`);
   assert(!ids.includes('sub-t5'),'seen done hides like idle');
   // A top-level agent whose done was seen reads as idle too.
-  all.find(t=>t.address==='t3').turn=5;all.find(t=>t.address==='t3').labels['herdr.seen']='5';
+  all.find(t=>t.address==='t3').turn=5;all.find(t=>t.address==='t3').meta['herdr.seen']='5';
   const agents=h.api.agents();agents[2].status='done';h.api.agents=()=>agents;
   assert(!elements(h.render()).map(n=>n.idValue).includes('ag-t3'),'seen top-level done hides');
   all.find(t=>t.address==='t3').turn=6;
@@ -2422,12 +2501,12 @@ test('headless done is a filled grey dot in child, top-level and rail rows witho
   const all=h.api.terminals(),agents=h.api.agents().filter(a=>a.address!=='t4');
   for(const address of ['t2','t3']) {
     const term=all.find(t=>t.address===address);
-    term.labels['vega.mode']='headless';term.turn=4;term.labels['herdr.seen']='3';
+    term.meta['vega.mode']='headless';term.turn=4;term.meta['herdr.seen']='3';
     term.parent=address==='t2'?'puck/t1':'t4';
     agents.find(a=>a.address===address).status='done';
   }
   // An unlisted child uses its terminal status, rather than agents().
-  all.push({address:'puck/t5',state:'live',parent:'puck/t1',status:'done',labels:{'vega.mode':'headless'}});
+  all.push({address:'puck/t5',state:'live',parent:'puck/t1',status:'done',meta:{'vega.mode':'headless'}});
   h.api.terminals=()=>all;h.api.agents=()=>agents;
   h.api.theme=()=>({done:'blue',dim:'grey',idle:'idle-grey'});
   h.mod.init({},h.cx);h.state.set('vega.hide-inactive',true);
@@ -2447,18 +2526,18 @@ test('headless done is a filled grey dot in child, top-level and rail rows witho
 test('handed-done colour requires a live parent and excludes headed sessions and UACs; other looks stay unchanged',()=>{
   const h=load('vega-sidebar'),t={done:'blue',dim:'grey',idle:'idle-grey',working:'amber',blocked:'red'};
   const parent={address:'puck/t1',state:'live'};
-  const child={address:'t2',parent:parent.address,labels:{'vega.mode':'headless'}};
+  const child={address:'t2',parent:parent.address,meta:{'vega.mode':'headless'}};
   h.mod.vegaTerminals=new Map([[parent.address,parent],[child.address,child]]);
   const dot=()=>h.mod.status(t,{address:child.address,status:'done'},true);
   assert.equal(dot().bgValue,'grey');
   for(const mode of ['headed',undefined]) {
-    child.labels['vega.mode']=mode;assert.equal(dot().bgValue,'blue');
+    child.meta['vega.mode']=mode;assert.equal(dot().bgValue,'blue');
   }
-  child.labels['vega.mode']='headless';
+  child.meta['vega.mode']='headless';
   for(const role of ['uac','uber']) {
-    child.labels['vega.role']=role;assert.equal(dot().bgValue,'blue');
+    child.meta['vega.role']=role;assert.equal(dot().bgValue,'blue');
   }
-  delete child.labels['vega.role'];
+  delete child.meta['vega.role'];
   parent.state='exited';assert.equal(dot().bgValue,'blue');
   h.mod.vegaTerminals.delete(parent.address);assert.equal(dot().bgValue,'blue');
   h.mod.vegaTerminals.set(parent.address,{...parent,state:'live'});
@@ -2473,8 +2552,8 @@ test('handed-done colour requires a live parent and excludes headed sessions and
 test('profile window terminals never enter sidebar agent, plain or child rows',()=>{
   const h=load('vega-sidebar');
   h.mod.init({},h.cx);
-  const regular={address:'t1',state:'live',foreground:{},labels:{'vega.project-id':'repo','vega.role':'uac'}};
-  const status={address:'ganymede/t2',state:'live',parent:'t1',foreground:{},labels:{'vega.window':'status','vega.project-id':'repo'}};
+  const regular={address:'t1',state:'live',foreground:{},meta:{'vega.project-id':'repo','vega.role':'uac'}};
+  const status={address:'ganymede/t2',state:'live',parent:'t1',foreground:{},meta:{'vega.window':'status','vega.project-id':'repo'}};
   h.api.terminals=()=>[regular,status];
   h.api.agents=()=>[{address:'t1',status:'working'}, {address:'ganymede/t2',status:'working'}];
   h.render();
@@ -2637,16 +2716,16 @@ test('services attributes by machine and ancestry before cwd, with UAC project g
   const h=load('vega-services');
   const attribute=vm.runInContext('attribute',h.api);
   const spaces=[{id:'ganymede/s1',name:'UAC'},{id:'ganymede/s2',name:'Worktree'}];
-  const terms=[{address:'ganymede/t1',state:'live',pid:10,labels:{'herdr.space':'s1','vega.role':'uac','vega.project-id':'spellkave'},foreground:{cwd:'/repo'}},
-    {address:'ganymede/t2',state:'live',pid:20,labels:{'herdr.space':'s2'},foreground:{cwd:'/repo/wt'}},
-    {address:'t3',state:'live',pid:30,labels:{'herdr.space':'s1'}}];
+  const terms=[{address:'ganymede/t1',state:'live',pid:10,meta:{'herdr.space':'s1','vega.role':'uac','vega.project-id':'spellkave'},foreground:{cwd:'/repo'}},
+    {address:'ganymede/t2',state:'live',pid:20,meta:{'herdr.space':'s2'},foreground:{cwd:'/repo/wt'}},
+    {address:'t3',state:'live',pid:30,meta:{'herdr.space':'s1'}}];
   const snapshot={home:'/home/me',parents:{100:10},cwds:{100:'/repo/wt',200:'/repo/wt/src',300:'/outside'},
     listeners:[100,200,300].map(pid=>({pid,port:5187,host:'127.0.0.1',name:'node'}))};
   const rows=attribute(snapshot,'ganymede',terms,spaces,[]);
   assert.equal(rows.length,2); assert.equal(rows[0].space,'ganymede/s1');
   assert.equal(rows[0].project,'spellkave'); assert.equal(rows[1].space,'ganymede/s2');
   assert.equal(attribute(snapshot,null,terms,spaces,[]).length,0);
-  terms.push({...terms[1],address:'ganymede/t4',labels:{'herdr.space':'s1'}});
+  terms.push({...terms[1],address:'ganymede/t4',meta:{'herdr.space':'s1'}});
   assert.equal(attribute(snapshot,'ganymede',terms,spaces,[]).length,1,'ambiguous cwd omitted');
 });
 
@@ -2693,7 +2772,7 @@ test('services refresh renders fake snapshots and opens the forwarded URL',async
   h.api.readTextFile=async()=> 'fake script';
   h.api.hc=async()=>({code:0,stdout:JSON.stringify({machines:[{name:'ganymede',target:'ganymede'},{name:'puck',target:'puck'},{name:'io',target:'io',via:['ssh']}]})});
   h.api.spaces=()=>[{id:'ganymede/s1',name:'Spire',machine:'ganymede'}];
-  h.api.terminals=()=>[{address:'ganymede/t1',state:'live',pid:10,labels:{'herdr.space':'s1','vega.project-id':'spellkave','vega.role':'uac'}}];
+  h.api.terminals=()=>[{address:'ganymede/t1',state:'live',pid:10,meta:{'herdr.space':'s1','vega.project-id':'spellkave','vega.role':'uac'}}];
   h.api.focused=()=>({terminal:'ganymede/t1',space:'ganymede/s1'});
   h.api.window=()=>({platform:'macos'});
   h.api.exec=async(...args)=>{
@@ -2719,7 +2798,7 @@ test('services refresh renders fake snapshots and opens the forwarded URL',async
 
 test('services follows project focus across machines; only a live focused uber sees all',()=>{
   const h=load('vega-services');
-  const term=(address,space,project,role,parent)=>({address,state:'live',parent,labels:{'herdr.space':space,'vega.project-id':project,'vega.role':role}});
+  const term=(address,space,project,role,parent)=>({address,state:'live',parent,meta:{'herdr.space':space,'vega.project-id':project,'vega.role':role}});
   const terms=[term('t1','s1','org/a','uac'),term('ganymede/t1','s1','org/a','uac'),
     term('t2','s2','org/b','uac'),term('t3','s1','stale','sentinel'),
     term('t4','s4',null,'sentinel','t1'),term('uber','su','org/a','uber')];
@@ -2741,9 +2820,9 @@ test('services follows project focus across machines; only a live focused uber s
   focus={terminal:'uber'};assert.equal(shown().length,4);
   terms.at(-1).state='exited';assert.equal(shown().length,0,'stale uber cannot enable estate view');
   const selected=vm.runInContext('selectedProject',h.api);
-  terms.push(term('t5','s5','else/a','uac'),{address:'legacy',state:'live',labels:{'vega.project':'a'}});
+  terms.push(term('t5','s5','else/a','uac'),{address:'legacy',state:'live',meta:{'vega.project':'a'}});
   assert.equal(selected({terminal:'legacy'},terms).project,null,'ambiguous short project stays unresolved');
-  terms.at(-1).labels['vega.project']='b';
+  terms.at(-1).meta['vega.project']='b';
   assert.equal(selected({terminal:'legacy'},terms).project,'org/b');
   assert.equal(h.calls.length,0,'render does not execute, focus, notify or start timers');
 });
@@ -2811,7 +2890,7 @@ test('registered 5320/8367 survive failed attribution and PID restart with corre
 test('services displays registered metadata and toggles hidden agent ports without rescanning',()=>{
   const h=load('vega-services');
   const attribute=vm.runInContext('attribute',h.api);
-  const terms=[{address:'t1',state:'live',pid:10,labels:{'herdr.space':'s1','vega.project-id':'spellkave','vega.role':'uac'}}];
+  const terms=[{address:'t1',state:'live',pid:10,meta:{'herdr.space':'s1','vega.project-id':'spellkave','vega.role':'uac'}}];
   const spaces=[{id:'s1',name:'Spire'}];
   const snapshot={home:'/temp',parents:{100:10,101:10,102:10},cwds:{},listeners:[
     {pid:100,port:5187,host:'127.0.0.1',name:'node',title:'Spire',description:'Evidence browser',url:'https://127.0.0.1:5187/path?q=a#hash',agent:true},
@@ -2837,8 +2916,8 @@ test('services displays registered metadata and toggles hidden agent ports witho
 
 test('services shows a Browsers group with colours, scope and a two-step close',async()=>{
   const h=load('vega-services');
-  const terms=[{address:'t1',state:'live',pid:10,labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
-    {address:'t2',state:'live',pid:20,labels:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
+  const terms=[{address:'t1',state:'live',pid:10,meta:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
+    {address:'t2',state:'live',pid:20,meta:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
   h.api.terminals=()=>terms;
   h.api.focused=()=>({terminal:'t1',space:'s1'});
   Object.assign(h.mod,{rows:[],errors:[],forwards:new Map(),pending:new Set(),targets:new Map(),
@@ -2934,7 +3013,7 @@ test('keychain indicator includes agent count, fix hint and expires agent claims
 test('registered services retain project ownership across fleet scans and legacy entries degrade',()=>{
   const h=load('vega-services'), attribute=vm.runInContext('attribute',h.api);
   const terms=['a','b'].map((p,i)=>({address:`ganymede/t${i}`,state:'live',pid:10+i,
-    labels:{'herdr.space':p,'vega.project-id':`git:example/${p}`},foreground:{cwd:`/repo/${p}`}}));
+    meta:{'herdr.space':p,'vega.project-id':`git:example/${p}`},foreground:{cwd:`/repo/${p}`}}));
   const spaces=['a','b'].map(p=>({id:`ganymede/${p}`,name:p}));
   const listeners=[
     {pid:100,project:'git:example/a',title:'Explicit A'},
@@ -2965,14 +3044,14 @@ test('browser listeners and daemon descendants never become services',()=>{
   const processes={100:'/opt/agent-browser-darwin-arm64 --daemon',101:'/opt/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0',102:'node node /lib/agent-browser/dist/daemon.js',103:'worker',104:'node node /repo/server.js --title chrome',105:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',106:'/usr/bin/chromium --remote-debugging-port=0'};
   const snapshot={parents:{100:10,101:10,102:10,103:100,104:10,105:10,106:10},cwds:{},processes,
     listeners:Object.keys(processes).map(pid=>({pid:Number(pid),port:60000+Number(pid),name:'node',host:'127.0.0.1',registered:true,title:'Registered'}))};
-  const terms=[{address:'t1',state:'live',pid:10,labels:{'herdr.space':'s','vega.project-id':'a'}}];
+  const terms=[{address:'t1',state:'live',pid:10,meta:{'herdr.space':'s','vega.project-id':'a'}}];
   const rows=attribute(snapshot,null,terms,[{id:'s',name:'A'}],[]);
   assert.deepEqual(Array.from(rows,r=>r.pid),[104]);
 });
 
 test('clicked-link forwards sit under their space and fold the scanned row of that port', () => {
   const h=load('vega-services');
-  h.api.terminals=()=>[{address:'ganymede/t8f',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
+  h.api.terminals=()=>[{address:'ganymede/t8f',state:'live',meta:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
   h.api.spaces=()=>[{id:'ganymede/s1',name:'Rally'}];
   h.api.focused=()=>({terminal:'ganymede/t8f'});
   const scanned={key:'scan-5173',machine:'ganymede',port:5173,host:'127.0.0.1',project:'org/a',space:'ganymede/s1',spaceName:'Rally',title:'Vite',name:'node'};
@@ -3136,7 +3215,7 @@ test('bead links open the remote Board with the worktree bead expanded and highl
     beads: [linkedReady], ready: [linkedReady],
   });
   h.api.terminals = () => [{address: 'ganymede/t1', state: 'live',
-    labels: {'vega.role': 'uac', 'vega.project-id': 'team/web-app'}}];
+    meta:{'vega.role': 'uac', 'vega.project-id': 'team/web-app'}}];
   h.api.theme = () => ({raised: 'raised', accent: 'accent', surface: 'surface'});
   const c = click(`vega-bead:${linkedReady.id}`);
   c.source.cwd = '/a worktree';
@@ -3223,7 +3302,7 @@ test('bead links use the clicked terminal project label for a worktree without a
   });
   const c = click(`vega-bead:${linkedReady.id}`);
   c.source.cwd = '/worktree';
-  h.api.terminals = () => [{address: c.source.terminal, labels: {'vega.project-id': project}}];
+  h.api.terminals = () => [{address: c.source.terminal, meta:{'vega.project-id': project}}];
   assert.equal(await h.handle(c), 'handled');
   const { props } = h.calls.at(-1)[1];
   assert.equal(props.projectConfig, project);
@@ -3319,8 +3398,8 @@ test('local, non-private and non-loopback clicks pass to the default opener', as
 
 test('services lists every project, expands the focused one and folds scan errors into one quiet line', () => {
   const h=load('vega-services');
-  h.api.terminals=()=>[{address:'t1',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
-    {address:'t2',state:'live',labels:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
+  h.api.terminals=()=>[{address:'t1',state:'live',meta:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
+    {address:'t2',state:'live',meta:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
   let focus={terminal:'t1',space:'s1'};h.api.focused=()=>focus;
   Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:['io-win: Unexpected end of JSON input','local: timeout'],rows:[
     {key:'a',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:80,name:'web'},
@@ -3347,11 +3426,11 @@ test('services lists every project, expands the focused one and folds scan error
 test('terminals lists every live hc terminal and offers Peek and Open tab for ones without a space', () => {
   const h=load('vega-terminals');
   h.api.terminals=()=>[
-    {address:'t9p',name:'pimax-rbr',state:'live',labels:{'herdr.space':'s1'}},
-    {address:'t10h',name:'stall-fable',state:'live',parent:'proteus/t1by',cwd:'G:\\stall',labels:{}},
-    {address:'t9t',argv:['C:\\Windows\\powershell.exe'],state:'live',labels:{}},
-    {address:'t8',name:'gone',state:'exited',labels:{}},
-    {address:'w1',name:'window',state:'live',labels:{'vega.window':'1'}}];
+    {address:'t9p',name:'pimax-rbr',state:'live',meta:{'herdr.space':'s1'}},
+    {address:'t10h',name:'stall-fable',state:'live',parent:'proteus/t1by',cwd:'G:\\stall',meta:{}},
+    {address:'t9t',argv:['C:\\Windows\\powershell.exe'],state:'live',meta:{}},
+    {address:'t8',name:'gone',state:'exited',meta:{}},
+    {address:'w1',name:'window',state:'live',meta:{'vega.window':'1'}}];
   h.api.panes=()=>[{pane:'p1',terminal:'t9p',focused:true},{pane:'p2',terminal:null,mod:'files'}];
   h.api.spaces=()=>[{id:'s1',name:'pimax-rbr'}];
   const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
@@ -3579,31 +3658,31 @@ test('console host helper allocates slots, rediscovers labels, locks and kills t
   const h=load('vega-window-tabs'),script=vm.runInContext('consoleShell',h.api);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vega-console-'));
   try {
-    fs.writeFileSync(path.join(dir,'hc'),`#!/usr/bin/env python3
+    fs.writeFileSync(path.join(dir,'vega'),`#!/usr/bin/env python3
 import json,pathlib,sys
 root=pathlib.Path(__file__).parent
-args=sys.argv[1:]
+assert sys.argv[1]=='mux'
+args=sys.argv[2:]
 with (root/'calls').open('a') as f: f.write(json.dumps(args)+'\\n')
 p=root/'terms'
 rows=json.loads(p.read_text()) if p.exists() else []
 if args[0]=='ls':
- assert args==['ls','--json','--label','vega.window=console']
- # Like real hc: filters by label, prints name but no labels.
- print(json.dumps({'terminals':[{k:v for k,v in r.items() if k!='_labels'} for r in rows if r.get('_labels',{}).get('vega.window')=='console']}))
+ assert args==['ls','--json']
+ print(json.dumps({'terminals':rows}))
 elif args[0]=='run':
- assert '--keep' in args and '--no-parent' in args and '--no-notify' in args
+ assert '--keep' in args
  assert args[args.index('--cwd')+1]==str(pathlib.Path.home())
  assert args[-1]=='--'
- labels=dict(x.split('=',1) for i,x in enumerate(args) if i and args[i-1]=='--label')
+ labels=dict(x.split('=',1) for i,x in enumerate(args) if i and args[i-1]=='--meta')
  name=args[args.index('--name')+1]
  assert labels.get('vega.window.slot')==name
- if any(r.get('name')==name and '/' not in r['address'] for r in rows):
+ if any(r.get('name')==name and r['id']['machine'] is None for r in rows):
   print(json.dumps({'error':{'kind':'name_taken'}}));sys.exit(1)
- row={'address':'t'+str(len(rows)+7),'state':'live','name':name,'_labels':labels}
- rows.append(row);p.write_text(json.dumps(rows));print(json.dumps({k:v for k,v in row.items() if k!='_labels'}))
+ row={'id':{'backend':'hc','machine':None,'id':'t'+str(len(rows)+7)},'state':'Live','name':name,'meta':labels}
+ rows.append(row);p.write_text(json.dumps(rows));print(json.dumps(row))
 else:
  assert args[0]=='kill'
- rows=[r for r in rows if r['address']!=args[1]];p.write_text(json.dumps(rows))
+ rows=[r for r in rows if r['id']['id']!=args[1]];p.write_text(json.dumps(rows))
 `,{mode:0o755});
     const env={...process.env,HOME:dir,PATH:`${dir}:${TEST_PATH}`};
     const invoke=(action='ensure',slot='proteus-shell')=>spawnSync('python3',['-c',script,'proteus',action,slot],{env,encoding:'utf8'});
@@ -3613,9 +3692,9 @@ else:
     assert.equal(run('list').tabs.length,3);assert.equal(run('close','proteus-shell-2').tabs.length,2);
     assert.equal(run('add').slot,'proteus-shell-4');
     assert.equal(invoke('ensure','io-shell').status,1);
-    let rows=JSON.parse(fs.readFileSync(path.join(dir,'terms')));rows.push({...rows[0],address:'other/t99'});
+    let rows=JSON.parse(fs.readFileSync(path.join(dir,'terms')));rows.push({...rows[0],id:{backend:'hc',machine:'other',id:'t99'}});
     fs.writeFileSync(path.join(dir,'terms'),JSON.stringify(rows));assert.equal(run('list').tabs.length,3);
-    rows.push({...rows[0],address:'t99'});fs.writeFileSync(path.join(dir,'terms'),JSON.stringify(rows));
+    rows.push({...rows[0],id:{backend:'hc',machine:null,id:'t99'}});fs.writeFileSync(path.join(dir,'terms'),JSON.stringify(rows));
     assert.match(invoke('list').stderr,/Multiple console shells/);
     const locked=spawnSync('python3',['-c',`import fcntl,pathlib,subprocess,sys
 p=pathlib.Path.home()/'.local/state/vega/console-shell.lock'

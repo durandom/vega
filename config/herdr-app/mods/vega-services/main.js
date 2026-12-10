@@ -1,6 +1,7 @@
+import { panes, terminals, startTerminals } from "./terminals.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, readTextFile, appHome, spaces, panes, terminals, theme, focused, notify, shared, setShared, window } from "herdr";
+import { exec, hc, readTextFile, appHome, spaces, theme, focused, notify, shared, setShared, window } from "herdr";
 import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, spaceOf, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
 
 // Phase 2 (vega-nic.19): the local `vega browser ls --json` view published for
@@ -46,6 +47,7 @@ const openHint = row => {
 
 export default class Services extends View {
   init(_props, cx) {
+    startTerminals(cx);
     this.showAgentPorts = false;
     this.rows = []; this.errors = []; this.forwards = new Map(); this.pending = new Set();
     this.opened = new Map(); this.showErrors = false; this.showBrowsers = false;

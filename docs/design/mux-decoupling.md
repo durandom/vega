@@ -145,7 +145,7 @@ vega's labels are data, not decoration: `vega.role`, `vega.project`, `vega.mode`
 string per block.
 
 - The interface exposes `Terminal.meta` and `set_meta`. Callers never know where it lives.
-- hc: labels, as today. herdr-app mods keep reading them (see below).
+- hc: labels, as today, behind `Mux`; herdr-app mods read the vega inventory below.
 - A backend without labels uses a vega-side store on the machine that runs the terminal:
   `$XDG_STATE_HOME/vega/mux-meta/<backend>-<encoded id>.json`, holding the map plus the terminal's start time
   as a guard against id reuse. The backend writes it at `spawn` (remote: through `exec`) and deletes it on
@@ -228,6 +228,17 @@ directly (`vega.project`, `vega.host`, `vega.waiting`, `vega.group`, `terminal.p
 vega read model (`vega mux ls --json` or a vegad stream, in `Terminal` terms), so a second UI needs no hc
 knowledge. vegad's `native_sidebar` (labels written for the mod, `doc.get herdr-app`) is herdr-app adapter
 code and runs only when that UI is present.
+
+`vega mux ls --json` returns `{schema: 1, at, stream, terminals}`: `at` is epoch milliseconds,
+`terminals` are complete typed `mux::Terminal` values (including remote and finished terminals), and
+`stream` is the local vegad snapshot file, `$XDG_STATE_HOME/vega/mux/inventory.json`. Clients watch its
+parent directory and reread the atomic file after each change. Vegad publishes snapshots on typed mux
+events and heartbeats; a missed stream is replaced with a fresh inventory. The CLI remains the initial
+read and recovery path when the worker or directory is unavailable. `Terminal.status_ms` preserves the
+reported state's age, and `Terminal.template` preserves a launch template's display fallback.
+The herdr-app adapter keeps only app placement/order and its customizable `Program` descriptors;
+terminal identity, state, title, cwd, ancestry and metadata all come from this contract. Its console and
+keychain helpers use `vega mux run --json` and `kill` for background program lifecycle as well.
 
 **Stays herdr-app-specific**, by nature: the mods themselves, `vega window` profiles and overlays,
 `layout.switch`, and the `vega config` units `herdr-app.*`. They are the herdr-app adapter, grouped under that

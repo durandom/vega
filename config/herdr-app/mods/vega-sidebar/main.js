@@ -1,8 +1,9 @@
+import { agents, terminals, panes, startTerminals } from "./terminals.js";
 // Manually ordered projects and spaces; project preferences belong to vega.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
+import { focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { openProjectWindow, resizeProjectWindow, projectWindowStep, projectWindowSizes } from "./project-window.js";
 
@@ -121,7 +122,7 @@ const copyKind = () => {
 
 // Profile windows share hc inventory, but own their terminal rows and subtrees.
 function visibleTerminals() {
-  return terminals().filter(t => !Object.hasOwn(t.labels ?? {}, "vega.window"));
+  return terminals().filter(t => !Object.hasOwn(t.meta ?? {}, "vega.window"));
 }
 
 function find(node, id) {
@@ -198,7 +199,7 @@ function title(tab, l) {
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as blocked.
 // Done is unread news (blue) only while the terminal's turn is past what the Slayer saw (label
 // herdr.seen, kept by herdr-app); the tab bar shows it the same way. Seen, it reads as idle.
-const seenDone = (term, s) => s === "done" && term?.turn != null && Number(term.labels?.["herdr.seen"]) >= term.turn ? "idle" : s;
+const seenDone = (term, s) => s === "done" && term?.turn != null && Number(term.meta?.["herdr.seen"]) >= term.turn ? "idle" : s;
 const kidStatus = (k, listed) => {
   const s = seenDone(k, listed.get(k.address) ?? k.status);
   return s === "error" ? "blocked" : s;
@@ -393,6 +394,7 @@ export default class Agents extends View {
   static diagState() { return DIAG; }
 
   init(props, cx) {
+    startTerminals(cx);
     diagBegin(`init:${copyKind()}`);
     try {
       this.initBody(props, cx);
@@ -579,7 +581,7 @@ export default class Agents extends View {
     const pending = this.pendingPins.filter((address) => {
       const terminal = listed.get(address);
       if (!terminal) return true;
-      if (terminal.labels?.["herdr.pinned"]) return false;
+      if (terminal.meta?.["herdr.pinned"]) return false;
       if (!this.migratingPins.has(address)) {
         this.migratingPins.add(address);
         run("terminal.pin", { terminal: address, pinned: true });
@@ -946,7 +948,7 @@ export default class Agents extends View {
       for (const w of row.waiting_panes ?? []) {
         const key = waitingKey(row, w); active.add(key);
         const term = all.get(w.pane.replace(/^hc:/, ""));
-        const seen = Number(term?.labels?.["herdr.seen"]);
+        const seen = Number(term?.meta?.["herdr.seen"]);
         const e = state[key] ??= { since: Date.now(), initialSeen: Number.isFinite(seen) ? seen : null, initialTurn: term?.turn };
         if (e.cleared || e.busy || !term || !["silent", "asking"].includes(w.attention)) continue;
         e.initialTurn ??= term.turn;
@@ -1463,7 +1465,7 @@ export default class Agents extends View {
     if (!props()?.follow) return;
     const all = visibleTerminals().filter(x => x.state === "live");
     const term = all.find(x => x.address === focused()?.terminal);
-    const project = term?.labels?.["vega.project-id"];
+    const project = term?.meta?.["vega.project-id"];
     if (project && project !== props().projectConfig) this.openProject(project, null, this.currentTab(), true);
   }
 
@@ -1496,7 +1498,7 @@ export default class Agents extends View {
     };
     const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
-    const name = this.preferences?.projects?.[props().projectConfig]?.name || uac?.labels?.["vega.project"] || props().projectConfig.split("/").pop();
+    const name = this.preferences?.projects?.[props().projectConfig]?.name || uac?.meta?.["vega.project"] || props().projectConfig.split("/").pop();
     const stop = el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
     return v_flex().size_full().p(12).gap(10).bg(t.popover).text_color(t.foreground).text_size(12.8)
       .when(Boolean(this.focusHandle), el => el.track_focus(this.focusHandle)
@@ -1610,7 +1612,7 @@ export default class Agents extends View {
   }
 
   isPinned(address) {
-    return Boolean(this.vegaTerminals?.get(address)?.labels?.["herdr.pinned"]);
+    return Boolean(this.vegaTerminals?.get(address)?.meta?.["herdr.pinned"]);
   }
 
   // Enter goes to the selected agent (the previous one when it opens); arrows, Tab, j/k or l
@@ -1620,7 +1622,7 @@ export default class Agents extends View {
   switcher(t) {
     const { rows: all, current } = props().switcher;
     const byAddress = new Map(agents().map(a => [a.address, a]));
-    const labels = new Map(terminals().map(x => [x.address, x.labels ?? {}]));
+    const labels = new Map(terminals().map(x => [x.address, x.meta ?? {}]));
     // A tab name the Slayer gave wins over the agent's own title, as in the sidebar.
     const named = new Map(spaces().flatMap(s => s.tabs).filter(tab => tab.named).map(tab => [tab.id, tab.name]));
     const close = () => closeOverlay(props().overlay);
@@ -1737,9 +1739,9 @@ export default class Agents extends View {
   agentMenu(t) {
     const address = props().agentMenu.address;
     const terminal = visibleTerminals().find(x => x.address === address && x.state === "live");
-    const pinned = Boolean(terminal?.labels?.["herdr.pinned"]);
-    const project = terminal?.labels?.["vega.role"] === "uac"
-      && (props().agentMenu.project || terminal.labels["vega.project-id"]);
+    const pinned = Boolean(terminal?.meta?.["herdr.pinned"]);
+    const project = terminal?.meta?.["vega.role"] === "uac"
+      && (props().agentMenu.project || terminal.meta["vega.project-id"]);
     const item = (id, label, action) => div().id(id).h(31).px(8).rounded(7).cursor_pointer()
       .hover(el => el.bg(t.hover)).child(label).on_click((_e, cx) => {
         cx.stop_propagation(); closeOverlay(props().overlay); action(cx);
@@ -1794,13 +1796,13 @@ export default class Agents extends View {
   projectLabelOf(addr, seen = new Set()) {
     const x = this.vegaTerminals?.get(addr);
     if (!x || seen.has(addr)) return null;
-    return x.labels?.["vega.project-id"] || this.projectLabelOf(x.parent, new Set([...seen, addr]));
+    return x.meta?.["vega.project-id"] || this.projectLabelOf(x.parent, new Set([...seen, addr]));
   }
 
   // A child labelled with another project than its parent leaves the parent's tree (vega-0h4c.75),
   // but only into a project with a UAC (the signal behind the "no UAC" marker, vega-0h4c.79).
   foreignChild(k) {
-    const own = k.labels?.["vega.project-id"], parent = this.projectLabelOf(k.parent);
+    const own = k.meta?.["vega.project-id"], parent = this.projectLabelOf(k.parent);
     return Boolean(own && parent && own !== parent && this.projectUacs?.has(own));
   }
 
@@ -1809,7 +1811,7 @@ export default class Agents extends View {
   treeIndex(all) {
     const index = new Map();
     for (const k of all) {
-      if (k.state !== "live" || k.labels?.["vega.worktree-owner"] || this.foreignChild(k)) continue;
+      if (k.state !== "live" || k.meta?.["vega.worktree-owner"] || this.foreignChild(k)) continue;
       const kids = index.get(k.parent);
       if (kids) kids.push(k); else index.set(k.parent, [k]);
     }
@@ -1824,7 +1826,7 @@ export default class Agents extends View {
       const indexed = index?.get(parent);
       if (indexed) return indexed.filter(k => !seen.has(k.address));
       return all.filter(k => k.parent === parent && k.state === "live"
-        && !seen.has(k.address) && !k.labels?.["vega.worktree-owner"] && !this.foreignChild(k));
+        && !seen.has(k.address) && !k.meta?.["vega.worktree-owner"] && !this.foreignChild(k));
     };
     // Promote active grandchildren past hidden idle parents, preserving tree connectors.
     const frontier = (parent, path) => children(parent).flatMap(k => {
@@ -1846,8 +1848,8 @@ export default class Agents extends View {
     const term = this.vegaTerminals?.get(a.address);
     // A headless sentinel hands its done to its live parent, rather than the Slayer.
     // Keep the status word for filtering/navigation; only the unread dot changes colour.
-    const handed = term?.labels?.["vega.mode"] === "headless"
-      && !["uac", "uber"].includes(term.labels?.["vega.role"])
+    const handed = term?.meta?.["vega.mode"] === "headless"
+      && !["uac", "uber"].includes(term.meta?.["vega.role"])
       && this.vegaTerminals?.get(term.parent)?.state === "live";
     const color = a.status === "done" && handed ? t.dim : t[a.status] ?? t.dim;
     if (a.status === "working") return div().size(7).mx(3).flex_none().rounded(4).bg(t.working);
@@ -1860,7 +1862,7 @@ export default class Agents extends View {
 
   // The space a terminal shows in: its herdr.space label, machine-qualified like spaces() ids.
   spaceOfTerminal(term) {
-    const id = term.labels?.["herdr.space"];
+    const id = term.meta?.["herdr.space"];
     if (!id) return null;
     const slash = term.address.indexOf("/");
     return slash < 0 ? id : `${term.address.slice(0, slash)}/${id}`;
@@ -1871,19 +1873,19 @@ export default class Agents extends View {
   projectGroups(all) {
     const short = value => value?.replace(/\/$/, "").split("/").at(-1)?.replace(/\.git$/, "");
     // The Uber-UAC is no project's member: its project label opens no group and no "no UAC" marker.
-    const live = all.filter(x => !Object.hasOwn(x.labels ?? {}, "vega.window") && x.state === "live" && x.labels?.["vega.role"] !== "uber");
+    const live = all.filter(x => !Object.hasOwn(x.meta ?? {}, "vega.window") && x.state === "live" && x.meta?.["vega.role"] !== "uber");
     const byAddress = new Map(live.map(x => [x.address, x]));
-    const labelsOf = address => byAddress.get(address)?.labels ?? {};
+    const labelsOf = address => byAddress.get(address)?.meta ?? {};
     const projects = new Map();
     for (const x of live) {
-      const id = x.labels?.["vega.project-id"];
+      const id = x.meta?.["vega.project-id"];
       if (id && !projects.has(id)) projects.set(id, x);
     }
     // Keep legacy-only projects too, without inventing a third group for an
     // ambiguous short name shared by multiple full project IDs.
     for (const x of live) {
-      const legacy = x.labels?.["vega.project"];
-      if (!x.labels?.["vega.project-id"] && legacy && !projects.has(legacy)
+      const legacy = x.meta?.["vega.project"];
+      if (!x.meta?.["vega.project-id"] && legacy && !projects.has(legacy)
         && ![...projects.keys()].some(id => short(id) === legacy)) projects.set(legacy, x);
     }
     const resolve = l => {
@@ -1896,18 +1898,18 @@ export default class Agents extends View {
     };
     const uacs = new Map();
     for (const x of live) {
-      const id = resolve(x.labels ?? {});
-      if (x.labels?.["vega.role"] === "uac" && id) {
+      const id = resolve(x.meta ?? {});
+      if (x.meta?.["vega.role"] === "uac" && id) {
         uacs.set(id, x);
         projects.set(id, x);
       }
     }
     // The owning vegad publishes the same per-project claims used by post --uac.
     // Only a live UAC can supply membership; an explicit own UAC wins.
-    for (const x of live.filter(x => x.labels?.["vega.role"] === "uac")) {
-      if (!resolve(x.labels)) continue;
+    for (const x of live.filter(x => x.meta?.["vega.role"] === "uac")) {
+      if (!resolve(x.meta)) continue;
       let members;
-      try { members = JSON.parse(x.labels["vega.group-members"] || "[]"); } catch (_) { continue; }
+      try { members = JSON.parse(x.meta["vega.group-members"] || "[]"); } catch (_) { continue; }
       if (!Array.isArray(members)) continue;
       for (const id of members) if (typeof id === "string" && id && !uacs.has(id)) {
         uacs.set(id, x);
@@ -1915,20 +1917,20 @@ export default class Agents extends View {
       }
     }
     // Routing stays per project; layout/order belong to one coordination block.
-    const blockOf = p => resolve(uacs.get(p)?.labels ?? {}) || p;
+    const blockOf = p => resolve(uacs.get(p)?.meta ?? {}) || p;
     const blocks = new Map([...projects].filter(([p]) => blockOf(p) === p));
     const projectsInBlock = p => [...projects.keys()].filter(id => blockOf(id) === blockOf(p));
     const projectOfSpace = new Map();
     // UAC space wins over a sentinel's stale label in the same space.
     for (const x of [...uacs.values(), ...live]) {
-      const sp = this.spaceOfTerminal(x), p = resolve(x.labels ?? {});
+      const sp = this.spaceOfTerminal(x), p = resolve(x.meta ?? {});
       if (sp && p && !projectOfSpace.has(sp)) projectOfSpace.set(sp, p);
     }
     const projectOfAgent = a => {
       let terminal = byAddress.get(a.address), seen = new Set();
       while (terminal && !seen.has(terminal.address)) {
         seen.add(terminal.address);
-        const p = resolve(terminal.labels ?? {}) || projectOfSpace.get(this.spaceOfTerminal(terminal));
+        const p = resolve(terminal.meta ?? {}) || projectOfSpace.get(this.spaceOfTerminal(terminal));
         if (p) return p;
         terminal = byAddress.get(terminal.parent);
       }
@@ -2046,7 +2048,7 @@ export default class Agents extends View {
         .child(div().flex_none().text_color(color).child(glyph))
         // A group UAC's sentinel on a member project sits under that member's header: no ↑ for its own UAC.
         .when(!depth && this.foreignChild(this.vegaTerminals.get(a.address) ?? {})
-          && this.projectUacs?.get(this.vegaTerminals.get(a.address).labels?.["vega.project-id"])?.address !== this.vegaTerminals.get(a.address).parent, el => el.child(div().flex_none().text_size(11).text_color(t.dim)
+          && this.projectUacs?.get(this.vegaTerminals.get(a.address).meta?.["vega.project-id"])?.address !== this.vegaTerminals.get(a.address).parent, el => el.child(div().flex_none().text_size(11).text_color(t.dim)
           .tooltip(`Spawned by ${this.vegaTerminals.get(a.address).parent}`).child(`↑ ${this.vegaTerminals.get(a.address).parent.split("/").at(-1)}`)))
         .when(Boolean(name), el => el.child(div().min_w(0).flex_shrink_1().truncate().text_color(a.status === "idle" ? t.muted : t.foreground).child(name)))
         .child(tokens(a.address, uac))
@@ -2094,7 +2096,7 @@ export default class Agents extends View {
       const rows = [];
       const gid = `uac-${p}`;
       const uac = uacs.get(p);
-      const ul = uac?.labels ?? {};
+      const ul = uac?.meta ?? {};
       const project = p;
       const address = uac?.address ?? groups.get(p).address;
       const groupUac = uac && projectOfAgent(uac) !== p;
@@ -2205,7 +2207,7 @@ export default class Agents extends View {
   // focuses its pane like an agent row (peek without a pane).
   uberRowView(t, C, host, shown, now) {
     const { term, agent } = this.uberRow;
-    const l = term.labels ?? {};
+    const l = term.meta ?? {};
     const a = { ...(agent ?? {}), address: term.address, status: agent ? this.topStatus(agent) : "idle" };
     const when = agent ? this.since(agent) : 0;
     const pane = agent?.pane ?? term.pane;
@@ -2231,7 +2233,7 @@ export default class Agents extends View {
 
   // The local machine's $host label: the one vegad wrote on a local terminal.
   localHost(live) {
-    return live.find(x => !x.address.includes("/") && x.labels?.["vega.host"])?.labels["vega.host"] ?? "";
+    return live.find(x => !x.address.includes("/") && x.meta?.["vega.host"])?.meta["vega.host"] ?? "";
   }
 
   // Drag one project above another; the order stays across restarts.
@@ -2283,7 +2285,7 @@ export default class Agents extends View {
   // `waiting` comes from the model's per-address map; direct callers get a live scan.
   vegaIcons(address, t, skip = ["uac", "kind"], waitingRows = null) {
     skip = [...skip, "notes", "decisions", "waiting"];
-    const labels = this.vegaTerminals?.get(address)?.labels ?? {};
+    const labels = this.vegaTerminals?.get(address)?.meta ?? {};
     const focus = () => run("agent.focus", {terminal: address});
     const inbox = () => openOverlay({mod: "vega-inbox", kind: "window", key: "vega-inbox", keep: true,
       width: 620, height: 520, props: {project: labels["vega.project-id"]}});
@@ -2323,7 +2325,7 @@ export default class Agents extends View {
     const sig = JSON.stringify([
       terms.map(x => [x.address, x.state, x.parent ?? null, x.pane ?? null, x.turn ?? null,
         x.status ?? null, x.status_ms ?? null, x.name ?? null, x.title ?? null, x.agent ?? null, x.app ?? null, x.cwd ?? null,
-        x.program?.key ?? null, x.program?.agent ?? null, x.report?.app ?? null, x.foreground?.name ?? null, x.foreground?.argv ?? null, x.foreground?.cwd ?? null, x.labels ?? null]),
+        x.program?.key ?? null, x.program?.agent ?? null, x.report?.app ?? null, x.foreground?.name ?? null, x.foreground?.argv ?? null, x.foreground?.cwd ?? null, x.meta ?? null]),
       ags.map(a => [a.address, a.status ?? null, a.pane ?? null, a.tab ?? null, a.space ?? null,
         a.space_name ?? null, a.title ?? null, a.name ?? null, a.template ?? null, a.program?.name ?? null]),
       paneRows.map(p => [p.terminal ?? null, p.tab ?? null, Boolean(p.focused), p.program?.name ?? null,
@@ -2358,14 +2360,14 @@ export default class Agents extends View {
   // sorts per frame ("This view could not be re-rendered ... interrupted").
   buildModel(sig, badges, now) {
     const model = { sig };
-    const windowAddresses = new Set(terminals().filter(t => Object.hasOwn(t.labels ?? {}, "vega.window")).map(t => t.address));
+    const windowAddresses = new Set(terminals().filter(t => Object.hasOwn(t.meta ?? {}, "vega.window")).map(t => t.address));
     let list = agents().filter(a => !windowAddresses.has(a.address));
     const all = model.all = visibleTerminals();
     // agents() covers native spaces; remote hc children may have no herdr.space.
     // Derive their rows from core status, once per data change, without adopting panes.
     const nativeAddresses = new Set(list.map(a => a.address));
     list = [...list, ...all.filter(a => a.state === "live" && !nativeAddresses.has(a.address)
-      && (a.program?.agent || a.labels?.["vega.harness"] || a.report?.app)
+      && (a.program?.agent || a.meta?.["vega.harness"] || a.report?.app)
       && ["working", "blocked", "idle", "done"].includes(a.status))
       .map(a => ({ ...a, space: this.spaceOfTerminal(a) }))];
     this.listed = model.listed = new Map(list.map((a) => [a.address, a.status]));
@@ -2380,18 +2382,18 @@ export default class Agents extends View {
       membership[walk] = x => { if (!memo.has(x)) memo.set(x, original(x)); return memo.get(x); };
     }
     // The Uber-UAC lists as one row at the top, outside every project (docs/design/uber-uac.md).
-    const uberTerm = all.find(x => x.state === "live" && x.labels?.["vega.role"] === "uber");
+    const uberTerm = all.find(x => x.state === "live" && x.meta?.["vega.role"] === "uber");
     this.uberRow = model.uberRow = uberTerm ? { term: uberTerm, agent: list.find(a => a.address === uberTerm.address) } : null;
     list = list.filter(a => a.address !== uberTerm?.address);
     // A worktree's placeholder shell holds the checkout for its sentinel; the TUI never listed it.
-    const placeholder = (address) => Boolean(model.vegaTerminals.get(address)?.labels?.["vega.worktree-owner"]);
+    const placeholder = (address) => Boolean(model.vegaTerminals.get(address)?.meta?.["vega.worktree-owner"]);
     list = list.filter(a => !placeholder(a.address));
     const filtering = hideInactive();
     model.filtering = filtering;
     // A UAC without an agent-status entry still provides context for its live children.
     if (filtering) {
       const known = new Set(list.map(a => a.address));
-      list = [...list, ...all.filter(a => a.state === "live" && a.labels?.["vega.role"] === "uac"
+      list = [...list, ...all.filter(a => a.state === "live" && a.meta?.["vega.role"] === "uac"
         && !known.has(a.address) && !placeholder(a.address)).map(a => ({ ...a, space: this.spaceOfTerminal(a) }))];
     }
     this.migratePins(all);
@@ -2469,14 +2471,14 @@ export default class Agents extends View {
     model.hasVisible = a => !model.visibleSessions || model.visibleSessions.has(a.address)
       || model.treeFull(a.address).some(s => model.visibleSessions.has(s.t.address));
     if (filtering) for (const uac of membership.uacs.values()) {
-      if (this.blockPinned(membership, uac.labels?.["vega.project-id"])
+      if (this.blockPinned(membership, uac.meta?.["vega.project-id"])
         || model.treeFull(uac.address).some(s => model.visibleSessions.has(s.t.address))) model.visibleSessions.add(uac.address);
     }
     // Live terminals without an agent (token-burn tui, pdc, a dev server, a shell) list under their
     // project or space as dim rows. Sub-agent rows, UACs and worktree placeholders are not among them.
     const agentAddresses = new Set(agents().map(x => x.address));
     this.plainTerminals = model.plainTerminals = all.filter(x => x.state === "live" && x.foreground && !agentAddresses.has(x.address)
-      && !kids.has(x.address) && !placeholder(x.address) && !["uac", "uber"].includes(x.labels?.["vega.role"])
+      && !kids.has(x.address) && !placeholder(x.address) && !["uac", "uber"].includes(x.meta?.["vega.role"])
       && !(list.some(a => a.address === x.address)))
       .map(x => ({ ...x, space: this.spaceOfTerminal(x) }))
       .filter(x => viewAllows(x, false));
@@ -2553,7 +2555,7 @@ export default class Agents extends View {
     // A machine's $host label: the first vegad wrote on any of its terminals.
     model.hostLabels = new Map();
     for (const x of membership.live) {
-      const hostLabel = x.labels?.["vega.host"];
+      const hostLabel = x.meta?.["vega.host"];
       if (hostLabel && x.address.includes("/") && !model.hostLabels.has(machineOf(x.address))) model.hostLabels.set(machineOf(x.address), hostLabel);
     }
     model.localHost = this.localHost(membership.live);

@@ -1,7 +1,8 @@
+import { agents, terminals, startTerminals } from "./terminals.js";
 import { toggleConsole, renderConsole, consoleClosed, consoleCommand } from "./console.js";
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, agents, terminals, focused, props } from "herdr";
+import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, focused, props } from "herdr";
 import { openProjectWindow } from "./project-window.js";
 
 // The capacity provider behind an agent kind (vega lanista lanes: pi runs zai).
@@ -112,6 +113,7 @@ const START_OK_MS = 300000, START_RETRY_MS = 60000;
 
 export default class Vega extends View {
   init(_props, cx) {
+    startTerminals(cx);
     const p = _props ?? props() ?? {};
     if (p.consoleMachine) return;
     if (p.keychainTitle) { this.keychainTitle = p.keychainTitle; this.overlay = p.overlay; return; }
@@ -236,17 +238,18 @@ export default class Vega extends View {
         const old = (shared("vega.keychain-popups") ?? {})[row.host];
         let terminal = terminals().some(t => t.address === old?.terminal && t.state === "live") ? old.terminal : null;
         if (!terminal) {
-          const args = ["run", "--json", "--bg", "--no-parent", "--no-notify"];
-          if (row.host !== this.localKeychainHost) args.push("--on", row.host);
+          const args = ["mux", "run", "--json"];
+          if (row.host !== this.localKeychainHost) args.push("--machine", row.host);
           args.push("--", "sh", "-c", unlockScript, "keychain-unlock", row.host);
-          const r = await exec("hc", args);
+          const r = await exec("vega", args);
           if (r.code !== 0) throw new Error("Could not create unlock terminal");
-          terminal = JSON.parse(r.stdout).address;
+          const id = JSON.parse(r.stdout).id;
+          terminal = id ? (id.machine ? `${id.machine}/` : "") + id.id : null;
           if (typeof terminal !== "string" || !terminal) throw new Error("Missing unlock terminal address");
         }
         const current = (shared("vega.keychains") ?? []).find(r => r.host === row.host);
         if (!manual && (current?.state === "unlocked" || current?.since !== row.since)) {
-          await exec("hc", ["kill", terminal]); return;
+          await exec("vega", ["mux", "kill", terminal]); return;
         }
         if (old?.session === KEYCHAIN_SESSION) closeOverlay(old.overlay);
         const overlay = openOverlay({kind: "window", key: `vega-keychain-${row.host}`, width: 720, height: 380,
@@ -282,11 +285,11 @@ export default class Vega extends View {
     const all = terminals().filter(x => x.state === "live");
     const f = focused();
     const term = all.find(x => x.address === f?.terminal);
-    const project = term?.labels?.["vega.project-id"] ?? null;
+    const project = term?.meta?.["vega.project-id"] ?? null;
     const machine = term?.address?.includes("/") ? term.address.split("/")[0] : "";
-    const uacs = all.filter(x => x.labels?.["vega.role"] === "uac" && x.labels?.["vega.project-id"] === project);
+    const uacs = all.filter(x => x.meta?.["vega.role"] === "uac" && x.meta?.["vega.project-id"] === project);
     const uac = uacs.find(x => (x.address.includes("/") ? x.address.split("/")[0] : "") === machine) ?? uacs[0] ?? null;
-    const kind = (term?.labels?.["vega.harness"] || term?.program?.key || term?.agent || "").toLowerCase();
+    const kind = (term?.meta?.["vega.harness"] || term?.program?.key || term?.agent || "").toLowerCase();
     return { project, term, uac, kind };
   }
 
@@ -342,7 +345,7 @@ export default class Vega extends View {
       .on_click((_e, cx) => { cx.stop_propagation(); this.openProject(tab); })
       .children(children);
     const count = (icon, n, color) => div().text_color(n > 0 ? color : t.dim).child(`${icon} ${n ?? "–"}`);
-    const name = ctx.uac?.labels?.["vega.project"] || ctx.project.split("/").pop();
+    const name = ctx.uac?.meta?.["vega.project"] || ctx.project.split("/").pop();
     const out = [
       div().w(1).h(14).bg(t.border),
       seg("needs", (badge.decisions ?? 0) > 0 ? "decisions" : "overview", [
@@ -510,7 +513,7 @@ export default class Vega extends View {
     if (!popup) return;
     const popups = {...shared("vega.keychain-popups")}; delete popups[host];
     setShared("vega.keychain-popups", popups);
-    cx.spawn(async () => { try { await exec("hc", ["kill", popup.terminal]); } catch (_) {} });
+    cx.spawn(async () => { try { await exec("vega", ["mux", "kill", popup.terminal]); } catch (_) {} });
   }
 
   close() { consoleClosed(props()?.overlay); }

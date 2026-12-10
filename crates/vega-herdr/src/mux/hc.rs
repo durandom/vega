@@ -120,6 +120,8 @@ pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
         parent,
         meta,
         title: v["title"].as_str().unwrap_or("").into(),
+        template: v["template"].as_str().map(str::to_owned),
+        status_ms: v["status_ms"].as_u64(),
         pid: root,
         foreground,
         first_message_sent: v["first_message"]["sent"].as_bool(),

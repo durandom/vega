@@ -20,11 +20,15 @@ status=0
 mods="$root/config/herdr-app/mods"
 for mod in "$mods"/*; do
     [ -f "$mod/mod.json" ] || continue
-    if [ "$mod" = "$mods/vega" ]; then
-        # Match config apply: Herdr needs its own copy of the sidebar helper.
+    if [ -f "$mods/vega/terminals.js" ]; then
+        # Match config apply: imports resolve inside each mod directory.
         staged=$(mktemp -d) || exit 1
-        cp -R "$mod" "$staged/vega" || exit 1
-        mod="$staged/vega"
+        name=$(basename "$mod")
+        cp -R "$mod" "$staged/$name" || exit 1
+        mod="$staged/$name"
+        cp "$mods/vega/terminals.js" "$mod/terminals.js" || exit 1
+    fi
+    if [ "$mod" = "$staged/vega" ]; then
         cp "$mods/vega-sidebar/project-window.js" "$mod/" || exit 1
         cp "$mods/vega-window-tabs/console.js" "$mod/" || exit 1
     fi

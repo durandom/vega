@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, time::Duration};
 
 pub mod hc;
+pub mod inventory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,6 +123,10 @@ pub struct Terminal {
     pub parent: Option<TerminalId>,
     pub meta: BTreeMap<String, String>,
     pub title: String,
+    #[serde(default)]
+    pub template: Option<String>,
+    #[serde(default)]
+    pub status_ms: Option<u64>,
     pub pid: Option<u32>,
     pub foreground: Option<Program>,
     pub first_message_sent: Option<bool>,

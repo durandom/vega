@@ -1,6 +1,7 @@
+import { terminals } from "./terminals.js";
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, terminals, run } from "herdr";
+import { exec, shared, setShared, openOverlay, closeOverlay, props, theme, notify, run } from "herdr";
 
 // io stays excluded until herdr-core #437 is fixed.
 export const CONSOLE_MACHINES = ["proteus", "ganymede", "puck", "rhea"];
@@ -26,22 +27,23 @@ lockdir.mkdir(parents=True,exist_ok=True)
 with (lockdir/'console-shell.lock').open('a') as lock:
  try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  except BlockingIOError: sys.exit('Console is opening on this machine; retry Cmd-K')
- def hc(args):
-  p=subprocess.run(['hc',*args],capture_output=True,text=True,timeout=20)
-  if p.returncode: raise RuntimeError(p.stdout or p.stderr or 'hc failed')
+ def mux(args):
+  p=subprocess.run(['vega','mux',*args],capture_output=True,text=True,timeout=20)
+  if p.returncode: raise RuntimeError(p.stdout or p.stderr or 'vega mux failed')
   return json.loads(p.stdout) if p.stdout.strip() else {}
  def number(s):
   if s==machine+'-shell': return 1
   m=re.fullmatch(re.escape(machine)+r'-shell-([2-9]|[1-9][0-9]+)',s)
   return int(m[1]) if m else 0
- rows=hc(['ls','--json','--label','vega.window=console'])['terminals']
+ rows=mux(['ls','--json'])['terminals']
  tabs=[]
  for t in rows:
-  # hc ls filters by label but does not print labels; the name equals the slot
-  # (set by run --name below) and is unique per host.
+  # Metadata and identity are the same vega contract as the UI inventory.
+  if t.get('meta',{}).get('vega.window')!='console': continue
   s=t.get('name','')
-  a=t.get('address','')
-  if t.get('state')=='live' and re.fullmatch(r't[0-9A-Za-z]+',a) and number(s):
+  ident=t.get('id',{})
+  a=ident.get('id','') if ident.get('machine') is None else ''
+  if t.get('state')=='Live' and re.fullmatch(r't[0-9A-Za-z]+',a) and number(s):
    tabs.append({'machine':machine,'slot':s,'number':number(s),'address':machine+'/'+a})
  if len({t['slot'] for t in tabs})!=len(tabs): sys.exit('Multiple console shells in one slot on '+machine)
  if action=='add':
@@ -51,14 +53,15 @@ with (lockdir/'console-shell.lock').open('a') as lock:
   if not number(slot): sys.exit('Invalid console slot')
   found=next((t for t in tabs if t['slot']==slot),None)
   if not found:
-   t=hc(['run','--keep','--json','--bg','--no-parent','--no-notify','--cwd',str(pathlib.Path.home()),'--name',slot,'--label','vega.window=console','--label','vega.window.slot='+slot,'--'])
-   a=t.get('address','')
+   t=mux(['run','--keep','--json','--cwd',str(pathlib.Path.home()),'--name',slot,'--meta','vega.window=console','--meta','vega.window.slot='+slot,'--'])
+   ident=t.get('id',{})
+   a=ident.get('id','') if ident.get('machine') is None else ''
    if not re.fullmatch(r't[0-9A-Za-z]+',a): sys.exit('Invalid local console terminal address')
    found={'machine':machine,'slot':slot,'number':number(slot),'address':machine+'/'+a}
    tabs.append(found)
  elif action=='close':
   found=next((t for t in tabs if t['slot']==slot),None)
-  if found: hc(['kill',found['address'].split('/')[1]])
+  if found: mux(['kill',found['address'].split('/')[1]])
   tabs=[t for t in tabs if t['slot']!=slot]
  elif action!='list': sys.exit('Invalid console action')
  print(json.dumps({'tabs':sorted(tabs,key=lambda t:t['number']),'slot':slot}))`;
@@ -192,7 +195,7 @@ export function renderConsole(mod) {
   const strip = h_flex().id("console-tab-scroll").flex_1().min_w(0).h_full().gap(4).overflow_x_scrollbar();
   const tabs = state?.tabs ?? [], live = terminals();
   for (const [index, tab] of tabs.entries()) {
-    const glyph = live.find(row => row.address.startsWith(`${tab.machine}/`) && row.labels?.["vega.host"])?.labels["vega.host"] ?? "▣";
+    const glyph = live.find(row => row.address.startsWith(`${tab.machine}/`) && row.meta?.["vega.host"])?.meta["vega.host"] ?? "▣";
     const multiple = tabs.filter(t => t.machine === tab.machine).length > 1;
     strip.child(button(`console-tab-${tab.slot}`, `${glyph} ${tab.machine}${multiple ? ` ${tab.number}` : ""}`, () => {
       const s = current();

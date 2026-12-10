@@ -559,6 +559,8 @@ mod tests {
                 parent: None,
                 meta: spawn_spec(window, t).meta,
                 title: String::new(),
+                template: None,
+                status_ms: None,
                 pid: None,
                 foreground: None,
                 first_message_sent: None,

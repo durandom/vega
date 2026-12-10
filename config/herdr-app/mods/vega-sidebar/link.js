@@ -1,4 +1,5 @@
-import { exec, notify, shared, terminals } from "herdr";
+import { terminals, refreshTerminals } from "./terminals.js";
+import { exec, notify, shared } from "herdr";
 import { openProjectWindow } from "./project-window.js";
 
 let beadClick = 0;
@@ -45,7 +46,7 @@ async function resolve(prefix, source, all) {
     // Linked worktrees share the registered checkout's Beads store.
     const checkout = matches.find(({ location, info }) => location.on === origin.on
       && originInfo.database_path && info.database_path === originInfo.database_path);
-    const project = checkout?.project ?? all.find(t => t.address === source.terminal)?.labels?.["vega.project-id"];
+    const project = checkout?.project ?? all.find(t => t.address === source.terminal)?.meta?.["vega.project-id"];
     if (project) return { project, location: origin };
   }
   if (new Set(matches.map(candidate => candidate.project)).size > 1) {
@@ -65,10 +66,11 @@ export async function handleLink({link, source}) {
   }
   const [, id, prefix] = match;
   try {
+    try { await refreshTerminals(); } catch (_) {}
     const all = terminals();
     const { project, location: { cwd, on } } = await resolve(prefix, source, all);
-    const uac = all.find(t => t.state === "live" && t.labels?.["vega.role"] === "uac"
-      && t.labels?.["vega.project-id"] === project
+    const uac = all.find(t => t.state === "live" && t.meta?.["vega.role"] === "uac"
+      && t.meta?.["vega.project-id"] === project
       && (t.address.includes("/") ? t.address.split("/")[0] : null) === on);
     openProjectWindow({ projectConfig: project, uac: uac?.address ?? null, tab: "board", bead: id,
       boardSource: { machine: on, checkout: cwd }, beadClick: Date.now() + ":" + ++beadClick });

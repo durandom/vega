@@ -1,6 +1,7 @@
+import { terminals, panes, startTerminals } from "./terminals.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { terminals, panes, spaces, theme, run } from "herdr";
+import { spaces, theme, run } from "herdr";
 
 // Every live hc terminal on the machines this app shows, including the ones
 // started with plain `hc run` that have no space and so no pane anywhere
@@ -9,13 +10,13 @@ import { terminals, panes, spaces, theme, run } from "herdr";
 function terminalGroups(all, allPanes, allSpaces) {
   const shown = new Map(allPanes.filter(p => p.terminal).map(p => [p.terminal, p]));
   const spaceName = term => {
-    const id = term.labels?.["herdr.space"];
+    const id = term.meta?.["herdr.space"];
     if (!id) return null;
     const slash = term.address.indexOf("/");
     const full = slash < 0 ? id : `${term.address.slice(0, slash)}/${id}`;
     return allSpaces.find(s => s.id === full)?.name ?? id;
   };
-  const live = all.filter(t => t.state === "live" && !Object.hasOwn(t.labels ?? {}, "vega.window"));
+  const live = all.filter(t => t.state === "live" && !Object.hasOwn(t.meta ?? {}, "vega.window"));
   const unplaced = live.filter(t => !shown.has(t.address));
   const placed = new Map();
   for (const t of live.filter(t => shown.has(t.address))) {
@@ -29,6 +30,7 @@ function terminalGroups(all, allPanes, allSpaces) {
 const label = t => t.name || t.template || t.argv?.[0]?.split(/[\\/]/).at(-1) || t.address;
 
 export default class Terminals extends View {
+  init(_props, cx) { startTerminals(cx); }
   render() {
     const t = theme();
     const {unplaced, placed} = terminalGroups(terminals(), panes(), spaces());

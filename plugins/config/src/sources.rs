@@ -14,7 +14,7 @@ macro_rules! default {
 }
 
 /// Every embedded default: (path relative to `config/`, text).
-pub const DEFAULTS: [(&str, &str); 67] = [
+pub const DEFAULTS: [(&str, &str); 68] = [
     default!("instructions/role.md"),
     default!("instructions/interaction.md"),
     default!("instructions/reasoning.md"),
@@ -34,6 +34,7 @@ pub const DEFAULTS: [(&str, &str); 67] = [
     default!("pi/extensions/dcg-guard.ts"),
     default!("dcg/packs/oc.yaml"),
     default!("herdr-app/mods/vega/main.js"),
+    default!("herdr-app/mods/vega/terminals.js"),
     default!("herdr-app/mods/vega/mod.json"),
     default!("herdr-app/mods/vega/lock.svg"),
     default!("herdr-app/mods/vega-sidebar/main.js"),

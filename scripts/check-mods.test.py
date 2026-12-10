@@ -42,6 +42,7 @@ case "$2" in */b) exit 7;; esac
                 mod = mods / name
                 mod.mkdir(parents=True)
                 (mod / "mod.json").write_text("{}")
+            (mods / "vega/terminals.js").write_text("export const terminals = () => [];")
             helper = mods / "vega-sidebar/project-window.js"
             helper.write_text("export const marker = true;")
             (mods / "vega-window-tabs/console.js").write_text("export const consoleMarker = true;")

@@ -83,6 +83,94 @@ fn success(o: Output) -> String {
     );
     String::from_utf8(o.stdout).unwrap()
 }
+
+#[test]
+fn ui_inventory_and_background_programs_use_the_typed_mux_contract() {
+    let f = Fixture::new();
+    let created: Value = serde_json::from_str(&f.run(&[
+        "run",
+        "--json",
+        "--keep",
+        "--name",
+        "console",
+        "--cwd",
+        "/tmp",
+        "--meta",
+        "vega.window=console",
+        "--",
+        "sh",
+        "-c",
+        "literal $argument",
+    ]))
+    .unwrap();
+    assert_eq!(created["id"]["id"], "t8");
+    assert_eq!(created["state"], "Live");
+    assert_eq!(created["meta"]["vega.window"], "console");
+    let calls = f.calls();
+    let spec = &calls.iter().find(|c| c[0] == "run").unwrap()[1];
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!(["sh", "-c", "literal $argument"])
+    );
+    assert_eq!(spec["no_parent"], true);
+    assert_eq!(spec["keep"], true);
+    assert_eq!(spec["wait"], false);
+
+    // Fixture storage is backend JSON; the command must normalize this at Mux.
+    let remote = serde_json::json!({"address":"io/t9", "state":"finished", "name":"remote",
+        "argv":[],"cwd":"/remote","created_ms":0,"screen":"","cols":80,"rows":24,
+        "parent":"t2","labels":{"vega.project-id":"org/repo"},"status_ms":1234,"template":"shell"});
+    let path = f.root().join("terminals.json");
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored["io/t9"] = remote;
+    fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let view: Value = serde_json::from_str(&f.run(&["ls", "--json"])).unwrap();
+    assert_eq!(view["schema"], 1);
+    assert!(view["at"].as_u64().unwrap() > 0);
+    assert_eq!(view["terminals"].as_array().unwrap().len(), 3);
+    let remote = view["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"]["machine"] == "io")
+        .unwrap();
+    assert_eq!(remote["parent"]["machine"], "io");
+    assert_eq!(remote["meta"]["vega.project-id"], "org/repo");
+    assert_eq!(remote["status_ms"], 1234);
+    assert_eq!(remote["template"], "shell");
+    assert!(remote.get("labels").is_none());
+    assert_eq!(
+        view["stream"],
+        f.root()
+            .join("state/vega/mux/inventory.json")
+            .to_str()
+            .unwrap()
+    );
+    f.run(&["kill", "t8"]);
+    let view: Value = serde_json::from_str(&f.run(&["ls", "--json"])).unwrap();
+    let killed = view["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"]["id"] == "t8")
+        .unwrap();
+    assert!(
+        killed["state"]["Finished"].is_object(),
+        "kill retains the finished terminal"
+    );
+}
+
+#[test]
+fn invalid_ui_metadata_is_usage_without_backend_calls() {
+    let f = Fixture::new();
+    let output = f
+        .cmd()
+        .args(["run", "--json", "--meta", "missing-value"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!f.root().join("calls").exists());
+}
 #[test]
 fn broken_python_fake_results_fail_the_wire_contract() {
     for case in ["missing", "wrapped"] {

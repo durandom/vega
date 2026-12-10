@@ -5,32 +5,32 @@ const TAILNET = /\.[a-z0-9-]+\.ts\.net$/i;
 export const privateTarget = target => PRIVATE_HOSTS.has((target ?? "").split("@").at(-1).replace(TAILNET, ""));
 export const machineOf = address => address?.includes("/") ? address.split("/")[0] : null;
 export function spaceOf(term, allSpaces) {
-  const label = term.labels?.["herdr.space"];
+  const label = term.meta?.["herdr.space"];
   const id = label && (machineOf(term.address) ? `${machineOf(term.address)}/${label}` : label);
   return allSpaces.find(s => s.id === id);
 }
 // Same identity rules as sidebar projectGroups: full IDs, unique legacy names,
 // UAC spaces and live ancestors. An unresolved focus never means all projects.
 export function projectContext(allTerms) {
-  const live = allTerms.filter(t => t.state === "live" && !Object.hasOwn(t.labels ?? {}, "vega.window") && t.labels?.["vega.role"] !== "uber");
+  const live = allTerms.filter(t => t.state === "live" && !Object.hasOwn(t.meta ?? {}, "vega.window") && t.meta?.["vega.role"] !== "uber");
   const short = id => id.replace(/\/$/, "").split("/").at(-1).replace(/\.git$/, "");
-  const ids = new Set(live.map(t => t.labels?.["vega.project-id"]).filter(Boolean));
+  const ids = new Set(live.map(t => t.meta?.["vega.project-id"]).filter(Boolean));
   for (const t of live) {
-    const name = t.labels?.["vega.project"];
+    const name = t.meta?.["vega.project"];
     if (name && ![...ids].some(id => short(id) === name)) ids.add(name);
   }
   const resolve = t => {
-    if (t?.labels?.["vega.project-id"]) return t.labels["vega.project-id"];
-    const name = t?.labels?.["vega.project"];
+    if (t?.meta?.["vega.project-id"]) return t.meta["vega.project-id"];
+    const name = t?.meta?.["vega.project"];
     const matches = [...ids].filter(id => id === name || short(id) === name);
     return matches.length === 1 ? matches[0] : null;
   };
   const spaceId = t => {
-    const id = t?.labels?.["herdr.space"];
+    const id = t?.meta?.["herdr.space"];
     return id ? (machineOf(t.address) ? `${machineOf(t.address)}/${id}` : id) : null;
   };
   const bySpace = new Map(), byAddress = new Map(live.map(t => [t.address, t]));
-  for (const t of [...live.filter(t => t.labels?.["vega.role"] === "uac"), ...live]) {
+  for (const t of [...live.filter(t => t.meta?.["vega.role"] === "uac"), ...live]) {
     const space = spaceId(t), project = resolve(t);
     if (space && project && !bySpace.has(space)) bySpace.set(space, project);
   }
@@ -52,7 +52,7 @@ export function projectContext(allTerms) {
 }
 export function selectedProject(focus, allTerms) {
   const term = allTerms.find(t => t.state === "live" && t.address === (focus?.terminal ?? focus?.agent));
-  if (term?.labels?.["vega.role"] === "uber") return {all: true, project: null};
+  if (term?.meta?.["vega.role"] === "uber") return {all: true, project: null};
   const context = projectContext(allTerms);
   return {all: false, project: context.ofTerm(term) ?? context.bySpace.get(focus?.space) ?? null};
 }

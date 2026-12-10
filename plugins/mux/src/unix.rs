@@ -69,6 +69,34 @@ const SKILL: &str = include_str!("../SKILL.md");
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Start a background program without agent policy or UI placement
+    #[command(after_help = "Examples:\n  vega mux run --json --keep --name console --\n  vega mux run --json -- sh -c 'echo ready; read line'")]
+    Run {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        keep: bool,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Vega/UI metadata KEY=VALUE (repeatable)
+        #[arg(long)]
+        meta: Vec<String>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// End a program, retaining its finished terminal
+    #[command(after_help = "Examples:\n  vega mux kill t7\n  vega mux kill io/t7")]
+    Kill { target: String },
+
+    /// All reachable terminals in the vega data contract
+    #[command(after_help = "Examples:\n  vega mux ls --json\n  vega mux ls") ]
+    Ls {
+        /// Print typed terminals and the vegad snapshot stream path
+        #[arg(long)]
+        json: bool,
+    },
     /// Persist remote spawn metadata on the pane host (internal JSON protocol)
     #[command(hide = true)]
     RecordSpawn { payload: String },
@@ -399,10 +427,14 @@ fn main() -> ExitCode {
     let _ = vega_herdr::mux::current().and_then(|mux| mux.own());
     let mode_json = matches!(
         cli.cmd,
-        Some(Cmd::Mode { json: true, .. } | Cmd::RecordSpawn { .. } | Cmd::Prepare { .. })
+        Some(Cmd::Run { json: true, .. } | Cmd::Ls { json: true } | Cmd::Mode { json: true, .. } | Cmd::RecordSpawn { .. } | Cmd::Prepare { .. })
     );
     let result = match cli.cmd {
         None => backend::home(cli.all),
+        Some(Cmd::Ls { json }) => vega_herdr::mux::inventory::print(json),
+        Some(Cmd::Run { json, keep, name, cwd, meta, argv }) =>
+            vega_herdr::mux::inventory::run(json, keep, name, cwd, meta, argv, machine().map(str::to_owned)),
+        Some(Cmd::Kill { target }) => backend::id(&target).and_then(|id| vega_herdr::mux::current()?.kill(&id)),
         Some(Cmd::RecordSpawn { payload }) => spawn_record::receive(&payload),
         Some(Cmd::Prepare {
             kind,
@@ -552,7 +584,9 @@ fn main() -> ExitCode {
 fn validate(cmd: &Cmd) -> Option<Failure> {
     let empty = |s: &str| s.trim().is_empty();
     match cmd {
-        Cmd::Answer { target, .. }
+        Cmd::Run { meta, .. } if meta.iter().any(|m| m.split_once('=').is_none_or(|(k, _)| k.is_empty())) => Some(Failure::new("usage", "metadata must be KEY=VALUE", "use --meta vega.window=console")),
+        Cmd::Kill { target }
+        | Cmd::Answer { target, .. }
         | Cmd::Dialog { target, .. }
         | Cmd::Send { target, .. }
         | Cmd::Show { target, .. }

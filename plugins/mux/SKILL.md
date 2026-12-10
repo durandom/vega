@@ -9,6 +9,7 @@ Help: `--help`.
 
 - `vega mux [--all]` lists agents in your hc space.
   Targets: a name, `t7`, `hc:t7` or `hc:machine/t7`.
+- `ls --json`: terminals and snapshot path; `run --json`/`kill` manage programs.
 - `vega mux show <target>`: status, parent, bead, tier/model/effort/reason and output.
   `transcript <target> [--last|--since N|--count]`: session log.
 - `vega mux send <target> "<text>"` (or `--file <path>`) mails it;

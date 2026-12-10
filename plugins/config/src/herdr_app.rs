@@ -168,12 +168,13 @@ pub fn app_error(file: &Path, since: SystemTime, wait: Duration) -> Option<Strin
 }
 
 /// The vega mod owns its entire folder; local overrides resolve per shipped file.
-const MOD_FILES: [&str; 2] = ["main.js", "mod.json"];
+const MOD_FILES: [&str; 3] = ["main.js", "mod.json", "terminals.js"];
 
 fn mod_files(name: &str) -> &[&str] {
     if name == "vega" {
         &[
             "main.js",
+            "terminals.js",
             "mod.json",
             "lock.svg",
             "project-window.js",
@@ -182,6 +183,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-sidebar" {
         &[
             "main.js",
+            "terminals.js",
             "link.js",
             "mod.json",
             "pin.svg",
@@ -190,6 +192,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-window-tabs" {
         &[
             "main.js",
+            "terminals.js",
             "mod.json",
             "navigation.js",
             "console.js",
@@ -205,6 +208,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-tabs" {
         &[
             "main.js",
+            "terminals.js",
             "mod.json",
             "UPSTREAM.md",
             "win-min.svg",
@@ -215,6 +219,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-services" {
         &[
             "main.js",
+            "terminals.js",
             "link.js",
             "model.js",
             "helper.py",
@@ -224,6 +229,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-pane" {
         &[
             "main.js",
+            "terminals.js",
             "mod.json",
             "UPSTREAM.md",
             "close.svg",
@@ -268,7 +274,9 @@ pub fn plan(ctx: &crate::Ctx, unit: crate::Unit) -> Result<crate::Plan, String> 
         let files = mod_files(mod_name);
         for name in files {
             // Herdr resolves imports inside each mod directory.
-            let source_mod = if *name == "project-window.js" {
+            let source_mod = if *name == "terminals.js" {
+                "vega"
+            } else if *name == "project-window.js" {
                 "vega-sidebar"
             } else if *name == "console.js" {
                 "vega-window-tabs"

@@ -1,6 +1,7 @@
+import { terminals, startTerminals, inventoryReady } from "./terminals.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { shared, setShared, nextCommand, props, theme, exec, run, closeOverlay, terminals } from "herdr";
+import { shared, setShared, nextCommand, props, theme, exec, run, closeOverlay } from "herdr";
 
 // hc --json wraps base64 stdout/stderr and the program's exit code. Decode in
 // Python (already required for badges), retaining argv boundaries and Unicode.
@@ -16,6 +17,7 @@ function decisionKey(row, id) { return `${row.machine ? row.machine + "/" : ""}$
 
 export default class VegaInbox extends View {
   init(_props, cx) {
+    startTerminals(cx);
     this.inputs = new Map();
     this.busy = new Set();
     this.results = new Map();
@@ -53,7 +55,7 @@ export default class VegaInbox extends View {
     const sig = JSON.stringify([decisions, waiting]);
     const changed = sig !== this.preparedSig;
     this.preparedSig = sig;
-    if (!decisions.length && !waiting.length && !this.busy.size) {
+    if (!decisions.length && !waiting.length && !this.busy.size && (inventoryReady() || !rows.some(r => r.waiting_panes?.length))) {
       setShared("vega.inbox-open", false);
       if (props()?.overlay) closeOverlay(props().overlay);
       return;

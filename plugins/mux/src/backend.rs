@@ -285,6 +285,8 @@ mod tests {
             parent: None,
             meta: Default::default(),
             title: String::new(),
+            template: None,
+            status_ms: None,
             pid: None,
             foreground: None,
             first_message_sent: None,

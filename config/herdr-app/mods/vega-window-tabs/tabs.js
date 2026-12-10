@@ -1,7 +1,8 @@
+import { terminals } from "./terminals.js";
 // Fork of herdr-app 0.1.15 mods/tabs/main.js; see UPSTREAM.md.
 import { div, svg, image } from "gpui-kit";
 import { h_flex, Input } from "gpui-base";
-import { terminals, run, theme, window, layout, settings, props } from "herdr";
+import { run, theme, window, layout, settings, props } from "herdr";
 import { tabStack, targetTab } from "./navigation.js";
 
 function find(node, id) {

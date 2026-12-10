@@ -1,3 +1,4 @@
+import { startTerminals } from "./terminals.js";
 import { toggleConsole, renderConsole, consoleClosed, consoleCommand } from "./console.js";
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
@@ -8,6 +9,7 @@ import { tabStack, targetTab } from "./navigation.js";
 
 export default class WindowTabs extends View {
   init(_props, cx) {
+    startTerminals(cx);
     if (props()?.consoleMachine) return;
     this.error = "";
     this.busy = false;

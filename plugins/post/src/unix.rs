@@ -1373,6 +1373,7 @@ fn relay(once: bool, wait: bool) -> Result<(), Failure> {
         let mut carry = Carry::from_handoff();
         wait_for_identity(&lock, &mut upgrade, &carry).await;
         let mut jobs = Jobs::spawn(once);
+        let _inventory = (!once).then(vega_herdr::mux::inventory::start);
         loop {
             let (tx, reconnected) = mpsc::unbounded_channel();
             match outage::bounded("connect", connect("relay", Some(tx))).await {
