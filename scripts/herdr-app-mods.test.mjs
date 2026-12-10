@@ -71,11 +71,11 @@ const row=()=>({schema:2,project:'project-a',checkout:'/repo with spaces',at:Dat
   decision_texts:[{id:'b-1',title:'Choose',question:'What next?',project:'project-a'}],waiting_panes:[]});
 
 function inventoryRuntime() {
-  const state = new Map(), files = new Map(), calls = [], timers = [], reads = [];
+  const state = new Map(), files = new Map(), calls = [], timers = [], reads = [], sets = [];
   let response, wake;
   const api = {
-    shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
-    checking: () => false, appPanes: () => [], appAgents: () => [], appPrograms: () => [],
+    shared: key => state.get(key), setShared: (key, value) => { sets.push(key); state.set(key, value); },
+    appHome: () => '/app', checking: () => false, appPanes: () => [], appAgents: () => [], appPrograms: () => [],
     exec: async (program, args) => { calls.push([program, [...args]]); if (response instanceof Error) throw response; return response; },
     fs: {readFile: async path => { reads.push(path); if (!files.has(path)) throw Error('missing'); return files.get(path); }},
     watchFolder: path => { calls.push(['watch', path]); return new Promise(resolve => {wake = resolve;}); },
@@ -85,7 +85,7 @@ function inventoryRuntime() {
     .replace(/^import .*;\r?\n/gm, '').replaceAll('export async function', 'async function').replaceAll('export function', 'function');
   vm.runInContext(source, context);
   const cx = {notify() {}, timer: {every: (ms, tick) => timers.push([ms, tick])}, spawn: f => {f(cx);}};
-  return {api:context, state, files, calls, timers, reads, cx,
+  return {api:context, state, files, calls, timers, reads, sets, cx,
     response: data => {response = data instanceof Error ? data : {code:0, stdout:JSON.stringify(data)};},
     wake: () => wake?.(), tick: () => new Promise(resolve => setImmediate(resolve))};
 }
@@ -119,21 +119,58 @@ test('terminal adapter uses vega facts with app placement and customizable Progr
   assert.equal(agent.since,1234);assert.equal(agent.pinned,true);assert.equal(agent.seq,7);
 });
 
-test('terminal snapshot watcher reads after arming, rejects older data and recovers failed CLI reads', async () => {
-  const h = inventoryRuntime(), stream='/state/vega/mux/inventory.json';
-  h.response({schema:1,at:2,stream,terminals:[typedTerminal('t1')]});
-  h.files.set(stream, JSON.stringify({schema:1,at:3,terminals:[typedTerminal('t2','io')]}));
-  h.api.startTerminals(h.cx);await h.tick();
-  assert.deepEqual(h.calls[0],['vega',['mux','ls','--json']]);
-  assert.deepEqual(h.calls[1],['watch','/state/vega/mux']);
-  assert.equal(h.api.terminals()[0].address,'io/t2');assert.equal(h.reads.length,1);
-  h.files.set(stream,JSON.stringify({schema:1,at:1,terminals:[]}));h.wake();await h.tick();
-  assert.equal(h.api.terminals()[0].address,'io/t2','an older stream snapshot cannot erase a newer CLI result');
-  h.files.set(stream,JSON.stringify({schema:1,at:4,terminals:[]}));h.wake();await h.tick();
-  assert.equal(h.api.terminals().length,0,'removal is reflected without a polling interval');
-  h.response(Error('offline'));await assert.rejects(h.api.refreshTerminals(),/offline/);
-  h.response({schema:1,at:5,terminals:[typedTerminal('t3')]});await h.api.refreshTerminals();
+test('one owner watches the snapshot, reads it only on a new rev and recovers a stalled worker', async () => {
+  const h = inventoryRuntime(), stream = '/state/vega/mux/inventory.json', rev = '/state/vega/mux/inventory.rev';
+  const now = () => Date.now();
+  h.files.set('/app/mods/vega-window-tabs/mod.json', '{}');
+  h.files.set('/app/mods/vega-sidebar/mod.json', '{}');
+  h.response({schema:1,at:2,rev:'a',stream,terminals:[typedTerminal('t1')]});
+  h.files.set(rev, JSON.stringify({rev:'b',at:now()}));
+  h.files.set(stream, JSON.stringify({schema:1,at:3,rev:'b',stream,terminals:[typedTerminal('t2','io')]}));
+  h.api.startTerminals(h.cx, 'vega-sidebar');await h.tick();await h.tick();
+  assert(!h.calls.some(c => c[0] === 'watch'), 'a non-owner never watches');
+  h.api.startTerminals(h.cx, 'vega-window-tabs');await h.tick();await h.tick();
+  assert.equal(h.calls.filter(c => c[0] === 'watch').length, 1);
+  assert.deepEqual(h.calls.find(c => c[0] === 'watch'), ['watch','/state/vega/mux']);
+  assert.equal(h.api.terminals()[0].address,'io/t2');
+  // A wake with an unchanged rev reads only the tiny rev file.
+  const sets = h.sets.length, streamReads = () => h.reads.filter(p => p === stream).length, before = streamReads();
+  h.files.set(rev, JSON.stringify({rev:'b',at:now()}));h.wake();await h.tick();await h.tick();
+  assert.equal(streamReads(), before, 'same rev: no full read');
+  assert.equal(h.sets.length, sets, 'same rev: no setShared');
+  // A new rev is read once and shared.
+  h.files.set(stream, JSON.stringify({schema:1,at:4,rev:'c',stream,terminals:[]}));
+  h.files.set(rev, JSON.stringify({rev:'c',at:now()}));h.wake();await h.tick();await h.tick();
+  assert.equal(h.api.terminals().length,0);
+  assert.equal(h.state.get('vega.mux.inventory.v1').rev,'c');
+  // An older snapshot cannot replace a newer one.
+  h.files.set(stream, JSON.stringify({schema:1,at:1,rev:'d',stream,terminals:[typedTerminal('t9')]}));
+  h.files.set(rev, JSON.stringify({rev:'d',at:now()}));h.wake();await h.tick();await h.tick();
+  assert.equal(h.api.terminals().length,0);
+  // A stale beat recovers through the CLI.
+  h.files.set(rev, JSON.stringify({rev:'c',at:now() - 60000}));
+  h.response({schema:1,at:5,rev:'e',stream,terminals:[typedTerminal('t3')]});
+  const cli = h.calls.filter(c => c[0] === 'vega').length;
+  h.timers[0][1](h.cx);await h.tick();await h.tick();await h.tick();
+  assert.equal(h.calls.filter(c => c[0] === 'vega').length, cli + 1);
   assert.equal(h.api.terminals()[0].address,'t3');
+  h.response(Error('offline'));await assert.rejects(h.api.refreshTerminals(),/offline/);
+});
+
+test('a non-owner takes over only when the shared rev stays behind the beat', async () => {
+  const h = inventoryRuntime(), stream = '/state/vega/mux/inventory.json', rev = '/state/vega/mux/inventory.rev';
+  h.files.set('/app/mods/vega/mod.json', '{}');
+  h.response({schema:1,at:2,rev:'a',stream,terminals:[typedTerminal('t1')]});
+  h.files.set(rev, JSON.stringify({rev:'a',at:Date.now()}));
+  h.api.startTerminals(h.cx, 'vega-tabs');await h.tick();await h.tick();
+  assert(!h.calls.some(c => c[0] === 'watch'));
+  h.files.set(stream, JSON.stringify({schema:1,at:3,rev:'b',stream,terminals:[typedTerminal('t2')]}));
+  h.files.set(rev, JSON.stringify({rev:'b',at:Date.now()}));
+  const poll = async () => { h.timers[0][1](h.cx); for (let i = 0; i < 4; i++) await h.tick(); };
+  await poll();
+  assert.equal(h.api.terminals()[0].address,'t1','first lagging poll waits for the owner');
+  await poll();
+  assert.equal(h.api.terminals()[0].address,'t2','second lagging poll reads the snapshot itself');
 });
 
 test('waiting-only inbox stays open until the initial vega inventory is ready', () => {

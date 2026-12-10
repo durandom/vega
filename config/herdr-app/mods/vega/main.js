@@ -113,7 +113,7 @@ const START_OK_MS = 300000, START_RETRY_MS = 60000;
 
 export default class Vega extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega");
     const p = _props ?? props() ?? {};
     if (p.consoleMachine) return;
     if (p.keychainTitle) { this.keychainTitle = p.keychainTitle; this.overlay = p.overlay; return; }

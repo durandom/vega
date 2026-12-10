@@ -229,12 +229,15 @@ vega read model (`vega mux ls --json` or a vegad stream, in `Terminal` terms), s
 knowledge. vegad's `native_sidebar` (labels written for the mod, `doc.get herdr-app`) is herdr-app adapter
 code and runs only when that UI is present.
 
-`vega mux ls --json` returns `{schema: 1, at, stream, terminals}`: `at` is epoch milliseconds,
-`terminals` are complete typed `mux::Terminal` values (including remote and finished terminals), and
-`stream` is the local vegad snapshot file, `$XDG_STATE_HOME/vega/mux/inventory.json`. Clients watch its
-parent directory and reread the atomic file after each change. Vegad publishes snapshots on typed mux
-events and heartbeats; a missed stream is replaced with a fresh inventory. The CLI remains the initial
-read and recovery path when the worker or directory is unavailable. `Terminal.status_ms` preserves the
+`vega mux ls --json` returns `{schema: 1, at, rev, stream, terminals}`: `at` is epoch milliseconds,
+`rev` is a hash over the terminals that ignores spinner frames in titles, `terminals` are complete typed
+`mux::Terminal` values (including remote and finished terminals), and `stream` is the local vegad snapshot
+file, `$XDG_STATE_HOME/vega/mux/inventory.json`. Vegad rewrites it only when `rev` changes, at most every
+2 s, and refreshes the tiny `inventory.rev` (`{rev, at}`) next to it every 5 s as its heartbeat; a missed
+stream is replaced with a fresh inventory. In herdr-app one mod per app (the first installed of `vega`,
+`vega-window-tabs`, `vega-sidebar`, …) watches the folder, reads the snapshot only for a new `rev` and
+shares it with `setShared`; the other mods read the shared value and take over only when it stays behind
+the heartbeat. The CLI remains the initial read and recovery path when the heartbeat is older than 15 s. `Terminal.status_ms` preserves the
 reported state's age, and `Terminal.template` preserves a launch template's display fallback.
 The herdr-app adapter keeps only app placement/order and its customizable `Program` descriptors;
 terminal identity, state, title, cwd, ancestry and metadata all come from this contract. Its console and

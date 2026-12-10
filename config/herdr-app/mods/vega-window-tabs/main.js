@@ -9,7 +9,7 @@ import { tabStack, targetTab } from "./navigation.js";
 
 export default class WindowTabs extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-window-tabs");
     if (props()?.consoleMachine) return;
     this.error = "";
     this.busy = false;

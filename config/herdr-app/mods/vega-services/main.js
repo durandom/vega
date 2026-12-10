@@ -47,7 +47,7 @@ const openHint = row => {
 
 export default class Services extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-services");
     this.showAgentPorts = false;
     this.rows = []; this.errors = []; this.forwards = new Map(); this.pending = new Set();
     this.opened = new Map(); this.showErrors = false; this.showBrowsers = false;

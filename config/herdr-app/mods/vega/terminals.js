@@ -1,20 +1,49 @@
 // Terminal facts come only from vega. Herdr supplies placement/order and its
 // customizable programs.json descriptors (icons, display names and flags).
-import { exec, shared, setShared, watchFolder, panes as appPanes, agents as appAgents, terminals as appPrograms, checking } from "herdr";
+import { exec, shared, setShared, watchFolder, appHome, panes as appPanes, agents as appAgents, terminals as appPrograms, checking } from "herdr";
 import * as fs from "fs/promises";
 
 const INVENTORY = "vega.mux.inventory.v1";
+// One mod per app watches vegad's snapshot and shares it: the first installed
+// one in this order. setShared re-renders every mod, so the others only read.
+const OWNERS = ["vega", "vega-window-tabs", "vega-sidebar", "vega-tabs", "vega-terminals", "vega-pane", "vega-services", "vega-inbox"];
 let reading = null;
 let lastAt = 0;
+let stream = null;
+let watching = false;
+let lag = 0;
+let owner = null;
 
 function acceptInventory(data) {
   if (data?.schema !== 1 || !Array.isArray(data.terminals) || !Number.isFinite(data.at)) return false;
   const previous = shared(INVENTORY);
   if (Math.max(lastAt, previous?.at ?? 0) > data.at) return false;
   lastAt = data.at;
-  if (previous?.stream === data.stream && JSON.stringify(previous?.terminals) === JSON.stringify(data.terminals)) return false;
+  if (data.stream) stream = data.stream;
+  // vegad's rev changes only on a material change: no deep comparison here.
+  if (previous && previous.stream === data.stream && previous.rev && previous.rev === data.rev) return false;
   setShared(INVENTORY, data);
   return true;
+}
+
+const revFile = path => path.replace(/[^\\/]+$/, "inventory.rev");
+
+async function readBeat() {
+  try { return JSON.parse(await fs.readFile(revFile(stream), "utf8")); } catch (_) { return null; }
+}
+
+// Reads the full snapshot only when its revision differs from the shared one.
+async function readStream() {
+  const beat = await readBeat();
+  if (beat && beat.rev === shared(INVENTORY)?.rev) return false;
+  try { return acceptInventory(JSON.parse(await fs.readFile(stream, "utf8"))); } catch (_) { return false; }
+}
+
+async function electedOwner() {
+  for (const name of OWNERS) {
+    try { await fs.readFile(`${appHome()}/mods/${name}/mod.json`, "utf8"); return name; } catch (_) {}
+  }
+  return null;
 }
 
 export function inventoryReady() { return Boolean(shared(INVENTORY)); }
@@ -31,36 +60,46 @@ export async function refreshTerminals() {
   try { return await reading; } finally { reading = null; }
 }
 
-export function startTerminals(cx) {
+export function startTerminals(cx, mod) {
   if (checking()) return;
-  let watching = false;
-  const start = () => {
+  owner ??= electedOwner();
+  const watch = () => {
     if (watching) return;
     watching = true;
     cx.spawn(async cx => {
       try {
-        const data = await refreshTerminals();
+        if (await owner !== mod) return;
+        if (!stream) await refreshTerminals();
         cx.notify();
-        if (!data?.stream) return;
-        const folder = data.stream.replace(/[\\/][^\\/]+$/, "");
+        if (!stream) return;
+        const folder = stream.replace(/[\\/][^\\/]+$/, "");
         for (;;) {
           // Watch before reading: a replacement either appears in this read or
           // wakes the next one. Atomic files never expose partial snapshots.
           const changed = watchFolder(folder);
-          try { if (acceptInventory(JSON.parse(await fs.readFile(data.stream, "utf8")))) cx.notify(); } catch (_) {}
+          if (await readStream()) cx.notify();
           await changed;
         }
       } catch (_) { /* Missing worker/directory: the recovery timer retries. */ }
       finally { watching = false; }
     });
   };
-  start();
+  if (!shared(INVENTORY)) cx.spawn(async cx => { try { await refreshTerminals(); cx.notify(); } catch (_) {} });
+  watch();
   cx.timer.every(5000, cx => {
-    start();
-    // Heartbeats refresh at even without changes. Recover a stalled worker
-    // using the CLI; retain the last good snapshot during an outage.
-    if (Date.now() - Math.max(lastAt, shared(INVENTORY)?.at ?? 0) > 15000)
-      cx.spawn(async cx => { try { await refreshTerminals(); cx.notify(); } catch (_) {} });
+    watch();
+    cx.spawn(async cx => {
+      const beat = stream ? await readBeat() : null;
+      // vegad beats every 5 s. Recover a stalled worker through the CLI and
+      // retain the last good snapshot during an outage.
+      if (!beat || Date.now() - beat.at > 15000) {
+        try { await refreshTerminals(); cx.notify(); } catch (_) {}
+        return;
+      }
+      if (beat.rev === shared(INVENTORY)?.rev) { lag = 0; return; }
+      // The owner's watcher normally wins; take over only when it stays behind.
+      if (++lag >= 2) { lag = 0; if (await readStream()) cx.notify(); }
+    });
   });
 }
 

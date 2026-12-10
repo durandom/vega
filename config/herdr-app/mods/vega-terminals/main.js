@@ -30,7 +30,7 @@ function terminalGroups(all, allPanes, allSpaces) {
 const label = t => t.name || t.template || t.argv?.[0]?.split(/[\\/]/).at(-1) || t.address;
 
 export default class Terminals extends View {
-  init(_props, cx) { startTerminals(cx); }
+  init(_props, cx) { startTerminals(cx, "vega-terminals"); }
   render() {
     const t = theme();
     const {unplaced, placed} = terminalGroups(terminals(), panes(), spaces());

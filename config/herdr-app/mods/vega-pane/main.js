@@ -38,7 +38,7 @@ function folder(cwd) {
 
 export default class Pane extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-pane");
     this.hovered = false;
   }
 

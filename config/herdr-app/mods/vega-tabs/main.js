@@ -30,7 +30,7 @@ function label(tab, lead) {
 
 export default class Tabs extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-tabs");
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }

@@ -394,7 +394,7 @@ export default class Agents extends View {
   static diagState() { return DIAG; }
 
   init(props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-sidebar");
     diagBegin(`init:${copyKind()}`);
     try {
       this.initBody(props, cx);

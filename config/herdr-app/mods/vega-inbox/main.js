@@ -17,7 +17,7 @@ function decisionKey(row, id) { return `${row.machine ? row.machine + "/" : ""}$
 
 export default class VegaInbox extends View {
   init(_props, cx) {
-    startTerminals(cx);
+    startTerminals(cx, "vega-inbox");
     this.inputs = new Map();
     this.busy = new Set();
     this.results = new Map();
