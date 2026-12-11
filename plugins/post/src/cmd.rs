@@ -160,14 +160,16 @@ fn run(
     payload: &[u8],
     response_limit: usize,
 ) -> Result<(i32, String), String> {
-    let mut child = Command::new(argv[0])
-        .args(&argv[1..])
-        .arg(from)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    let mut child = crate::child::ReapOnDrop::new(
+        Command::new(argv[0])
+            .args(&argv[1..])
+            .arg(from)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", argv[0]))?,
+    );
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(payload);
     }
@@ -191,7 +193,10 @@ fn run(
                 let _ = child.wait();
                 return Err(format!("timed out after {} s", HANDLER_TIMEOUT.as_secs()));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(e.to_string());
+            }
         }
     };
     let out = reader.join().unwrap_or_default();

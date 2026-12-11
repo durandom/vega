@@ -196,7 +196,13 @@ pub(crate) fn output_with_stdin_within(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let _tree = platform::ProcessTree::attach(&mut child)?;
+    let _tree = match platform::ProcessTree::attach(&mut child) {
+        Ok(tree) => tree,
+        Err(e) => {
+            kill_and_reap(child);
+            return Err(e);
+        }
+    };
     let drain = |r: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
@@ -221,8 +227,13 @@ pub(crate) fn output_with_stdin_within(
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                kill_and_reap(child);
+                return Err(e);
+            }
         }
         if start.elapsed() >= timeout {
             kill_and_reap(child);
@@ -297,7 +308,13 @@ pub(crate) fn rpc_line_within(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let _tree = platform::ProcessTree::attach(&mut child)?;
+    let _tree = match platform::ProcessTree::attach(&mut child) {
+        Ok(tree) => tree,
+        Err(e) => {
+            kill_and_reap(child);
+            return Err(e);
+        }
+    };
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");

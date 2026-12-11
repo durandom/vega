@@ -295,6 +295,13 @@ until the file changes again; a binary that execs but then crashes leaves no veg
 shows as stopped (`vega post relay start` starts it). `cargo install` replaces by rename (new inode); an in-place copy
 changes size or mtime. On macOS the first launch of a new file takes a few seconds (seen: 5 s).
 
+Every spawned command is waited, including background daemon starters and error paths. Since
+exec removes waiter threads but preserves children, the new image snapshots its direct children
+before starting workers: it reaps exited children and waits on still-running inherited PIDs in
+background threads. It never uses a process-wide SIGCHLD ignore or competes with new workers for
+their child statuses. Regression tests cover repeated request cycles and live/exited children
+across self-exec (`plugins/post/src/child.rs`).
+
 **Migration.** `relay install` (the user runs it once per host): stops and removes the launchd
 plist / systemd supervising unit if present, writes `vegad.env`, writes and links
 plugin vega.vegad when herdr is installed, starts vegad and removes an old login

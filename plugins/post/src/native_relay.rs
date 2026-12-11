@@ -221,7 +221,7 @@ fn start_direct(ready: &std::path::Path) -> Result<(), Failure> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
-    let mut child = c.spawn().map_err(fail)?;
+    let mut child = crate::child::ReapOnDrop::new(c.spawn().map_err(fail)?);
     let until = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(status) = fs::read_to_string(ready) {

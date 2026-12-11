@@ -1363,6 +1363,14 @@ fn relay(once: bool, wait: bool) -> Result<(), Failure> {
     // Held until the relay exits: a second relay would double every pointer.
     let lock = service::lock(wait)?;
     enter_daemon();
+    // No worker owns a Child yet: recover children whose waiters exec removed.
+    child::reap_inherited().map_err(|e| {
+        Failure::new(
+            "reap_failed",
+            e.to_string(),
+            "check ps availability before starting the relay",
+        )
+    })?;
     // The binary this image runs; a replaced one is exec'd in place.
     let mut upgrade = service::Upgrade::new();
     upgrade.write_state();

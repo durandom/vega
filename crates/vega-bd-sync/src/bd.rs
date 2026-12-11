@@ -71,7 +71,11 @@ pub fn run(mut cmd: Command, limit: Duration) -> Run {
                 thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(10));
             }
-            Err(_) => break (false, false),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break (false, false);
+            }
         }
     };
     let mut text = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();

@@ -227,7 +227,13 @@ fn output_within(cmd: &mut Command, timeout: Duration) -> std::io::Result<Option
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let _tree = crate::platform::ProcessTree::attach(&mut child)?;
+    let _tree = match crate::platform::ProcessTree::attach(&mut child) {
+        Ok(tree) => tree,
+        Err(e) => {
+            crate::kill_and_reap(child);
+            return Err(e);
+        }
+    };
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {

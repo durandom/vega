@@ -539,7 +539,7 @@ pub fn start() -> Result<(), Failure> {
 }
 
 fn start_exe(exe: &Path) -> Result<(), Failure> {
-    let mut child = spawn_detached(exe)?;
+    let mut child = crate::child::ReapOnDrop::new(spawn_detached(exe)?);
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until {
         if let Some(pid) = lock_holder() {

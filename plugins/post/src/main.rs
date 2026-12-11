@@ -4,6 +4,8 @@ include!("unix.rs");
 #[cfg(any(windows, feature = "client-only"))]
 include!("windows.rs");
 
+#[cfg(unix)]
+mod child;
 mod mail_body;
 mod mail_publish;
 
