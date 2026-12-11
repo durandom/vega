@@ -344,7 +344,7 @@ fn init(prefix: Option<String>, database: Option<String>, adopt: bool) -> Result
             "see bd init's message; bd doctor helps",
         )
     })?;
-    let (data, seeded) = finish(&p)?;
+    let (data, seeded) = finish(&p, created)?;
     println!("provisioned: {}", p.key);
     if created {
         println!("created: database {} on {}", p.database, sql_endpoint());
@@ -442,8 +442,8 @@ fn bd_init(p: &Target, prefix: &str) -> Result<(), String> {
     }
 }
 
-/// After `bd init`: find the data dir, seed the remote, register for vegad.
-fn finish(p: &Target) -> Result<(PathBuf, u64), Failure> {
+/// After `bd init`: align with the remote, then register for vegad.
+fn finish(p: &Target, created: bool) -> Result<(PathBuf, u64), Failure> {
     let data = data_dir(&p.bd_bin, &p.top).ok_or_else(|| {
         Failure::new(
             "bd_init_failed",
@@ -451,10 +451,7 @@ fn finish(p: &Target) -> Result<(PathBuf, u64), Failure> {
             "run bd info here and report it",
         )
     })?;
-    // An empty remote: this clone just created the schema. Seed the remote
-    // now, so the next clone starts from it; two clones that both seed an
-    // empty remote end with clashing project identities.
-    let seeded = seed(&p.bd_bin, &p.top)?;
+    let seeded = align_initialized(&p.bd_bin, &p.top, created)?;
     register(p, &data)?;
     Ok((data, seeded))
 }
@@ -583,7 +580,7 @@ fn adopt_existing(
             ),
         )
     })?;
-    let (data, seeded) = finish(p)?;
+    let (data, seeded) = finish(p, false)?;
 
     println!("adopted: {}", p.key);
     println!(
@@ -670,9 +667,9 @@ fn create(dolt: &Path, database: &str, dir: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Pushes what `bd init` committed on top of the remote (the schema of a new
-/// database); 0 when the clone is even with the remote.
-fn seed(bd_bin: &Path, dir: &Path) -> Result<u64, Failure> {
+/// Only a database created by this init may be seeded. On an existing remote,
+/// discard bd init's metadata commit so its new repo_id never reaches peers.
+fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Failure> {
     let r = run_bd(bd_bin, dir, &["sql", "--json", bd::COUNTS_SQL], 60);
     let c = bd::parse_counts(&r.out).ok_or_else(|| {
         Failure::new(
@@ -686,6 +683,23 @@ fn seed(bd_bin: &Path, dir: &Path) -> Result<u64, Failure> {
     })?;
     if c.ahead == 0 {
         return Ok(0);
+    }
+    if !created {
+        let r = run_bd(
+            bd_bin,
+            dir,
+            &["sql", "CALL DOLT_RESET('--hard', 'origin/main')"],
+            60,
+        );
+        return if r.ok {
+            Ok(0)
+        } else {
+            Err(Failure::new(
+                "bd_init_failed",
+                format!("cannot restore the remote head after bd init: {}", bd::last_line(&r.out)),
+                "run bd sql \"CALL DOLT_RESET('--hard', 'origin/main')\" here before registering for sync",
+            ))
+        };
     }
     // Same as vegad's sync push: `bd dolt push` in server mode authenticates as `root`, so a
     // named-user remote (DOLT_REMOTE_USER) needs the explicit `--user` SQL push (gh #7).
@@ -983,6 +997,55 @@ fn find_project(arg: &str, projects: &[Project]) -> Result<Project, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialized_clone_seeds_only_a_new_database() {
+        use std::os::unix::fs::PermissionsExt;
+        for (created, ahead, fail_reset) in [
+            (true, 1, false),
+            (false, 1, false),
+            (false, 0, false),
+            (false, 1, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("bd");
+            std::fs::write(
+                &bin,
+                format!(
+                    r#"#!/bin/sh
+printf '%s\n' "$*" >> calls
+if [ "$2" = --json ]; then
+    echo '[{{"ahead":{ahead},"behind":0,"head":"local"}}]'
+elif [ "$2" = "CALL DOLT_RESET('--hard', 'origin/main')" ]; then
+    exit {}
+fi
+"#,
+                    u8::from(fail_reset)
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = align_initialized(&bin, tmp.path(), created);
+            let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+            let actions: Vec<_> = calls.lines().skip(1).collect();
+            if fail_reset {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), if created { ahead } else { 0 });
+            }
+            if ahead == 0 {
+                assert!(actions.is_empty(), "{calls}");
+            } else if created {
+                assert_eq!(actions.len(), 1, "{calls}");
+                assert!(
+                    actions[0].contains("push") || actions[0].contains("DOLT_PUSH"),
+                    "{calls}"
+                );
+            } else {
+                assert_eq!(actions, ["sql CALL DOLT_RESET('--hard', 'origin/main')"]);
+            }
+        }
+    }
 
     #[test]
     fn reregister_preserves_since_and_resume_without_changing_state() {

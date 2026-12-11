@@ -18,12 +18,13 @@ vega bd status                   # projects: ahead, behind, last sync, state
 vega bd resume                   # after resolving a conflict: vegad syncs again
 ```
 
-- `init` clones fresh from the remote. Never copy a `.beads` dir between machines: its server
-  config and lock files travel along; `status` flags them.
+- `init` clones. Never copy `.beads` between machines; `status` flags foreign server files.
+- `init` seeds only newly created databases; existing remotes keep their identity (local init
+  metadata is discarded before registration).
 - `--database`: ASCII alphanumerics, underscores, hyphens; preserved locally/remotely.
 - A database missing on the remote is created first (SQL `CREATE DATABASE` as a CREATE-only user,
   password from the vega secret `titan-dolt`). `credential_missing`: the secret is not on this
-  host yet; report it to the Slayer, do not work around it.
+  host; report it to the Slayer.
 - A project that already has beads with another or no remote is not touched
   (`already_initialized`); `vega bd init --adopt` moves it: pushes its history to the remote
   database (one force push only onto an empty one; `remote_diverged` on foreign history), backs

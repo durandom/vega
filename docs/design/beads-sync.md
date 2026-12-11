@@ -49,8 +49,9 @@ stop on a true conflict (below).
 4. `bd init` as above. It always clones fresh: never copy a `.beads` dir between machines (its
    server config and lock files travel along, rally-ng 2026-10-11); `vega bd status` flags a
    foreign `dolt-server-config.yaml` and a stale `dolt-server.pid`.
-5. Seed: if the clone is ahead of the remote (an empty database: bd just wrote the schema), push
-   at once.
+5. Seed only when this init created the remote database: push its new schema at once. For an
+   existing database, discard bd init's metadata commit with
+   `CALL DOLT_RESET('--hard', 'origin/main')` when ahead, preserving the remote's repo_id.
 6. Register `$XDG_STATE_HOME/vega/bd/projects/v2/<hex(ProjectId)>/<hex(common_dir)>.json`
    with the bd binary: vegad's PATH has no bd. Identity is the normalized fetch
    remote; execution and independent clone state use the local common directory.
@@ -157,7 +158,8 @@ that holds the beads; every other machine then runs plain `vega bd init` and clo
    machine ends up exactly like the others: data in `.beads/dolt/<DB>` under the remote's name,
    `origin` the remote (another previous remote is dropped; it is in the backup). bd keeps the
    `project_id` (it is in the cloned database) and rewrites `config.yaml` (a note says so when the
-   old one had settings). Then seed (bd init's own commit, a fast-forward) and register.
+   old one had settings). Then discard bd init's metadata commit by resetting to `origin/main`
+   (the adopted history was already pushed), and register.
 
 Why clone back instead of converting in place: bd 1.3.1 has no embedded-to-server migration, and
 the clone is the path every other machine takes; an in-place conversion would be a second layout
