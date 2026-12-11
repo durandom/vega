@@ -208,7 +208,7 @@ elif m=='terminal.list':reply({'hidden_finished':0,'machines':[],'terminals':[di
 elif m=='terminal.run':
  assert p['argv']==['codex','literal $text; no shell'] and p['env']=={'SPECIAL':'a b'}
  assert p['on']=='io' and p['cwd']=='/repo' and p['labels']=={'vega.role':'sentinel'}
- assert p['parent']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep']
+ assert 'parent' not in p and p['caller']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep']
  if p['wait']:
   assert p['timeout']==180;time.sleep(30.2)
  else:assert 'timeout' not in p

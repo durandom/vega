@@ -119,7 +119,7 @@ fn ui_inventory_and_background_programs_use_the_typed_mux_contract() {
     // Fixture storage is backend JSON; the command must normalize this at Mux.
     let remote = serde_json::json!({"address":"io/t9", "state":"finished", "name":"remote",
         "argv":[],"cwd":"/remote","created_ms":0,"screen":"","cols":80,"rows":24,
-        "parent":"t2","labels":{"vega.project-id":"org/repo"},"status_ms":1234,"template":"shell"});
+        "parent":"io/t2","labels":{"vega.project-id":"org/repo"},"status_ms":1234,"template":"shell"});
     let path = f.root().join("terminals.json");
     let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     stored["io/t9"] = remote;
@@ -1245,7 +1245,7 @@ fn remote_spawn_records_are_readable_on_the_pane_host() {
             );
             assert!(text.contains(&format!("mode: {mode}")), "{text}");
             if verb == "show" {
-                assert!(text.contains("parent: t7 on test"), "{text}");
+                assert!(text.contains("parent: t7\n"), "{text}");
                 assert!(text.contains("title: implement remote task"), "{text}");
                 assert!(text.contains("cwd: /remote/repo"), "{text}");
                 assert!(text.contains("model: chosen"), "{text}");
@@ -2109,7 +2109,13 @@ fn remote_headed_placement_uses_target_ids_and_background_tabs() {
                 assert_eq!(run["labels"]["herdr.tab"], "tb2");
                 assert_eq!(run["keep"], true);
                 assert_eq!(run["caller"], "t7");
+                assert!(run.get("parent").is_none());
                 assert_eq!(run["no_parent"], false);
+                let stored: Value =
+                    serde_json::from_slice(&fs::read(f.root().join("terminals.json")).unwrap())
+                        .unwrap();
+                let child = vega_herdr::mux::hc::terminal(&stored["remote/t8"]).unwrap();
+                assert_eq!(child.parent.unwrap().address(), "t7");
                 assert_eq!(run["cwd"], cwd);
                 assert!(
                     calls.iter().any(|v| v[0] == "kill" && v[1] == "remote/t0"),
@@ -2140,6 +2146,45 @@ fn remote_headless_is_placed_like_headed() {
     // The mode only decides who answers questions: a headless child gets a tab and is kept.
     assert!(run["labels"].get("herdr.space").is_some(), "{run}");
     assert_eq!(run["keep"], true);
+}
+
+#[test]
+fn failed_remote_launch_closes_only_its_placement_shell() {
+    for reuse in [false, true] {
+        let f = Fixture::new();
+        let spaces = if reuse {
+            serde_json::json!([{"id":"remote/s9","machine":"remote","folder":"/remote/repo","tabs":[]}])
+        } else {
+            serde_json::json!([])
+        };
+        fs::write(
+            f.root().join("app-ls.json"),
+            serde_json::json!({"spaces":spaces}).to_string(),
+        )
+        .unwrap();
+        let out = remote_spawn_command(&f)
+            .env("TEST_RUN_FAIL", "1")
+            .args(["--", "-m", "chosen"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("spawned:"));
+        let mutations: Vec<_> = f
+            .calls()
+            .into_iter()
+            .filter(|v| v[0] == "kill" || v[0] == "rm")
+            .collect();
+        assert_eq!(
+            mutations,
+            vec![
+                serde_json::json!(["kill", "remote/t0"]),
+                serde_json::json!(["rm", "remote/t0"]),
+            ]
+        );
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(f.root().join("terminals.json")).unwrap()).unwrap();
+        assert!(terminals.as_object().unwrap().is_empty());
+    }
 }
 
 #[test]

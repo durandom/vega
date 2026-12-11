@@ -95,14 +95,10 @@ pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
     let parent = v["parent"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .map(|p| {
-            let mut parent =
-                TerminalId::parse(p).ok_or_else(|| bad("terminal has no valid parent address"))?;
-            if parent.machine.is_none() {
-                parent.machine = id.machine.clone();
-            }
-            Ok(parent)
-        })
+        // hc already addresses parent links relative to the connected core.
+        // A remote child can have a local parent; borrowing the child's
+        // machine here breaks that link in the inventory/sidebar.
+        .map(|p| TerminalId::parse(p).ok_or_else(|| bad("terminal has no valid parent address")))
         .transpose()?;
     let launch_cwd = v["cwd"].as_str().unwrap_or("").to_string();
     Ok(Terminal {
@@ -274,6 +270,17 @@ impl Mux for Hc {
             "parent":spec.parent.as_ref().map(TerminalId::address),
             "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
         caller(&mut p);
+        // hc resolves an explicit parent in the destination's namespace. For
+        // a local parent of a remote child, let hc forward the caller link
+        // across machines instead (the same path as `hc run --on`).
+        if let Some(parent) = spec
+            .parent
+            .as_ref()
+            .filter(|p| spec.machine.is_some() && p.machine.is_none())
+        {
+            p.as_object_mut().expect("run params").remove("parent");
+            p["caller"] = parent.address().into();
+        }
         let launch_budget = Duration::from_secs(30);
         let timeout = if spec.wait {
             let wait = Duration::from_secs(180);
@@ -429,7 +436,7 @@ mod tests {
                 "vega.bead":"vega-105f.3","vega.parent":"t9"}}))
         .unwrap();
         assert_eq!(t.id.to_string(), "hc:io/t34");
-        assert_eq!(t.parent.unwrap().to_string(), "hc:io/t2");
+        assert_eq!(t.parent.unwrap().to_string(), "hc:t2");
         assert_eq!(
             t.agent,
             Some(Agent {

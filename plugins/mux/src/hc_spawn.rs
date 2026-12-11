@@ -237,7 +237,7 @@ pub fn spawn(
     };
     let ui = ui::detect(machine());
     let placed = ui.place(&mut spec, &placement, mux)?;
-    let v = mux.spawn(&spec)?;
+    let v = mux.spawn(&spec).inspect_err(|_| placed.cancel(mux))?;
     // Keep the harness as argv[0]. A nice/env wrapper hides its identity.
     // With the toolbox launcher `pid` is the `toolbox` client on the host, not the agent (that
     // runs in the container), so renicing it would not slow the agent: skip it.

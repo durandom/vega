@@ -147,7 +147,7 @@ pub fn app(args: &[&str]) -> Result<Value, Failure> {
 pub struct RemotePlacement {
     pub space: String,
     pub tab: String,
-    placeholder: Option<String>,
+    pub(super) placeholder: Option<String>,
     window: Window,
 }
 

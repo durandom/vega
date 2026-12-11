@@ -28,6 +28,27 @@ pub enum Placed {
     HerdrApp(herdr_app::Placement),
 }
 
+impl Placed {
+    /// Undo terminal creation owned by placement when the program never starts.
+    pub fn cancel(&self, mux: &dyn Mux) {
+        let placeholder = match self {
+            Self::HerdrApp(herdr_app::Placement::Remote(p)) => p.placeholder.as_deref(),
+            Self::HerdrApp(herdr_app::Placement::Space { placeholder }) => placeholder.as_deref(),
+            _ => None,
+        };
+        if let Some(id) = placeholder.and_then(TerminalId::parse) {
+            for result in [mux.kill(&id), mux.remove(&id)] {
+                if let Err(f) = result {
+                    eprintln!(
+                        "warning: cannot clean up placement shell {id} ({})",
+                        f.message
+                    );
+                }
+            }
+        }
+    }
+}
+
 pub trait Ui {
     fn kind(&self) -> UiKind;
     fn place(&self, spec: &mut Spawn, place: &Place, mux: &dyn Mux) -> Result<Placed, Failure>;

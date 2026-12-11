@@ -53,6 +53,10 @@ if cmd=='connect':
 if cmd=='run':
  p=request['params']
  with open(root/'calls','a') as f: f.write(json.dumps(['run',p])+'\n')
+ # An explicit parent is resolved on the target, whereas caller is local
+ # and hc forwards that link when launching on another machine.
+ if p.get('on') and p.get('parent')=='t7': err('not_found')
+ if os.environ.get('TEST_RUN_FAIL'): err('unavailable')
  n=p['name']
  if any(t['name']==n and t['state']=='live' for t in ts.values()): err('name_taken')
  i='t'+str(int((root/'counter').read_text())+1 if (root/'counter').exists() else 8)
@@ -62,6 +66,7 @@ if cmd=='run':
  if labels.get('vega.kind'):
   assert p['argv'][0]==(os.environ.get('TEST_WINDOWS_EXE',labels['vega.kind'])) or p['argv'][0].endswith('hc-toolbox-shell')
  t=terminal({'address':i,'argv':p['argv'],'name':n,'state':'live','pid':int(os.environ['TEST_PARENT_PID']),'status':{'app':labels['vega.kind'],'state':'idle'} if labels.get('vega.kind') else None,'cwd':p['cwd'],'labels':labels,'turn':0})
+ if p.get('on') and not p.get('no_parent'): t['parent']=p.get('parent') or p['caller']
  ts[i]=t;save()
  if p.get('on') and (root/'remote-home').exists():
   local=dict(t,address=i.split('/')[-1])
