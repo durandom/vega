@@ -21,9 +21,11 @@ use crate::store::{self, Project, State};
 
 pub const PULL_EVERY: i64 = 60;
 
-/// pull and push over the tailnet; a large first push may take a while, and
-/// bd's pre-push fsck gets up to [`bd::FSCK_TIMEOUT`] before that.
+/// pull over the tailnet; a large first pull may take a while.
 const NET_LIMIT: Duration = Duration::from_secs(420);
+/// push: bd's pre-push fsck gets up to [`bd::FSCK_TIMEOUT`] (15 min) before
+/// the transfer itself.
+const PUSH_LIMIT: Duration = Duration::from_secs(1200);
 const SQL_LIMIT: Duration = Duration::from_secs(30);
 
 /// The operations a cycle needs; [`Bd`] is the real one.
@@ -58,7 +60,7 @@ impl Ops for Bd {
             Some(sql) => c.args(["sql", &sql]),
             None => c.args(["dolt", "push"]),
         };
-        bd::classify(&bd::run(c, NET_LIMIT))
+        bd::classify(&bd::run(c, PUSH_LIMIT))
     }
 
     fn fast_forward(&mut self, p: &Project) -> Outcome {

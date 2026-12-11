@@ -213,9 +213,9 @@ A thread in vegad (`bdsync.rs`, like the CI watch) runs `vega_bd_sync::sync::cyc
   without a server restart); if that fails too, an `error` retried on the next interval, never a
   stop. A stop an older vegad recorded for one of these lifts itself (vega-lhc.111, vega-lhc.130).
 - bd runs as `BEADS_ACTOR=<host>/vegad`, so merge commits name vegad, and with
-  `BEADS_FSCK_TIMEOUT=5m` unless vegad's env sets it: bd's default pre-push fsck limit stopped
-  spellkave's 894 MB store (`fsck did not complete within the configured timeout`). pull and push
-  get 7 minutes.
+  `BEADS_FSCK_TIMEOUT=15m` unless vegad's env sets it: bd's default pre-push fsck limit stopped
+  spellkave's 894 MB store (`fsck did not complete within the configured timeout`), and 5m its
+  1.4 GB store on a loaded host. pull gets 7 minutes, push 20.
 
 ## Conflicts
 

@@ -127,8 +127,9 @@ pub fn last_line(out: &str) -> String {
 
 /// bd's pre-push integrity check (fsck) limit. bd's default is too short for
 /// a store near 1 GB (spellkave, 894 MB: `fsck did not complete within the
-/// configured timeout`). A `BEADS_FSCK_TIMEOUT` in vegad's env wins.
-pub const FSCK_TIMEOUT: &str = "5m";
+/// configured timeout`); 5m was still too short for its 1.4 GB store on a
+/// loaded rhea (2026-12-11). A `BEADS_FSCK_TIMEOUT` in vegad's env wins.
+pub const FSCK_TIMEOUT: &str = "15m";
 
 /// A bd command for project `p`, with vegad's actor. It runs in the checkout
 /// `vega bd init` ran in; once that worktree is removed, in the dir that
