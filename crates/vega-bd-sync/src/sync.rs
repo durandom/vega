@@ -122,11 +122,20 @@ pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
         let mut s = store::state(&p.key, &p.common);
         let before = s.clone();
         step(now, &p, &mut s, ops, &mut events);
+        stamp_stop(&before, &mut s, crate::unix_now().max(now));
         if s != before {
             store::save_state(&p.key, &p.common, &s);
         }
     }
     events
+}
+
+/// Network operations can run for minutes. A resume written during a slow
+/// push must not hide a failure that happened after that resume.
+fn stamp_stop(before: &State, after: &mut State, completed: i64) {
+    if after.stopped.is_some() && after.stopped != before.stopped {
+        after.stopped = Some(completed);
+    }
 }
 
 /// One project. Pure apart from `ops`, for the tests.
@@ -327,6 +336,32 @@ mod tests {
             since: 0,
             resumed: 0,
         }
+    }
+
+    #[test]
+    fn slow_push_failure_remains_stopped_after_an_inflight_resume() {
+        let mut p = project();
+        let before = State {
+            synced: 800,
+            ..State::default()
+        };
+        let mut s = before.clone();
+        let mut f = Fake {
+            ahead: 6,
+            push: vec![Outcome::Failed(
+                "pre-push integrity check timed out (fsck)".into(),
+            )],
+            ..Fake::default()
+        };
+        step(1000, &p, &mut s, &mut f, &mut Vec::new());
+        p.resumed = 1100; // operator resumed while fsck was still running
+        stamp_stop(&before, &mut s, 1200);
+        assert_eq!(s.label(&p), "stopped");
+        assert!(s.stop_reason.as_deref().unwrap().contains("fsck"));
+        f.calls.clear();
+        step(1205, &p, &mut s, &mut f, &mut Vec::new());
+        assert!(f.calls.is_empty());
+        assert_eq!(s.label(&p), "stopped");
     }
 
     #[test]
