@@ -56,6 +56,20 @@ stop on a true conflict (below).
    with the bd binary: vegad's PATH has no bd. Identity is the normalized fetch
    remote; execution and independent clone state use the local common directory.
 
+### Deregistering a clone
+
+`vega bd deregister [path | --database NAME]` removes one host-local clone registration and
+its recorded sync state. The default is the current checkout; linked worktrees select the
+shared clone, and a database name must identify a unique local registration. Already absent
+is an explicit successful no-op. No bd or Dolt command runs: `.beads` and the remote stay
+untouched. `vega bd status` no longer lists the clone; `vega bd init` registers it again.
+
+A per-clone file lock serializes deregistration with a full daemon cycle and registration.
+Deregistration waits for an in-flight cycle, then removes the record. The daemon reloads its
+listed registration under the same lock, so a stale directory listing cannot sync it after
+removal. Lock files remain to preserve inode identity for waiters. Other clone registrations
+are independent. Git sync may still know the repository through its UAC claim.
+
 ### Creating a missing database
 
 remotesapi cannot create a database (verified against a local dolt 2.4.0 sql-server with

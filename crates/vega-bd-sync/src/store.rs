@@ -185,6 +185,43 @@ pub fn project_path(key: &str, common: &Path) -> Option<PathBuf> {
     file("projects", key, common)
 }
 
+/// Held for a complete sync cycle or registration mutation. Never unlink the
+/// lock file: an old waiter must share the same inode as a new caller.
+pub fn lock_project(key: &str, common: &Path) -> std::io::Result<fs::File> {
+    let path =
+        file("locks", key, common).ok_or_else(|| std::io::Error::other("no bd state directory"))?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    vega_herdr::platform::lock(&f)?;
+    Ok(f)
+}
+
+/// Remove only host-local registration/state, after an in-flight cycle finishes.
+/// Returns false when already absent. Local beads and remote data are untouched.
+pub fn deregister(key: &str, common: &Path) -> std::io::Result<bool> {
+    let _guard = lock_project(key, common)?;
+    let path =
+        project_path(key, common).ok_or_else(|| std::io::Error::other("no bd state directory"))?;
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    if let Some(path) = file("state", key, common) {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
 pub fn save_project(p: &Project) -> bool {
     save("projects", &p.key, &p.common, p)
 }

@@ -78,6 +78,16 @@ enum Cmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Stop syncing a clone; keep its local beads and remote database
+    #[command(after_help = include_str!("../help/deregister.md"))]
+    Deregister {
+        /// Local clone or linked worktree [default: this checkout]
+        #[arg(conflicts_with = "database")]
+        path: Option<String>,
+        /// Select a unique registered database on this host
+        #[arg(long)]
+        database: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -138,6 +148,7 @@ fn main() -> ExitCode {
             adopt,
         }) => init(prefix, database, adopt),
         Some(Cmd::Resume { project }) => resume(project),
+        Some(Cmd::Deregister { path, database }) => deregister(path, database),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -728,6 +739,7 @@ fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Fa
 }
 
 fn register(t: &Target, data: &Path) -> Result<(), Failure> {
+    let _guard = store::lock_project(&t.key, &t.common).map_err(registry_failure)?;
     let previous = store::project(&t.key, &t.common);
     let since = previous.as_ref().map_or(unix_now(), |p| p.since);
     let p = Project {
@@ -750,6 +762,47 @@ fn register(t: &Target, data: &Path) -> Result<(), Failure> {
             "check $XDG_STATE_HOME/vega/bd (default ~/.local/state/vega/bd)",
         ))
     }
+}
+
+fn registry_failure(e: std::io::Error) -> Failure {
+    Failure::new(
+        "write_failed",
+        format!("could not update bd sync registration: {e}"),
+        "check permissions under $XDG_STATE_HOME/vega/bd (default ~/.local/state/vega/bd)",
+    )
+}
+
+fn deregister(path: Option<String>, database: Option<String>) -> Result<(), Failure> {
+    let mut projects = store::projects();
+    if let Some(name) = database.as_ref() {
+        projects.retain(|p| p.database.eq_ignore_ascii_case(name));
+        if projects.is_empty() {
+            println!("deregistered: {} (already absent; no-op)", cell(name));
+            return Ok(());
+        }
+    }
+    let arg = database.or(path).unwrap_or_else(|| ".".into());
+    let p = match find_project(&arg, &projects) {
+        Ok(p) => p,
+        Err(e) if e.code == "not_provisioned" => {
+            println!("deregistered: {} (already absent; no-op)", cell(&arg));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let removed = store::deregister(&p.key, &p.common).map_err(registry_failure)?;
+    println!(
+        "deregistered: {} at {}{}",
+        cell(&p.database),
+        cell(&p.common.display().to_string()),
+        if removed {
+            ""
+        } else {
+            " (already absent; no-op)"
+        }
+    );
+    println!("help: vega bd status   # remaining registered clones");
+    Ok(())
 }
 
 fn sync_line() -> &'static str {
@@ -920,7 +973,15 @@ fn resume(project: Option<String>) -> Result<(), Failure> {
             .display()
             .to_string(),
     };
-    let mut p = find_project(&arg, &projects)?;
+    let selected = find_project(&arg, &projects)?;
+    let _guard = store::lock_project(&selected.key, &selected.common).map_err(registry_failure)?;
+    let mut p = store::project(&selected.key, &selected.common).ok_or_else(|| {
+        Failure::new(
+            "not_provisioned",
+            "the clone was deregistered while waiting for sync",
+            "vega bd status",
+        )
+    })?;
     let s = store::state(&p.key, &p.common);
     p.resumed = unix_now();
     if !store::save_project(&p) {
@@ -976,7 +1037,7 @@ fn find_project(arg: &str, projects: &[Project]) -> Result<Project, Failure> {
         };
         projects
             .iter()
-            .filter(|p| common.as_ref() == Some(&p.common))
+            .filter(|p| common.as_ref() == Some(&p.common) || path == p.common || path == p.dir)
             .collect()
     };
     match matches.as_slice() {
@@ -997,6 +1058,126 @@ fn find_project(arg: &str, projects: &[Project]) -> Result<Project, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deregister_is_per_clone_idempotent_and_preserves_data() {
+        const MODE: &str = "VEGA_BD_DEREGISTER_FIXTURE";
+        if std::env::var_os(MODE).is_some() {
+            let root = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let mut records = Vec::new();
+            for name in ["one", "two"] {
+                let dir = root.join(name);
+                std::fs::create_dir(&dir).unwrap();
+                assert!(Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["init", "-q"])
+                    .status()
+                    .unwrap()
+                    .success());
+                assert!(Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args([
+                        "remote",
+                        "add",
+                        "origin",
+                        "https://github.com/team/project.git"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success());
+                let resolved = vega_herdr::project::resolve(&dir, "fixture").unwrap();
+                let data = dir.join(".beads/dolt");
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::write(data.join("untouched"), "database bytes").unwrap();
+                let p = Project {
+                    key: resolved.id.to_string(),
+                    common: resolved.location.common_dir,
+                    dir,
+                    database: "DB".into(),
+                    remote: "http://remote/DB".into(),
+                    bd: "/must-not-run-bd".into(),
+                    data,
+                    since: 1,
+                    resumed: 0,
+                };
+                assert!(store::save_project(&p));
+                assert!(store::save_state(
+                    &p.key,
+                    &p.common,
+                    &store::State {
+                        synced: 17,
+                        ..Default::default()
+                    }
+                ));
+                records.push(p);
+            }
+            assert_eq!(
+                deregister(None, Some("DB".into())).unwrap_err().code,
+                "project_location_ambiguous"
+            );
+            assert_eq!(store::projects().len(), 2);
+            let first = &records[0];
+            deregister(Some(first.dir.display().to_string()), None).unwrap();
+            deregister(Some(first.dir.display().to_string()), None).unwrap();
+            assert!(store::project(&first.key, &first.common).is_none());
+            assert_eq!(
+                store::state(&first.key, &first.common),
+                store::State::default()
+            );
+            assert_eq!(store::projects(), vec![records[1].clone()]);
+
+            // Removing a registration waits for the daemon's current cycle.
+            let second = records[1].clone();
+            let guard = store::lock_project(&second.key, &second.common).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                tx.send(store::deregister(&second.key, &second.common))
+                    .unwrap();
+            });
+            assert!(rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err());
+            drop(guard);
+            assert!(rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap());
+            worker.join().unwrap();
+            deregister(None, Some("DB".into())).unwrap();
+            assert!(store::projects().is_empty());
+            for p in records {
+                assert_eq!(
+                    std::fs::read_to_string(p.data.join("untouched")).unwrap(),
+                    "database bytes"
+                );
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::deregister_is_per_clone_idempotent_and_preserves_data",
+                "--nocapture",
+            ])
+            .env(MODE, "1")
+            .env("HOME", &root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("VEGA_POST_HOST", "fixture")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     #[test]
     fn initialized_clone_seeds_only_a_new_database() {

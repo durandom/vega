@@ -127,6 +127,18 @@ pub enum Event {
 pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
     let mut events = Vec::new();
     for p in store::projects() {
+        let _guard = match store::lock_project(&p.key, &p.common) {
+            Ok(guard) => guard,
+            Err(e) => {
+                events.push(Event::Log(format!("bd sync: {} lock failed: {e}", p.key)));
+                continue;
+            }
+        };
+        // A deregister may have completed after the directory listing. Reload
+        // under the lock, also picking up the latest resume request.
+        let Some(p) = store::project(&p.key, &p.common) else {
+            continue;
+        };
         if let Err(e) = p.validate_location() {
             if let Some(message) =
                 vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, Some(&e))
