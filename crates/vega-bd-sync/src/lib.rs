@@ -19,6 +19,7 @@ pub mod cutover;
 pub mod doctor;
 pub mod git;
 pub mod group;
+mod notes;
 pub mod store;
 pub mod sync;
 

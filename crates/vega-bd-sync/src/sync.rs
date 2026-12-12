@@ -51,7 +51,24 @@ impl Ops for Bd {
             Some(sql) => c.args(["sql", &sql]),
             None => c.args(["dolt", "pull"]),
         };
-        bd::classify(&bd::run(c, NET_LIMIT))
+        let outcome = bd::classify(&bd::run(c, NET_LIMIT));
+        if let Outcome::Conflict(reason) = outcome {
+            match crate::notes::recover(|sql| {
+                let mut c = bd::bd(p, &self.actor);
+                c.args(["sql", "--json", sql]);
+                let r = bd::run(c, NET_LIMIT);
+                if r.ok {
+                    Ok(r.out)
+                } else {
+                    Err(bd::last_line(&r.out))
+                }
+            }) {
+                Ok(()) => Outcome::Ok,
+                Err(e) => Outcome::Conflict(format!("{reason}; notes recovery: {e}")),
+            }
+        } else {
+            outcome
+        }
     }
 
     fn push(&mut self, p: &Project) -> Outcome {

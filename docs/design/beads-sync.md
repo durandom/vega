@@ -219,6 +219,23 @@ A thread in vegad (`bdsync.rs`, like the CI watch) runs `vega_bd_sync::sync::cyc
 
 ## Conflicts
 
+vegad recovers an append-only `issues.notes` conflict automatically. It reopens bd's aborted
+merge against the fetched `origin/main`, inspects every conflict, and requires modified rows
+with a common base. Both notes strings must begin with the exact base; the result is base +
+their tail + our tail (identical full strings are kept once). Other cells must have an
+unambiguous three-way result; `updated_at` takes the later timestamp, as in bd's own field
+merge. Any other contested field, row insertion/deletion, schema conflict, or conflict in
+another table still stops sync. No text LWW policy is used.
+
+Resolution checks the current issue against the original row before writing, removes a
+conflict only after its complete merged row is present, checks no conflicts remain, then
+commits and continues the normal count/push cycle. A concurrent edit or SQL error stops with
+its reason. Every failed recovery (including a declined conflict, SQL/query failure,
+changed conflict set or failed final commit) calls `DOLT_MERGE('--abort')` to restore the
+pre-merge working set, matching bd's pull behavior. An abort failure is included in the stop
+reason alongside the original error so the UAC can inspect and recover it.
+
+
 `bd dolt pull` resolves most merges itself (field-level three-way merge of issues, union of
 labels, comments and events). A true conflict (the same field changed on two machines) makes it
 exit 1: `merge conflicts in issues require operator resolution; merge aborted and working set
