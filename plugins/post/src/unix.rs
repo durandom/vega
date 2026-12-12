@@ -2632,9 +2632,9 @@ async fn deliver_tool_mail(
     }
 }
 
-/// Publishes tool mails (CI watch, ci.rs; beads sync, bdsync.rs) into this
-/// host's inboxes, without a sender pane: nobody to reply to. The relay's own
-/// subscription then types the pointer when the recipient is free. Returns
+/// Publishes tool mails (CI watch, ci.rs; beads sync, bdsync.rs) into the
+/// owning host's inbox, without a sender pane: nobody to reply to. Its relay
+/// then types the pointer when the recipient is free. Returns
 /// the mails the broker refused.
 async fn publish_tool_mail(
     js: &jetstream::Context,
@@ -2652,7 +2652,15 @@ async fn publish_tool_mail(
         headers.insert(h::FROM_AGENT, agent.as_str());
         headers.insert(h::FROM_CWD, "vegad");
         headers.insert(h::SENT_MS, now_ms().to_string().as_str());
-        let subject = inbox_subject(host, &pane, host);
+        let (to_pane, to_host) = match terminals::mail_target(&pane, None, host) {
+            Ok(target) => target,
+            Err(e) => {
+                log(&format!("{agent}: mail to {pane} not routed, retrying: {}", e.message));
+                unsent.push((agent, pane, text));
+                continue;
+            }
+        };
+        let subject = inbox_subject(&to_host, &to_pane, host);
         let publish = async {
             match history::mail(js, subject, headers, text.clone()).await {
                 Ok(ack) => ack.await.map(|_| ()).map_err(|e| e.to_string()),

@@ -62,9 +62,14 @@ vegad ── ci thread ──gh api -i (ETag)──► GitHub
 sentinel ──vega ci──► reads the cache, no API call
 ```
 
-- The watch's owner is `--for <pane>` (any pane on this host), else the caller's pane: the herdr pane whose process tree
-  holds the caller (`vega_herdr::me`), with `HERDR_PANE_ID` only a hint, as it is stale in long-lived processes
-  and missing when a tool shell drops it (Codex `inherit = "core"`). Outside every pane it fails with `not_in_herdr` and registers nothing.
+- The watch's owner is `--for <pane>`, else the caller's ancestry-verified terminal (`Mux::own`).
+  `HC_TERMINAL_ID` alone is only a hint: it can be stale in long-lived processes or missing when a
+  tool shell drops it. Outside every terminal the command fails with `not_in_terminal` and registers nothing.
+- Unqualified IDs belong to the local core. A local inventory can end their watches when they disappear;
+  it cannot prove that a machine-qualified watcher (`hc:rhea/t34`) is gone. Such watches survive local
+  absence and end through the target's normal completion or explicit unwatch. Verdict mail uses the
+  qualified machine as its registry host and the bare terminal ID in that host's inbox; its relay
+  resolves the pointer on the owning core. Local snapshots likewise preserve remote pending pointers.
 - `vega ci watch` registers with the shared poller. For GitHub numbers it looks up the PR title once
   and falls back to the issue title on a PR 404. Explicit PR URLs only look up the PR. If a number
   cannot resolve immediately, vegad retries during polling. The event arrives as mail (`vega post`),

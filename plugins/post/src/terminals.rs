@@ -18,6 +18,12 @@ pub fn is_hc(pane: &str) -> bool {
     vega_herdr::pane::parse(pane).is_some()
 }
 
+/// Only unqualified IDs belong to the connected core. A local snapshot
+/// cannot prove closure of a terminal addressed on another machine.
+pub fn is_local_hc(pane: &str) -> bool {
+    TerminalId::parse(pane).is_some_and(|id| id.machine.is_none())
+}
+
 /// Relay/registry projection of typed inventory. These are vega policy fields,
 /// not hc wire terminals; preserve the established consumer/output schema.
 pub fn agents(terminals: &[Terminal]) -> Vec<Value> {

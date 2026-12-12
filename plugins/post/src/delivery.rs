@@ -336,13 +336,16 @@ impl Delivery {
         self.retries.remove(pane);
     }
 
-    /// Full picture from hc; returns the gone terminals that had mail state.
-    /// State under an old pane id is left alone.
+    /// Full picture of the local core; returns gone terminals with mail state.
+    /// Other cores and old pane IDs are outside this snapshot's authority.
     pub fn snapshot_backend(&mut self, panes: HashMap<String, String>) -> Vec<String> {
         let mut gone: Vec<String> = self
             .known()
             .into_iter()
-            .filter(|p| crate::terminals::is_hc(p) && !panes.contains_key(p))
+            .filter(|p| {
+                crate::terminals::is_local_hc(p)
+                    && !panes.contains_key(crate::terminals::bare(p))
+            })
             .collect();
         gone.retain(|p| self.gone(p));
         gone.sort();
@@ -1425,6 +1428,24 @@ mod tests {
         let gone = d.snapshot_backend(HashMap::from([("t2".into(), "idle".into())]));
         assert_eq!(gone, vec!["t1".to_string()]);
         assert_eq!(d.candidates(false), vec!["t2"]);
+    }
+
+    #[test]
+    fn remote_worker_pointer_survives_local_snapshots_and_failed_lookup() {
+        let mut d = Delivery::default();
+        let remote = "hc:rhea/t34";
+        for pane in ["t34", remote] {
+            d.status(pane, "idle");
+            d.mail(pane, Sender::Other);
+        }
+        // The same bare ID on this core closes. It proves nothing about rhea.
+        assert_eq!(d.snapshot_backend(HashMap::new()), vec!["t34"]);
+        assert!(d.has_mail(remote));
+        // A failed pointer attempt (including pane_not_found) stays pending.
+        d.typed(remote, 0, false);
+        assert!(d.snapshot_backend(HashMap::new()).is_empty());
+        assert_eq!(d.candidates(false), vec![remote]);
+        assert!(d.bounces().is_empty());
     }
 
     fn origin(host: &str, pane: &str) -> Option<Origin> {

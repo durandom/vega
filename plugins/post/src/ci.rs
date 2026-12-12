@@ -36,10 +36,13 @@ impl LiveState {
         self.hc = true;
     }
 
-    /// An old pane id is never alive: its watch is stale.
+    /// An old pane id is never alive: its watch is stale. Absence from the
+    /// local core says nothing about a remote-qualified watcher.
     fn alive(&self, pane: &str) -> bool {
         crate::terminals::is_hc(pane)
-            && (!self.hc || self.panes.contains(crate::terminals::bare(pane)))
+            && (!crate::terminals::is_local_hc(pane)
+                || !self.hc
+                || self.panes.contains(crate::terminals::bare(pane)))
     }
 }
 
@@ -90,5 +93,16 @@ mod tests {
         assert!(!live.alive("t8"));
         live.snapshot(std::iter::empty());
         assert!(!live.alive("t7"));
+    }
+
+    #[test]
+    fn local_snapshots_cannot_unwatch_a_worker_on_another_core() {
+        let mut live = LiveState::default();
+        live.snapshot(["t34".into()].into_iter());
+        assert!(live.alive("hc:rhea/t34"));
+        live.snapshot(std::iter::empty());
+        assert!(!live.alive("t34"));
+        assert!(live.alive("rhea/t34"));
+        assert!(live.alive("hc:rhea/t34"));
     }
 }

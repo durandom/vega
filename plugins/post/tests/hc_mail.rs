@@ -148,6 +148,9 @@ impl Fixture {
         if let Some(p) = pane {
             c.env("HC_TERMINAL_ID", p);
         }
+        if h.join("ci-gh").exists() {
+            c.env("VEGA_CI_GH", h.join("ci-gh"));
+        }
         c
     }
     fn post(&self, args: &[&str], pane: &str) -> String {
@@ -214,6 +217,52 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+fn remote_worker_ci_watch_mails_the_owning_core_after_a_local_snapshot() {
+    let mut origin = Fixture::new_host("ganymede");
+    let mut worker = Fixture::new_host("rhea");
+    worker.url = origin.url.clone();
+    let h = worker.home.path();
+    write(
+        &h.join("hc.json"),
+        &json!({"terminals":[{
+            "address":"t34", "name":"remote-worker", "state":"live",
+            "argv":[], "cwd":h, "labels":{}, "created_ms":0,
+            "screen":"exact", "cols":80, "rows":24, "turn":0,
+            "parent":"ganymede/t1", "status":{"app":"codex","state":"idle"}
+        }]}),
+    );
+    worker.start();
+
+    let h = origin.home.path().to_path_buf();
+    let gh = h.join("ci-gh");
+    fs::write(&gh, "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\n{\"state\":\"closed\",\"merged\":true,\"head\":{\"sha\":\"abcdef01\"}}\\n'\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    origin.start(); // the local snapshot has no t34
+    let target = vega_ci_watch::Target::pr("github.com", "o/r", 42);
+    let watch = h.join(format!(
+        "state/vega/ci/watch/{}__hc_rhea_t34.json",
+        target.key()
+    ));
+    fs::create_dir_all(watch.parent().unwrap()).unwrap();
+    write(
+        &watch,
+        &json!({
+            "target":target,
+            "pane":"hc:rhea/t34", "since":0
+        }),
+    );
+    wait(&h, "CI verdict pointer on rhea", || {
+        !worker.prompts("t34").is_empty()
+    });
+    assert!(!origin.log().contains("unwatched"), "{}", origin.log());
+    assert!(origin.prompts("t34").is_empty());
+    let inbox = worker.post(&["inbox"], "t34");
+    assert!(inbox.contains("merged"), "{inbox}");
+    assert!(inbox.contains("o/r"), "{inbox}");
+    assert!(!watch.exists(), "merged PR ends the watch after mailing");
 }
 
 #[test]
