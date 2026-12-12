@@ -272,6 +272,23 @@ restored`. Then, and on a push failure other than the two above:
 `vega uac status` prints the same table as `beads_sync`. Counts are vegad's last ones. Both also
 show vegad's git sync of the same projects ([git-sync.md](git-sync.md)).
 
+## Child IDs across writer clones
+
+`bd create --parent` uses a local sequential counter. bd 1.4.0 still has this limitation
+(`internal/storage/issueops/child_id.go:GetNextChildIDTx`); upstream tracks it in
+[beads #4796](https://github.com/gastownhall/beads/issues/4796). Pulling immediately before
+create narrows the stale window but cannot prevent collisions: clones A and B both pull
+counter N, both create before either pushes, and both allocate `parent.(N+1)`. A later pull
+hits an add/add issue conflict and possibly a counter conflict. The notes resolver declines
+these conflicts; the UAC must reconcile the different work.
+
+A shim-local lock cannot serialize hosts. Guaranteed allocation under the existing hierarchical
+ID contract needs upstream distributed allocation or a different ID scheme; `--id` and
+`--parent` are mutually exclusive in bd 1.4.0. vega does not pretend a pre-create pull solves
+this race or silently change the original CLI's child-ID semantics. Until upstream fixes it,
+coordinate child creation under a shared parent through one writer; other bead operations
+retain the multi-writer topology.
+
 ## Claim identity (bd shim)
 
 `shims/bd` replaces the dotfiles' `~/.local/libexec/bd-shim/bd` (spellkave sk-jay0.7.24): it sets
