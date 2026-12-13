@@ -208,18 +208,16 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
     let cache = index::cache_path();
     let fail = |e: String| Failure::new("cache", e, "check $XDG_STATE_HOME/vega/janitor");
     let now = index::now();
-    let live = || -> Result<Live, Failure> {
-        Ok(Live {
-            panes: live::panes()?,
-            installs: live::installs(),
-        })
+    let live = || Live {
+        panes: live::panes().ok(),
+        installs: live::installs(),
     };
     match cmd {
         None => {
             let idx = index::load_fresh(&roots, &cache).map_err(fail)?;
             Ok(format!(
                 "{}{}",
-                views::home(&idx, &live()?, &local_host(), now),
+                views::home(&idx, &live(), &local_host(), now),
                 vega_herdr::daemon_health::status()
             ))
         }
@@ -257,14 +255,7 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
             } else {
                 Filter::All
             };
-            Ok(views::list(
-                &idx,
-                &live()?,
-                filter,
-                limit,
-                now,
-                &post_host(),
-            ))
+            Ok(views::list(&idx, &live(), filter, limit, now, &post_host()))
         }
         Some(Cmd::Skills {
             query,
@@ -348,7 +339,7 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
             Ok(format!(
                 "{}{}",
                 vega_herdr::daemon_health::status(),
-                views::report(&idx, &live()?, months, limit, now)
+                views::report(&idx, &live(), months, limit, now)
             ))
         }
     }
@@ -482,7 +473,7 @@ fn find(idx: &Index, name: &str, paths: bool, now: i64) -> Result<String, Failur
             .collect());
     }
     let live = Live {
-        panes: live::panes()?,
+        panes: live::panes().ok(),
         installs: live::installs(),
     };
     Ok(views::found(

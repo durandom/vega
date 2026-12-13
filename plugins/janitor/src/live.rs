@@ -7,9 +7,15 @@ use std::path::PathBuf;
 
 use crate::scan::Entry;
 
-/// Every local live terminal, including shells. Unknown locations block the view.
+/// Every local live terminal, including shells. Errors or unknown locations become unknown live state in the views.
 pub fn panes() -> Result<Vec<(String, String)>, vega_herdr::Failure> {
-    vega_herdr::mux::live(None)?
+    locations(vega_herdr::mux::live(None))
+}
+
+fn locations(
+    inventory: Result<Vec<vega_herdr::mux::Live>, vega_herdr::Failure>,
+) -> Result<Vec<(String, String)>, vega_herdr::Failure> {
+    inventory?
         .into_iter()
         .map(|row| {
             let cwd = row.cwd.or(row.launch_cwd).ok_or_else(|| {
@@ -103,6 +109,50 @@ pub fn owner<'a>(entries: &'a [Entry], p: &str) -> Option<&'a Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_inventory_and_unknown_locations_are_unknown_but_launch_cwd_is_usable() {
+        let terminal =
+            vega_herdr::mux::hc::terminal(&serde_json::json!({"address":"t1", "state":"live"}))
+                .unwrap();
+        let mut row = vega_herdr::mux::Live {
+            id: "t1".into(),
+            cwd: None,
+            launch_cwd: Some("/checkout".into()),
+            agent: None,
+            session: None,
+            project: None,
+            terminal,
+        };
+        assert_eq!(
+            locations(Ok(vec![row])).unwrap(),
+            vec![("/checkout".into(), "t1".into())]
+        );
+        row = vega_herdr::mux::Live {
+            id: "t1".into(),
+            cwd: None,
+            launch_cwd: None,
+            agent: None,
+            session: None,
+            project: None,
+            terminal: vega_herdr::mux::hc::terminal(
+                &serde_json::json!({"address":"t1", "state":"live"}),
+            )
+            .unwrap(),
+        };
+        assert!(locations(Ok(vec![row])).ok().is_none());
+        assert!(locations(Err(vega_herdr::Failure::new(
+            "hc_timeout",
+            "timeout",
+            "retry"
+        )))
+        .ok()
+        .is_none());
+        assert_eq!(
+            locations(Ok(vec![])).unwrap(),
+            Vec::<(String, String)>::new()
+        );
+    }
 
     #[test]
     fn reads_receipts() {

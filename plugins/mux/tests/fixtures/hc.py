@@ -41,7 +41,7 @@ if cmd=='connect':
    time.sleep(20)
   if failure=='json': print('invalid JSON');sys.exit(0)
   if failure=='shape': emit({});sys.exit(0)
-  if failure=='row': emit({'terminals':[parent,dict(parent,address='invalid-address')]});sys.exit(0)
+  if failure=='row': emit({'hidden_finished':0,'machines':[],'terminals':[parent,dict(parent,address='invalid-address')]});sys.exit(0)
   emit({'hidden_finished':0,'machines':[],'terminals':([] if os.environ.get('TEST_HIDE_PARENT') else [parent])+list(ts.values())})
   sys.exit(0)
  method=request['method']

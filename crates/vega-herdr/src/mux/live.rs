@@ -61,7 +61,7 @@ fn collect(mux: &dyn Mux, machine: Option<&str>) -> Result<Vec<Live>, Failure> {
         crate::hc::check_direction(machine)?;
     }
     let terminals: Vec<_> = mux
-        .list()?
+        .list_for_cleanup()?
         .into_iter()
         .filter(|t| t.state == State::Live && t.id.machine.as_deref() == machine)
         .collect();
