@@ -154,7 +154,19 @@ fn unsubmitted(sent: &Sent, now: &Terminal) -> bool {
 pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
         Ok(t) => t,
-        Err(f) if f.code == "pane_not_found" => {
+        Err(f) if f.is_not_found() => {
+            if let Some(id) = TerminalId::parse(&address(target)) {
+                forget(&id.address());
+            } else {
+                let records: Vec<_> = vega_herdr::state::spawn_records()
+                    .into_iter()
+                    .filter(|r| r.backend == "hc" && r.name == target.strip_prefix("hc:").unwrap_or(target))
+                    .collect();
+                // A stale name can have several occupants; never pick one arbitrarily.
+                if let [record] = records.as_slice() {
+                    forget(&record.pane);
+                }
+            }
             println!("closed: {target} (already absent)");
             return Ok(());
         }
@@ -250,7 +262,9 @@ pub fn home(all: bool) -> Result<(), Failure> {
     let rows: Vec<_> = list
         .iter()
         .filter(|t| {
-            t.state == State::Live && (all || space.is_none() || t.meta.get("herdr.space") == space)
+            t.state == State::Live
+                && (all || t.agent.is_some())
+                && (all || space.is_none() || t.meta.get("herdr.space") == space)
         })
         .map(agent_view)
         .collect();

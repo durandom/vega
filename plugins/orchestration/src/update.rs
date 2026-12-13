@@ -99,7 +99,7 @@ fn known(endpoint: &Endpoint, view: Option<&vega_registry::View>) -> bool {
     view.and_then(|v| v.agent(&endpoint.host, &endpoint.pane))
         .is_some_and(|a| a["name"].as_str() == Some(endpoint.name.as_str()))
 }
-fn child_of(actor: &Actor, coordinator: &Endpoint, machines: &Value) -> bool {
+fn child_of(actor: &Actor, coordinator: &Endpoint, machines: &[vega_herdr::mux::Machine]) -> bool {
     let here = host();
     lineage(&state::children(), actor, coordinator, machines, &here)
 }
@@ -107,7 +107,7 @@ fn lineage(
     children: &[state::Child],
     actor: &Actor,
     coordinator: &Endpoint,
-    machines: &Value,
+    machines: &[vega_herdr::mux::Machine],
     here: &str,
 ) -> bool {
     children.iter().any(|c| {
@@ -118,7 +118,7 @@ fn lineage(
             && match &c.machine {
                 None => actor.endpoint.host == here,
                 Some(m) => {
-                    vega_herdr::hosts::registry_for_machine(m, machines, here).as_deref()
+                    vega_herdr::hosts::registry_for_mux_machine(m, machines, here).as_deref()
                         == Some(actor.endpoint.host.as_str())
                 }
             }
@@ -172,8 +172,11 @@ pub fn apply(from: &str, req: &Request) -> Result<Receipt, Failure> {
             ));
         }
         proof.coordinator_known = known(coordinator, registry.as_ref());
-        // No machine map: a remote child counts only when its machine label is its registry host.
-        proof.child_of_coordinator = child_of(&req.actor, coordinator, &Value::Null);
+        // Unavailable or ambiguous machine mappings leave remote lineage unproven.
+        let machines = vega_herdr::mux::current()
+            .and_then(|mux| mux.machines())
+            .unwrap_or_default();
+        proof.child_of_coordinator = child_of(&req.actor, coordinator, &machines);
         if !proof.coordinator_known
             || (req.actor.endpoint != *coordinator && !proof.child_of_coordinator)
         {
@@ -352,7 +355,6 @@ pub fn validate_owner_shape(on: &str) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn remote_lineage_uses_actual_host_and_current_name_without_id_joins() {
         let actor = Actor {
@@ -377,9 +379,15 @@ mod tests {
                 pane: "w2:p1".into(),
             },
         }];
-        let machines = json!([{"label":"io","target":"ssh://me@io-wsl:22"}]);
+        let machines = vec![vega_herdr::mux::Machine {
+            name: "io".into(),
+            target: "ssh://me@io-wsl:22".into(),
+            host: String::new(),
+            via: false,
+            state: String::new(),
+        }];
         assert!(lineage(&children, &actor, &owner, &machines, "here"));
-        assert!(!lineage(&children, &actor, &owner, &Value::Null, "here"));
+        assert!(!lineage(&children, &actor, &owner, &[], "here"));
         let mut reused = actor.clone();
         reused.endpoint.name = "new-child".into();
         assert!(!lineage(&children, &reused, &owner, &machines, "here"));

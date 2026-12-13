@@ -2311,3 +2311,71 @@ fn stale_tui_records_and_pane_ids_are_never_acted_on() {
         "{calls}"
     );
 }
+
+#[test]
+fn all_includes_plain_terminals_without_an_app() {
+    let f = Fixture::new();
+    fs::remove_file(f.root().join("bin/herdr-app")).unwrap();
+    f.run(&["run", "--name", "console", "--cwd", "/tmp", "--", "sh"]);
+    let normal = f.run(&[]);
+    assert!(!normal.contains("console"), "{normal}");
+    let all = f.run(&["--all"]);
+    assert!(all.contains("console") && all.contains("t8"), "{all}");
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn absent_close_forgets_policy_records_but_keeps_reopen_receipt() {
+    for target in ["hc:t8", "worker"] {
+        let f = Fixture::new();
+        fs::remove_file(f.root().join("bin/herdr-app")).unwrap();
+        f.spawn();
+        let state = f.root().join("state/vega");
+        let mode = state.join("modes/local_hc-7438");
+        assert!(mode.exists());
+        fs::write(f.root().join("terminals.json"), "{}").unwrap();
+        assert!(f.run(&["close", target]).contains("already absent"));
+        assert!(!mode.exists());
+        assert!(!state.join("parents/local_hc-7438").exists());
+        assert!(state.join("spawns/local_hc-7438").exists());
+        assert!(!f.calls().iter().any(|c| c[0] == "kill" || c[0] == "rm"));
+    }
+}
+
+#[test]
+fn startup_dialog_reads_mux_screen_and_keeps_brief_without_an_app() {
+    let f = Fixture::new();
+    fs::remove_file(f.root().join("bin/herdr-app")).unwrap();
+    let out = f
+        .cmd()
+        .env("TEST_UNDELIVERED", "1")
+        .env("TEST_DIALOG", "trust")
+        .args([
+            "spawn",
+            "worker",
+            "--kind",
+            "codex",
+            "--prompt",
+            "saved task",
+            "--",
+            "-m",
+            "chosen",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("startup_dialog")
+            && text.contains("trust")
+            && text.contains("spawn --resume t8"),
+        "{text}"
+    );
+    assert!(f.calls().iter().any(|c| c[0] == "read" && c[1] == "t8"));
+    assert!(!f.calls().iter().any(|c| c[0] == "keys" || c[0] == "send"));
+    assert!(f
+        .root()
+        .join("state/vega/undelivered/local_hc-7438")
+        .exists());
+    assert!(!f.root().join("app-calls").exists());
+}

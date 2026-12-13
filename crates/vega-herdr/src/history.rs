@@ -23,6 +23,20 @@ pub fn hash(text: &str) -> String {
 }
 
 pub fn event(host: &str, kind: &str, data: Value) -> Value {
+    event_with_caller(host, kind, data, || {
+        crate::mux::current()
+            .and_then(|mux| mux.own())
+            .ok()
+            .flatten()
+    })
+}
+
+fn event_with_caller(
+    host: &str,
+    kind: &str,
+    data: Value,
+    caller: impl FnOnce() -> Option<crate::mux::TerminalId>,
+) -> Value {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -32,9 +46,12 @@ pub fn event(host: &str, kind: &str, data: Value) -> Value {
         std::process::id(),
         SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
-    // A daemon may inherit harness variables from whoever installed it, so
-    // pane and session come from the event data only.
-    let pane = data.get("pane").cloned();
+    // Explicit producer identity wins (including null for daemon events).
+    // Only ancestry-verified mux identity may fill an absent caller terminal.
+    let pane = data
+        .get("pane")
+        .cloned()
+        .or_else(|| caller().map(|id| json!(id.address())));
     let session = data.get("session").cloned();
     json!({"schema":1,"id":id,"ts":ts.as_millis() as u64,"host":host,"kind":kind,
         "project":data.get("project"),"bead":data.get("bead"),"pane":pane,"session":session,"data":data})
@@ -152,6 +169,22 @@ pub fn pending(dir: &Path) -> io::Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn caller_is_verified_and_explicit_producer_identity_wins() {
+        let caller = || crate::mux::TerminalId::parse("hc:remote/t9");
+        assert_eq!(
+            event_with_caller("h", "test", json!({}), caller)["pane"],
+            "remote/t9"
+        );
+        assert!(event_with_caller("h", "test", json!({}), || None)["pane"].is_null());
+        for pane in [json!("t2"), Value::Null] {
+            let event = event_with_caller("h", "test", json!({"pane":pane}), || {
+                panic!("explicit identity must not probe mux")
+            });
+            assert_eq!(event["pane"], pane);
+        }
+    }
+
     #[test]
     fn bounded_durable_and_idempotent() {
         let tmp = tempfile::tempdir().unwrap();

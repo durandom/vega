@@ -314,6 +314,18 @@ pub fn spawn(
     if let Some(host) = machine() {
         remote_spawn::save(host, &record, undelivered)?;
     }
+    if let Some(dialog) = startup_dialog(mux, &v, kind) {
+        let hint = if undelivered.is_some() {
+            format!("inspect `vega mux dialog {pane}`; resolve startup, then use `vega mux spawn --resume {pane}`")
+        } else {
+            format!("inspect `vega mux dialog {pane}` and resolve startup in the terminal")
+        };
+        return Err(Failure::new(
+            "startup_dialog",
+            format!("terminal {pane} is waiting at a {} dialog: {}", dialog.kind.as_str(), dialog.title),
+            &hint,
+        ));
+    }
     if undelivered.is_some() {
         return Err(Failure::new("brief_not_delivered", format!("terminal {pane} started, but hc did not deliver its first message"), &format!("inspect `vega mux show {pane}`; after resolving startup, use `vega mux spawn --resume {pane}`")));
     }
@@ -344,6 +356,21 @@ pub fn spawn(
         eprintln!("{w}");
     }
     Ok(pane)
+}
+
+/// Classifying a screen is policy; reading it belongs to the selected mux.
+fn startup_dialog(
+    mux: &dyn mux::Mux,
+    terminal: &mux::Terminal,
+    kind: &str,
+) -> Option<vega_herdr::dialog::Dialog> {
+    let status = terminal.agent.as_ref().map_or("unknown", |a| a.status.as_str());
+    let status = if terminal.first_message_sent == Some(false) { "unknown" } else { status };
+    if !matches!(status, "blocked" | "unknown") {
+        return None;
+    }
+    let screen = mux.read(&terminal.id, mux::Lines::Visible).ok()?;
+    vega_herdr::dialog::classify(&screen, kind, status)
 }
 
 /// Prepare on the target: filesystem paths and worktrunk hooks belong there.
