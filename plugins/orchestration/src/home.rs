@@ -132,9 +132,13 @@ fn preview(s: &str) -> String {
     text
 }
 
-use vega_herdr::hosts::registry_for_machine as machine_registry_host;
+use vega_herdr::hosts::registry_for_mux_machine as machine_registry_host;
 
-fn link_registry_host(link: &Value, machines: &Value, local: &str) -> Option<String> {
+fn link_registry_host(
+    link: &Value,
+    machines: &[vega_herdr::mux::Machine],
+    local: &str,
+) -> Option<String> {
     let parent = host_key(link["parent_host"].as_str()?);
     let child = link["child_host"].as_str()?;
     if host_key(child) == parent {
@@ -150,7 +154,7 @@ fn link_registry_host(link: &Value, machines: &Value, local: &str) -> Option<Str
 fn question_rows(
     view: &View,
     panes: &BTreeSet<(String, String)>,
-    machines: &Value,
+    machines: &[vega_herdr::mux::Machine],
     local: &str,
     mode: impl Fn(&Value) -> Option<state::Mode>,
 ) -> (Vec<Row>, usize) {
@@ -297,8 +301,10 @@ pub fn run(parent: Option<&str>) -> Result<(), Failure> {
                 });
             }
         }
-        // No machine map: only machine labels that are registry hosts resolve.
-        let machines = Value::Null;
+        // Failed inventory leaves aliases unknown rather than guessing registry hosts.
+        let machines = vega_herdr::mux::current()
+            .and_then(|mux| mux.machines())
+            .unwrap_or_default();
         let (questions, unknown) = question_rows(view, &panes, &machines, &host, |link| {
             local_link_mode(link, &host)
         });
@@ -707,19 +713,25 @@ mod tests {
         );
         view.entries.insert(vega_registry::link_key("here","io","fixture:p1"),json!({"parent_host":"here","parent":"fixture:p0","child_host":"io","pane":"fixture:p1","question":"reply owed","name":"test"}));
         let panes = members(&view, "github.com/durandom/vega");
-        let machines = json!([{"label":"io","target":"ssh://me@io-wsl:2222"}]);
+        let machines = vec![vega_herdr::mux::Machine {
+            name: "io".into(),
+            target: "ssh://me@io-wsl:2222".into(),
+            host: String::new(),
+            via: false,
+            state: String::new(),
+        }];
         let (rows, unknown) = question_rows(&view, &panes, &machines, "here", |_| None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].waiter, "fixture:p1@io-wsl");
         assert_eq!(unknown, 0);
-        let (rows, unknown) = question_rows(&view, &panes, &Value::Null, "here", |_| None);
+        let (rows, unknown) = question_rows(&view, &panes, &[], "here", |_| None);
         assert!(rows.is_empty());
         assert_eq!(unknown, 1);
         assert_eq!(
             machine_registry_host("io", &machines, "here").as_deref(),
             Some("io-wsl")
         );
-        assert_eq!(machine_registry_host("io", &Value::Null, "here"), None);
+        assert_eq!(machine_registry_host("io", &[], "here"), None);
     }
 
     #[test]

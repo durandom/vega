@@ -22,12 +22,46 @@ pub fn registry_for_machine(label: &str, machines: &Value, local: &str) -> Optio
     if key(label) == local {
         return Some(local.into());
     }
+    registry_target(
+        label,
+        local,
+        machines
+            .as_array()?
+            .iter()
+            .map(|m| Some((m["label"].as_str()?, m["target"].as_str()))),
+    )
+}
+
+/// Resolve typed mux machine labels without interpreting backend inventory JSON.
+pub fn registry_for_mux_machine(
+    label: &str,
+    machines: &[crate::mux::Machine],
+    local: &str,
+) -> Option<String> {
+    registry_target(
+        label,
+        local,
+        machines
+            .iter()
+            .map(|m| Some((m.name.as_str(), Some(m.target.as_str())))),
+    )
+}
+
+fn registry_target<'a>(
+    label: &str,
+    local: &str,
+    machines: impl IntoIterator<Item = Option<(&'a str, Option<&'a str>)>>,
+) -> Option<String> {
+    if key(label) == local {
+        return Some(local.into());
+    }
     let mut hosts = BTreeSet::new();
-    for m in machines.as_array()? {
-        if m["label"].as_str()?.to_lowercase() != label.to_lowercase() {
+    for m in machines {
+        let (name, target) = m?;
+        if !name.eq_ignore_ascii_case(label) {
             continue;
         }
-        let target = m["target"].as_str()?.trim_start_matches("ssh://");
+        let target = target?.trim_start_matches("ssh://");
         let target = target.rsplit('@').next()?;
         if target.starts_with('[') {
             return None;
