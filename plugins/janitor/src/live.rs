@@ -7,10 +7,21 @@ use std::path::PathBuf;
 
 use crate::scan::Entry;
 
-/// (cwd, pane id) of every local pane. The removed herdr TUI was the only
-/// source; there is no hc inventory here yet, so no checkout shows a pane.
-pub fn panes() -> Vec<(String, String)> {
-    Vec::new()
+/// Every local live terminal, including shells. Unknown locations block the view.
+pub fn panes() -> Result<Vec<(String, String)>, vega_herdr::Failure> {
+    vega_herdr::mux::live(None)?
+        .into_iter()
+        .map(|row| {
+            let cwd = row.cwd.or(row.launch_cwd).ok_or_else(|| {
+                vega_herdr::Failure::new(
+                    "live_inventory",
+                    format!("terminal {} has unknown cwd", row.id),
+                    "retain checkouts; restore terminal directory information and retry",
+                )
+            })?;
+            Ok((cwd, row.id))
+        })
+        .collect()
 }
 
 /// (install source path, label like `uv castra` or `cargo vega`).

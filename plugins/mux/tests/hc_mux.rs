@@ -85,6 +85,106 @@ fn success(o: Output) -> String {
 }
 
 #[test]
+fn live_inventory_is_complete_single_host_and_preserves_unknown_cwd() {
+    let f = Fixture::new();
+    let link = f.root().join("linked");
+    std::os::unix::fs::symlink(f.root(), &link).unwrap();
+    let mut rows = serde_json::json!({
+        "t8": {"address":"t8","state":"live","name":"shell","cwd":link},
+        "t9": {"address":"t9","state":"live","name":"unknown","cwd":"/no/such/live-cwd"},
+        "t10": {"address":"t10","state":"finished","name":"old"},
+        "io/t11": {"address":"io/t11","state":"live","name":"remote","cwd":"/remote"}
+    });
+    for row in rows.as_object_mut().unwrap().values_mut() {
+        for (key, value) in serde_json::json!({"labels":{},"argv":[],"cwd":"", "created_ms":0,"screen":"","cols":80,"rows":24}).as_object().unwrap() {
+            if row.get(key).is_none() {
+                row[key] = value.clone();
+            }
+        }
+    }
+    fs::write(f.root().join("terminals.json"), rows.to_string()).unwrap();
+    let v: Value = serde_json::from_str(&f.run(&["live", "--json"])).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["host"], "test");
+    assert!(v["at"].as_u64().unwrap() > 0);
+    let rows = v["terminals"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let shell = rows.iter().find(|r| r["id"] == "t8").unwrap();
+    assert_eq!(
+        shell["cwd"],
+        f.root().canonicalize().unwrap().to_str().unwrap()
+    );
+    assert!(shell.get("agent").is_none());
+    assert!(shell.get("session").is_none());
+    let unknown = rows.iter().find(|r| r["id"] == "t9").unwrap();
+    assert!(unknown["cwd"].is_null());
+    assert!(unknown["launch_cwd"].is_null());
+    fs::write(f.root().join("terminals.json"), "{}").unwrap();
+    let o = f
+        .cmd()
+        .env("TEST_HIDE_PARENT", "1")
+        .args(["live", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_str(&success(o)).unwrap();
+    assert_eq!(v["terminals"], serde_json::json!([]));
+}
+
+#[test]
+fn live_inventory_errors_never_print_an_empty_or_partial_list() {
+    let f = Fixture::new();
+    for failure in ["unavailable", "timeout", "hang", "json", "shape", "row"] {
+        let output = f
+            .cmd()
+            .env("TEST_LIVE_FAILURE", failure)
+            .args(["live", "--json"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{failure}");
+        assert!(output.stdout.is_empty(), "{failure}: {:?}", output.stdout);
+        assert!(!output.stderr.is_empty(), "{failure}");
+    }
+    let output = f.cmd().args(["live", "--typo"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn live_inventory_remote_realpath_is_batched_and_fails_closed() {
+    let f = Fixture::new();
+    let link = f.root().join("remote-link");
+    std::os::unix::fs::symlink(f.root(), &link).unwrap();
+    fs::write(
+        f.root().join("terminals.json"),
+        serde_json::json!({
+            "io/t8": {"address":"io/t8","state":"live","name":"shell","cwd":link,
+                "labels":{},"argv":[],"created_ms":0,"screen":"","cols":80,"rows":24}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let v: Value = serde_json::from_str(&f.run(&["live", "--json", "--machine", "io"])).unwrap();
+    assert_eq!(v["host"], "io");
+    assert_eq!(v["terminals"].as_array().unwrap().len(), 1);
+    assert_eq!(v["terminals"][0]["id"], "io/t8");
+    assert_eq!(
+        v["terminals"][0]["cwd"],
+        f.root().canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "exec").count(), 1);
+    for failure in ["exit", "timeout", "truncated", "json", "short"] {
+        let output = f
+            .cmd()
+            .env("TEST_LIVE_EXEC_FAILURE", failure)
+            .args(["live", "--json", "--machine", "io"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{failure}");
+        assert!(output.stdout.is_empty(), "{failure}: {:?}", output.stdout);
+    }
+}
+
+#[test]
 fn ui_inventory_and_background_programs_use_the_typed_mux_contract() {
     let f = Fixture::new();
     let created: Value = serde_json::from_str(&f.run(&[
@@ -852,7 +952,7 @@ fn hc_home_filters_space_and_finished_rows_and_reports_empty_state() {
     other["labels"]["herdr.space"] = "s2".into();
     ts["t9"] = other;
     let mut finished = ts["t8"].clone();
-    finished["address"] = "ta".into();
+    finished["address"] = "t10".into();
     finished["name"] = "finished-worker".into();
     finished["state"] = "finished".into();
     ts["ta"] = finished;

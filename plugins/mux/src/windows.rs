@@ -45,6 +45,12 @@ enum Cmd {
     #[command(after_help = "Examples:\n  vega mux kill t7\n  vega mux kill io/t7")]
     Kill { target: String },
 
+    /// Complete live terminal inventory on one host (cleanup contract)
+    #[command(after_help = include_str!("../help/live.md"))]
+    Live {
+        #[arg(long)]
+        json: bool,
+    },
     /// All reachable terminals in the vega data contract
     #[command(after_help = "Examples:\n  vega mux ls --json\n  vega mux ls") ]
     Ls {
@@ -75,6 +81,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
+            if env::args().skip(1).any(|a| a == "live") {
+                let _ = e.print();
+                return ExitCode::from(2);
+            }
             let message = e
                 .to_string()
                 .lines()
@@ -106,7 +116,9 @@ fn main() -> ExitCode {
         print!("{}", include_str!("../WINDOWS.md"));
         return ExitCode::SUCCESS;
     }
+    let live_command = matches!(cli.command, Some(Cmd::Live { .. }));
     let result = match cli.command {
+        Some(Cmd::Live { json }) => vega_herdr::mux::live::print(None, json),
         Some(Cmd::Ls { json }) => vega_herdr::mux::inventory::print(json),
         Some(Cmd::Run { json, keep, name, cwd, meta, argv }) =>
             vega_herdr::mux::inventory::run(json, keep, name, cwd, meta, argv, None),
@@ -126,7 +138,11 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
-            vega_herdr::print_failure_json(&f);
+            if live_command {
+                eprintln!("{}: {}; {}", f.code, f.message, f.hint);
+            } else {
+                vega_herdr::print_failure_json(&f);
+            }
             ExitCode::from(if f.code == "usage" || f.code == "unsupported" {
                 2
             } else {

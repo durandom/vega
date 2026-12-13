@@ -9,14 +9,28 @@ fn pane_absent_in(inventory: &Value, pane: &str) -> Result<bool> {
         .ok_or_else(|| Fault::new("pane inventory unavailable; retain pane/worktree"))?;
     Ok(!panes.iter().any(|p| p["pane_id"] == pane))
 }
-/// The removed herdr TUI supplied the live inventory; hc has none here yet, so cleanup fails closed.
-pub(super) fn no_inventory() -> Result<Value> {
-    Err(Fault::new(
-        "vega uac land and prune have no hc terminal inventory yet; land or clean up by hand",
-    ))
+/// Adapt the shared typed inventory to land's existing receipt identity fields.
+pub(super) fn inventory() -> Result<Value> {
+    let rows = vega_herdr::mux::live(None).map_err(|e| error(e.message))?;
+    let mut panes = Vec::new();
+    let mut agents = Vec::new();
+    for row in rows {
+        let t = &row.terminal;
+        let value = json!({
+            "pane_id": row.id, "cwd": row.cwd, "launch_cwd": row.launch_cwd,
+            "name": t.name, "workspace_id": t.meta.get("herdr.space"),
+            "agent": row.agent, "agent_session": {"value": row.session},
+            "agent_status": t.agent.as_ref().map(|a| a.status.as_str()),
+        });
+        if t.agent.is_some() {
+            agents.push(value.clone());
+        }
+        panes.push(value);
+    }
+    Ok(json!({"result": {"panes": panes, "agents": agents}}))
 }
 fn pane_absent(pane: &str) -> Result<bool> {
-    let inventory = no_inventory()?;
+    let inventory = inventory()?;
     pane_absent_in(&inventory, pane)
 }
 fn report_summary(done: Option<st::Done>) -> Result<String> {
@@ -36,7 +50,16 @@ fn error(e: impl std::fmt::Display) -> Fault {
     Fault::new(e.to_string())
 }
 pub(super) fn agents() -> Result<Vec<Value>> {
-    no_inventory()?["result"]["agents"]
+    let inventory = inventory()?;
+    if inventory["result"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|p| p["cwd"].as_str().is_none_or(str::is_empty))
+    {
+        return Err(Fault::new("terminal cwd unknown; retain pane/worktree"));
+    }
+    inventory["result"]["agents"]
         .as_array()
         .cloned()
         .ok_or_else(|| Fault::new("agent inventory unavailable"))
@@ -232,10 +255,17 @@ pub(super) fn occupants(
         .collect()
 }
 fn unoccupied(s: &Sentinel, skip: Option<&str>, workspace: Option<&str>) -> Result<()> {
-    let inventory = no_inventory()?;
+    let inventory = inventory()?;
     let panes = inventory["result"]["panes"]
         .as_array()
         .ok_or_else(|| Fault::new("pane inventory unavailable; retain worktree"))?;
+    if panes
+        .iter()
+        .filter(|p| skip.is_none_or(|skip| p["pane_id"] != skip))
+        .any(|p| p["cwd"].as_str().is_none_or(str::is_empty))
+    {
+        return Err(Fault::new("terminal cwd unknown; retain worktree"));
+    }
     let other = occupants(panes, &s.worktree, skip, workspace);
     if other.is_empty() {
         Ok(())
@@ -556,15 +586,7 @@ impl Services for Live {
                 "sentinel pane identity/completion changed; retain",
             ));
         }
-        unoccupied(
-            s,
-            Some(&s.pane),
-            Some(
-                a["workspace_id"]
-                    .as_str()
-                    .ok_or_else(|| Fault::new("sentinel workspace identity unavailable"))?,
-            ),
-        )?;
+        unoccupied(s, Some(&s.pane), a["workspace_id"].as_str())?;
         command(dir, "vega", &["mux", "close", &s.pane])?;
         if agents()?.iter().any(|a| a["pane_id"] == s.pane) {
             return Err(Fault::new("pane closure not verified"));

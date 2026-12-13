@@ -33,6 +33,15 @@ if cmd=='connect':
  request=json.loads(sys.stdin.readline())
  if request['method']=='terminal.list':
   assert request['params']=={}
+  failure=os.environ.get('TEST_LIVE_FAILURE')
+  if failure=='unavailable': err('unavailable')
+  if failure=='timeout': err('timeout')
+  if failure=='hang':
+   import time
+   time.sleep(20)
+  if failure=='json': print('invalid JSON');sys.exit(0)
+  if failure=='shape': emit({});sys.exit(0)
+  if failure=='row': emit({'terminals':[parent,dict(parent,address='invalid-address')]});sys.exit(0)
   emit({'hidden_finished':0,'machines':[],'terminals':([] if os.environ.get('TEST_HIDE_PARENT') else [parent])+list(ts.values())})
   sys.exit(0)
  method=request['method']
@@ -81,6 +90,12 @@ elif cmd=='exec' and a[a.index('--')+1]=='herdr-app':
   out,errb,rc=r.stdout,r.stderr,r.returncode
  else: out,errb,rc=b'',b'no Herdr window',1
  emit({'code':rc,'ms':1,'signal':None,'stderr':base64.b64encode(errb).decode(),'stdout':base64.b64encode(out).decode(),'timed_out':False,'truncated':False})
+elif cmd=='exec' and p['argv'][0]=='python3':
+ import base64, subprocess
+ r=subprocess.run(p['argv'], input=base64.b64decode(p['input']), capture_output=True)
+ failure=os.environ.get('TEST_LIVE_EXEC_FAILURE')
+ out=b'bad JSON' if failure=='json' else b'[]' if failure=='short' else r.stdout
+ emit({'code':1 if failure=='exit' else r.returncode,'ms':1,'signal':None,'stderr':base64.b64encode(r.stderr).decode(),'stdout':base64.b64encode(out).decode(),'timed_out':failure=='timeout','truncated':failure=='truncated'})
 elif cmd=='exec':
  if os.environ.get('TEST_PREPARE_FAIL') or (os.environ.get('TEST_RECORD_FAILURE')=='unavailable' and a[a.index('--')+2]=='record-spawn'): err('unavailable')
  assert a[a.index('--')+1]=='vega-mux'

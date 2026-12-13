@@ -15,13 +15,13 @@ impl Cleanup for Live {
         live::Live.authority(dir, target)
     }
     fn paneless(&mut self, path: &Path) -> Result<()> {
-        let inventory = live::no_inventory()?;
+        let inventory = live::inventory()?;
         let panes = inventory["result"]["panes"]
             .as_array()
             .ok_or_else(|| Fault::new("pane inventory unavailable; retain worktree"))?;
-        // Agent cwd may be more specific than the pane's shell cwd. Check both,
-        // including idle/done agents: prune never closes a pane.
-        check_paneless(panes, &live::agents()?, path)
+        // The shared inventory includes shells and idle/done agents;
+        // prune never closes a terminal.
+        check_paneless(panes, &[], path)
     }
     fn remove(
         &mut self,
