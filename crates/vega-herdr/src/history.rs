@@ -22,13 +22,10 @@ pub fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+/// Probe-free envelope construction for daemon producers and ID allocation.
+/// A daemon may inherit a real terminal ancestry from the shell that restarted it.
 pub fn event(host: &str, kind: &str, data: Value) -> Value {
-    event_with_caller(host, kind, data, || {
-        crate::mux::current()
-            .and_then(|mux| mux.own())
-            .ok()
-            .flatten()
-    })
+    event_with_caller(host, kind, data, || None)
 }
 
 fn event_with_caller(
@@ -87,7 +84,12 @@ pub fn enrich(event: &mut Value) {
 /// CLI capture is best effort: history failure never changes command success.
 pub fn emit(kind: &str, data: Value) {
     let host = crate::state::post_host();
-    let mut event = event(&host, kind, data);
+    let mut event = event_with_caller(&host, kind, data, || {
+        crate::mux::current()
+            .and_then(|mux| mux.own())
+            .ok()
+            .flatten()
+    });
     enrich(&mut event);
     let result = root()
         .ok_or_else(|| io::Error::other("no state directory"))

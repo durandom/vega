@@ -417,6 +417,51 @@ fn history_events_bind_no_inherited_pane_or_session() {
     );
 }
 
+#[test]
+fn history_event_never_probes_mux_even_with_inherited_terminal_context() {
+    if env::var_os("VEGA_HISTORY_PROBE_TEST").is_some() {
+        for data in [serde_json::json!({}), serde_json::Value::Null] {
+            let event = crate::history::event("host", "test", data);
+            assert!(event["pane"].is_null());
+            assert!(event["session"].is_null());
+        }
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("hc");
+    let calls = dir.path().join("calls");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nprintf probe > \"$VEGA_HC_ARGS\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hc::tests::history_event_never_probes_mux_even_with_inherited_terminal_context",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("VEGA_HISTORY_PROBE_TEST", "1")
+        .env("HC_TERMINAL_ID", "t7")
+        .env("CODEX_THREAD_ID", "must-not-bind")
+        .env("VEGA_HC_ARGS", &calls)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !calls.exists(),
+        "event() must not invoke hc, even on a failed identity probe"
+    );
+}
+
 // Both inventory and individual reads preserve full RPC Terminal metadata.
 #[test]
 fn terminal_list_contract_preserves_full_metadata() {
