@@ -40,7 +40,7 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
     closeOverlay:s=>calls.push(['close',s]),notify:s=>calls.push(['toast',s]),
     nextCommand:()=>{background=true;return new Promise(r=>commands.push(r));},watchFolder:()=>new Promise(()=>{}),
     exec:async (...a)=>{calls.push(['exec',...a]);return {code:0,stdout:'{}'};},
-    startTerminals:()=>{}, refreshTerminals:async()=>{}, inventoryReady:()=>true, checking:()=>false, appHome:()=>'/scratch/app-home', fs: fakeFs,
+    startTerminals:()=>{}, refreshTerminals:async()=>{}, inventoryReady:()=>true, terminalsSignature:()=>null, checking:()=>false, appHome:()=>'/scratch/app-home', fs: fakeFs,
     localStorage:{getItem:k=>storage.get(k)??null,removeItem:k=>storage.delete(k),setItem:(k,v)=>storage.set(k,v)},Date,Map,Set,JSON};
   let code=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/main.js`,import.meta.url),'utf8');
   if (crlf) code=code.replace(/\r?\n/g,'\r\n');
@@ -155,6 +155,49 @@ test('one owner watches the snapshot, reads it only on a new rev and recovers a 
   assert.equal(h.calls.filter(c => c[0] === 'vega').length, cli + 1);
   assert.equal(h.api.terminals()[0].address,'t3');
   h.response(Error('offline'));await assert.rejects(h.api.refreshTerminals(),/offline/);
+});
+
+test('terminal rows are rebuilt only for a new inventory key or pane program', async () => {
+  const h = inventoryRuntime(), stream = '/state/vega/mux/inventory.json';
+  let programReads = 0, largeReads = 0;
+  const shared = h.api.shared;
+  h.api.shared = key => { if (key === 'vega.mux.inventory.v1') largeReads++; return shared(key); };
+  h.api.appPrograms = () => { programReads++; return []; };
+  // Without a key (shared by an older reader) nothing is cached and there is no signature.
+  h.state.set('vega.mux.inventory.v1', {schema:1,at:1,terminals:[typedTerminal('t1')]});
+  const unkeyed = h.api.terminals();
+  assert.equal(h.api.terminals(), unkeyed, 'one synchronous run shares one result');
+  assert.equal(h.api.terminalsSignature(), null);
+  await h.tick();
+  assert.notEqual(h.api.terminals(), unkeyed, 'without a key the next run rebuilds');
+  // An accepted snapshot publishes the key; rows, lookups and the catalog are then reused.
+  h.response({schema:1,at:2,rev:'a',stream,terminals:[typedTerminal('t1'), typedTerminal('t2')]});
+  await h.api.refreshTerminals();
+  assert.equal(h.state.get('vega.mux.inventory.key'), 'a:2');
+  largeReads = 0; programReads = 0;
+  const rows = h.api.terminals(), sig = h.api.terminalsSignature();
+  for (let i = 0; i < 5; i++) { await h.tick(); assert.equal(h.api.terminals(), rows); h.api.panes(); h.api.agents(); }
+  assert.equal(h.api.terminalsSignature(), sig);
+  assert(largeReads <= 1, `the large value is read once per key, not per call (${largeReads})`);
+  assert.equal(programReads, 1);
+  // A pane's Program descriptor is presentation data from the app: it invalidates the rows.
+  h.api.appPanes = () => [{terminal:'t1', program:{key:'codex', name:'Custom'}}];
+  assert.equal(h.api.terminals(), rows, 'the same run still sees the rows it started with');
+  await h.tick();
+  assert.notEqual(h.api.terminals(), rows);
+  assert.equal(h.api.terminals()[0].program.name, 'Custom');
+  assert.notEqual(h.api.terminalsSignature(), sig);
+  // A new snapshot replaces them.
+  const again = h.api.terminals();
+  h.response({schema:1,at:3,rev:'b',stream,terminals:[typedTerminal('t3')]});
+  await h.api.refreshTerminals();await h.tick();
+  assert.notEqual(h.api.terminals(), again);
+  assert.equal(h.api.terminals()[0].address, 't3');
+  // An unchanged rev shares nothing again.
+  const sets = h.sets.length;
+  h.response({schema:1,at:4,rev:'b',stream,terminals:[typedTerminal('t3')]});
+  await h.api.refreshTerminals();
+  assert.equal(h.sets.length, sets);
 });
 
 test('a non-owner takes over only when the shared rev stays behind the beat', async () => {

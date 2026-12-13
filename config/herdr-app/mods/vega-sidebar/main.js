@@ -1,4 +1,4 @@
-import { agents, terminals, panes, startTerminals } from "./terminals.js";
+import { agents, terminals, panes, startTerminals, terminalsSignature } from "./terminals.js";
 // Manually ordered projects and spaces; project preferences belong to vega.
 
 import { View, div, svg } from "gpui-kit";
@@ -2322,8 +2322,11 @@ export default class Agents extends View {
     const view = activeView(), hide = hideInactive();
     diagMeta({ terminals: terms.length, agents: ags.length, panes: paneRows.length,
       spaces: spaceRows.length, badges: badges.length, view, filtering: hide });
+    // The inventory key stands for every terminal fact; stringifying ~100
+    // terminals with their metadata per render cost 10-15 ms (vega-105f.8).
+    const termSig = terminalsSignature();
     const sig = JSON.stringify([
-      terms.map(x => [x.address, x.state, x.parent ?? null, x.pane ?? null, x.turn ?? null,
+      termSig ?? terms.map(x => [x.address, x.state, x.parent ?? null, x.pane ?? null, x.turn ?? null,
         x.status ?? null, x.status_ms ?? null, x.name ?? null, x.title ?? null, x.agent ?? null, x.app ?? null, x.cwd ?? null,
         x.program?.key ?? null, x.program?.agent ?? null, x.report?.app ?? null, x.foreground?.name ?? null, x.foreground?.argv ?? null, x.foreground?.cwd ?? null, x.meta ?? null]),
       ags.map(a => [a.address, a.status ?? null, a.pane ?? null, a.tab ?? null, a.space ?? null,
