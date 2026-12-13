@@ -121,7 +121,18 @@ fn strip_spinner(mut s: &str) -> &str {
 
 /// The last line of `out` that says something: the error, usually.
 pub fn last_line(out: &str) -> String {
-    let line = out.lines().last().unwrap_or("").trim();
+    // bd sql --json reports failures as a pretty-printed error object.
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(out) {
+        if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
+            return error.chars().take(300).collect();
+        }
+    }
+    let line = out
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
     line.chars().take(300).collect()
 }
 
@@ -178,6 +189,12 @@ pub fn classify(r: &Run) -> Outcome {
     let lower = r.out.to_lowercase();
     if r.timed_out {
         Outcome::Unreachable(format!("timed out: {msg}"))
+    } else if lower.contains("failed to commit pending changes before pull") {
+        // Pull never reached its merge. Reopening/aborting a merge here could
+        // disturb the pending local writes; leave them for operator inspection.
+        Outcome::Failed(format!(
+            "pre-pull commit failed; pending local changes require operator inspection: {msg}"
+        ))
     } else if lower.contains("merge conflict") || lower.contains("conflicts in") {
         Outcome::Conflict(msg)
     } else if lower.contains("cannot merge with uncommitted changes")
@@ -562,6 +579,16 @@ mod tests {
             "could not access dolt url 'http://h/X': rpc error: code = Unavailable desc = x"
         );
         assert_eq!(clean("- Uploading...- Uploading...done\n\n"), "done");
+    }
+
+    #[test]
+    fn pre_pull_commit_failure_is_not_a_recoverable_merge() {
+        let message = "failed to commit pending changes before pull: unresolved merge conflicts; @autocommit transaction rolled back";
+        let output = serde_json::to_string_pretty(&serde_json::json!({"error": message})).unwrap();
+        assert_eq!(last_line(&output), message);
+        assert!(
+            matches!(classify(&failed(&output)), Outcome::Failed(reason) if reason.contains("pre-pull commit failed") && reason.contains("rolled back"))
+        );
     }
 
     #[test]

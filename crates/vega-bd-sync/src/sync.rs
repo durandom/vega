@@ -452,6 +452,24 @@ mod tests {
     }
 
     #[test]
+    fn declined_cells_reach_log_and_status() {
+        let p = project();
+        let mut s = State::default();
+        let reason = "notes recovery declined [issue-1: notes, status; issue-2: title]; operator resolution required";
+        let mut f = Fake {
+            pull: vec![Outcome::Conflict(reason.into())],
+            ..Fake::default()
+        };
+        let mut events = Vec::new();
+        step(1000, &p, &mut s, &mut f, &mut events);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Log(message) if message.contains(reason))));
+        let (_, problem) = store::row(&p, &s, 1000);
+        assert!(problem.unwrap().contains(reason));
+    }
+
+    #[test]
     fn conflict_stops_until_resumed() {
         let mut p = project();
         let mut s = State::default();
