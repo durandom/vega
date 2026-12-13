@@ -1,0 +1,2 @@
+# False positive: mod test compares a shared() key name (vega.mux.inventory.v1), not a secret.
+f905635d3c10c975d70602bc648de6219dbcc06f:scripts/herdr-app-mods.test.mjs:generic-api-key:164
