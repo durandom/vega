@@ -16,15 +16,33 @@ use crate::skills::{self, Skill};
 /// Live facts joined at view time.
 #[derive(Default)]
 pub struct Live {
-    pub panes: Vec<(String, String)>,
+    /// None means the inventory failed or a live terminal has no known location.
+    pub panes: Option<Vec<(String, String)>>,
     pub installs: Vec<(String, String)>,
 }
 
+const UNKNOWN: &str = "live state unknown: retain checkouts; cleanup suggestions withheld until live inventory is available.\n";
+
 impl Live {
+    fn notice(&self) -> &str {
+        if self.panes.is_none() {
+            UNKNOWN
+        } else {
+            ""
+        }
+    }
+    fn pane_label(&self, entries: &[Entry], e: &Entry) -> String {
+        if self.panes.is_none() {
+            "live state unknown".into()
+        } else {
+            dash(&self.panes_of(entries, e).join(" "))
+        }
+    }
     /// Panes working in `e` (and not in a deeper checkout inside it).
     pub fn panes_of(&self, entries: &[Entry], e: &Entry) -> Vec<String> {
         self.panes
             .iter()
+            .flatten()
             .filter(|(cwd, _)| live::owner(entries, cwd).is_some_and(|o| o.path == e.path))
             .map(|(_, p)| p.clone())
             .collect()
@@ -112,6 +130,7 @@ pub fn done_worktrees<'a>(idx: &'a Index, live: &Live) -> Vec<&'a Entry> {
                 && e.dirty == 0
                 && !e.slow
                 && e.ahead == 0
+                && live.panes.is_some()
                 && live.panes_of(&idx.entries, e).is_empty()
         })
         .collect()
@@ -132,6 +151,7 @@ pub fn home(idx: &Index, live: &Live, host: &str, now: i64) -> String {
     let merged_branches: usize = es.iter().map(|e| e.merged_branches.len()).sum();
     let roots: Vec<String> = idx.roots.iter().map(|r| collapse_home(r)).collect();
     let mut o = String::new();
+    o += live.notice();
     o += &format!("host: {host}\n");
     o += &format!("roots: {}\n", cell(&roots.join(":")));
     o += &format!(
@@ -264,15 +284,16 @@ pub fn found(
     host: &str,
     hosts: &[Host],
 ) -> String {
-    let mut o = format!(
+    let mut o = live.notice().to_string();
+    o += &format!(
         "checkouts[{}]{{host,path,kind,branch,dirty,ahead,behind,touched,remote,pane,installed}}:\n",
         hits.len()
     );
     for e in hits {
         let (panes, inst) = if e.host.is_some() {
-            (Vec::new(), Vec::new())
+            ("-".to_string(), Vec::new())
         } else {
-            (live.panes_of(entries, e), live.installs_of(entries, e))
+            (live.pane_label(entries, e), live.installs_of(entries, e))
         };
         o += &format!(
             "  {},{},{},{},{},{},{},{},{},{},{}\n",
@@ -285,7 +306,7 @@ pub fn found(
             e.behind,
             age(now - e.touched),
             cell(remote_of(e)),
-            cell(&dash(&panes.join(" "))),
+            cell(&panes),
             cell(&dash(&inst.join(" ")))
         );
     }
@@ -374,7 +395,7 @@ pub fn list(
         Filter::Dups => "clones sharing a remote".to_string(),
     };
     if rows.is_empty() {
-        return format!("{what}: none\n");
+        return format!("{}{what}: none\n", live.notice());
     }
     let shown = if limit == 0 {
         rows.len()
@@ -387,7 +408,8 @@ pub fn list(
         Filter::Stale(m) => Some(m),
         _ => None,
     };
-    let mut o = format!(
+    let mut o = live.notice().to_string();
+    o += &format!(
         "{}[{}]{{host,path,kind,branch,dirty,ahead,behind,touched,remote,pane{}}}:\n",
         what.replace(' ', "_"),
         rows.len(),
@@ -399,9 +421,9 @@ pub fn list(
     );
     for e in &rows[..shown] {
         let panes = if e.host.is_some() {
-            Vec::new()
+            "-".to_string()
         } else {
-            live.panes_of(es, e)
+            live.pane_label(es, e)
         };
         let since = stale_months.map_or(String::new(), |m| {
             let dirty = idx
@@ -421,7 +443,7 @@ pub fn list(
             e.behind,
             age(now - e.touched),
             cell(remote_of(e)),
-            cell(&dash(&panes.join(" ")))
+            cell(&panes)
         );
     }
     if shown < rows.len() {
@@ -453,6 +475,21 @@ pub fn history(events: &[history::Event], now: i64) -> String {
 }
 
 pub fn report(idx: &Index, live: &Live, months: i64, limit: usize, now: i64) -> String {
+    if live.panes.is_none() {
+        let hits: Vec<_> = idx
+            .entries
+            .iter()
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect();
+        return found(
+            &idx.entries,
+            &hits,
+            live,
+            now,
+            &vega_herdr::state::post_host(),
+            &[],
+        );
+    }
     let es = &idx.entries;
     let take = |n: usize| if limit == 0 { n } else { limit.min(n) };
     let more = |o: &mut String, n: usize, shown: usize| {
@@ -610,7 +647,7 @@ pub fn report(idx: &Index, live: &Live, months: i64, limit: usize, now: i64) -> 
         }
         more(&mut o, slow.len(), n);
     }
-    o += "notes: merged = reachable from the default branch as of the last fetch; squash-merged branches show as gone only after a fetch --prune. Panes are not checked (no hc inventory yet): an agent may still work in a listed worktree.\n";
+    o += "notes: merged = reachable from the default branch as of the last fetch; squash-merged branches show as gone only after a fetch --prune. Live terminal locations were checked for worktrees; recheck live state before cleanup.\n";
     o
 }
 

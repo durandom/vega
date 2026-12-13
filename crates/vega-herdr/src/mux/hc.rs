@@ -125,6 +125,26 @@ pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
     })
 }
 
+/// Retired TUI records are stale; other unknown live rows make cleanup unsafe.
+fn cleanup_terminals(v: &Value) -> Result<Vec<Terminal>, Failure> {
+    v["terminals"]
+        .as_array()
+        .ok_or_else(|| bad("terminal.list has no terminals array"))?
+        .iter()
+        .filter(|t| {
+            let original = t["address"].as_str().unwrap_or("");
+            let address = original.strip_prefix("herdr:").unwrap_or(original);
+            let id = address.rsplit_once('/').map_or(address, |(_, id)| id);
+            let retired = crate::pane::is_legacy_pane_id(id)
+                || id
+                    .split_once(':')
+                    .is_some_and(|(_, id)| crate::pane::is_legacy_pane_id(id));
+            !retired && (t["state"] == "live" || TerminalId::parse(original).is_some())
+        })
+        .map(terminal)
+        .collect()
+}
+
 fn caller(p: &mut Value) {
     if let Ok(id) = std::env::var("HC_TERMINAL_ID") {
         if !id.is_empty() {
@@ -209,8 +229,13 @@ impl Mux for Hc {
             .as_array()
             .ok_or_else(|| bad("terminal.list has no terminals array"))?
             .iter()
+            // Retired or unknown backend rows are stale, not a broken UI inventory.
+            .filter(|t| t["address"].as_str().and_then(TerminalId::parse).is_some())
             .map(terminal)
             .collect()
+    }
+    fn list_for_cleanup(&self) -> Result<Vec<Terminal>, Failure> {
+        cleanup_terminals(&crate::hc::terminal_list()?)
     }
     fn get(&self, id: &TerminalId) -> Result<Terminal, Failure> {
         terminal(&call("terminal.get", json!({"terminal":id.address()}))?)

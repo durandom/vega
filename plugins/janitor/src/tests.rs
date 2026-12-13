@@ -8,6 +8,13 @@ use crate::index;
 use crate::scan::Kind;
 use crate::views::{self, Filter, Live, Scope};
 
+fn no_terminals() -> Live {
+    Live {
+        panes: Some(Vec::new()),
+        installs: Vec::new(),
+    }
+}
+
 #[test]
 fn guide_meets_the_skill_contract() {
     vega_plugin::assert_guide(crate::SKILL, "janitor");
@@ -132,7 +139,7 @@ fn scans_finds_and_reports() {
     assert!(views::find(&idx.entries, "nothing-like-this").is_empty());
 
     let now = index::now();
-    let live = Live::default();
+    let live = no_terminals();
     let dups = views::dups(&idx.entries);
     let lanista_dups = dups
         .values()
@@ -149,7 +156,7 @@ fn scans_finds_and_reports() {
 
     // A pane working in the merged worktree keeps it out of the report.
     let busy = Live {
-        panes: vec![(p("a/lanista.done/src"), "w1:p1".into())],
+        panes: Some(vec![(p("a/lanista.done/src"), "w1:p1".into())]),
         installs: vec![(p("b4arena/lanista/refs-x"), "uv refs".into())],
     };
     assert!(views::done_worktrees(&idx, &busy).is_empty());
@@ -418,7 +425,7 @@ fn other_hosts_rows_come_from_peer_files() {
     let out = views::found(
         &idx.entries,
         &hits,
-        &Live::default(),
+        &no_terminals(),
         index::now(),
         "here",
         &idx.hosts,
@@ -432,9 +439,9 @@ fn other_hosts_rows_come_from_peer_files() {
         "{out}"
     );
     assert!(out.contains("\n  here,"), "{out}");
-    let list = views::list(&idx, &Live::default(), Filter::All, 0, index::now(), "here");
+    let list = views::list(&idx, &no_terminals(), Filter::All, 0, index::now(), "here");
     assert!(list.contains("peerhost,~/src/durandom/lanista"), "{list}");
-    let report = views::report(&idx, &Live::default(), 6, 0, index::now());
+    let report = views::report(&idx, &no_terminals(), 6, 0, index::now());
     assert!(!report.contains("peerhost"), "report stays local");
 
     // The file is gone (the host's key left the registry): so are its rows.
@@ -545,11 +552,43 @@ fn history_records_changes_and_vanished_checkouts() {
     }
     let list = views::list(
         &idx,
-        &Live::default(),
+        &no_terminals(),
         Filter::Stale(6),
         0,
         index::now(),
         "here",
     );
     assert!(list.contains(",stale_since,last_dirty}"), "{list}");
+}
+
+#[test]
+fn unknown_live_state_keeps_read_views_and_withholds_cleanup_commands() {
+    let (_tmp, root, cache) = tree();
+    let idx = index::rescan(std::slice::from_ref(&root), &cache).unwrap();
+    let live = Live::default();
+    let now = index::now();
+    let hits = views::find(&idx.entries, "lanista");
+    assert!(!hits.is_empty());
+    let views = [
+        views::home(&idx, &live, "here", now),
+        views::list(&idx, &live, Filter::All, 0, now, "here"),
+        views::found(&idx.entries, &hits, &live, now, "here", &[]),
+        views::report(&idx, &live, 6, 0, now),
+    ];
+    for view in &views {
+        assert!(view.contains("live state unknown"), "{view}");
+        assert!(view.contains("checkouts"), "{view}");
+    }
+    let report = &views[3];
+    assert!(report.contains("lanista.done"), "{report}");
+    for command in [
+        "worktree prune",
+        "worktree remove",
+        "branch -d",
+        "trash ",
+        "keep one",
+    ] {
+        assert!(!report.contains(command), "{report}");
+    }
+    assert!(views::done_worktrees(&idx, &live).is_empty());
 }

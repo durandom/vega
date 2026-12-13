@@ -93,6 +93,9 @@ fn live_inventory_is_complete_single_host_and_preserves_unknown_cwd() {
         "t8": {"address":"t8","state":"live","name":"shell","cwd":link},
         "t9": {"address":"t9","state":"live","name":"unknown","cwd":"/no/such/live-cwd"},
         "t10": {"address":"t10","state":"finished","name":"old"},
+        "retired": {"address":"w1:p2","state":"live","name":"retired"},
+        "retired-prefixed": {"address":"herdr:w1:p3","state":"live","name":"retired"},
+        "retired-remote": {"address":"herdr:io/w1:p4","state":"live","name":"retired"},
         "io/t11": {"address":"io/t11","state":"live","name":"remote","cwd":"/remote"}
     });
     for row in rows.as_object_mut().unwrap().values_mut() {
@@ -147,6 +150,20 @@ fn live_inventory_errors_never_print_an_empty_or_partial_list() {
     let output = f.cmd().args(["live", "--typo"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn shared_ui_inventory_still_ignores_unparseable_backend_rows() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .env("TEST_LIVE_FAILURE", "row")
+        .args(["ls", "--json"])
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_str(&success(out)).unwrap();
+    assert_eq!(value["terminals"].as_array().unwrap().len(), 1);
+    assert_eq!(value["terminals"][0]["id"]["id"], "t7");
 }
 
 #[test]
