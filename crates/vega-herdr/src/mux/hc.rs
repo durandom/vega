@@ -209,8 +209,6 @@ impl Mux for Hc {
             .as_array()
             .ok_or_else(|| bad("terminal.list has no terminals array"))?
             .iter()
-            // Retired or unknown backend rows are stale, not a broken inventory.
-            .filter(|t| t["address"].as_str().and_then(TerminalId::parse).is_some())
             .map(terminal)
             .collect()
     }

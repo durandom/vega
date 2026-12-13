@@ -60,10 +60,14 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    let mut command = Command::new(&path);
+    if name == "janitor" {
+        command.env("JANITOR_TERMINALS_CMD", "vega mux live --json");
+    }
     #[cfg(unix)]
-    let err = Command::new(&path).arg0(&bin).args(args).exec();
+    let err = command.arg0(&bin).args(args).exec();
     #[cfg(windows)]
-    let err = match Command::new(&path).args(args).status() {
+    let err = match command.args(args).status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(err) => err,
     };

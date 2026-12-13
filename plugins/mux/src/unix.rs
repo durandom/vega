@@ -90,6 +90,12 @@ enum Cmd {
     #[command(after_help = "Examples:\n  vega mux kill t7\n  vega mux kill io/t7")]
     Kill { target: String },
 
+    /// Complete live terminal inventory on one host (cleanup contract)
+    #[command(after_help = include_str!("../help/live.md"))]
+    Live {
+        #[arg(long)]
+        json: bool,
+    },
     /// All reachable terminals in the vega data contract
     #[command(after_help = "Examples:\n  vega mux ls --json\n  vega mux ls") ]
     Ls {
@@ -388,6 +394,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
+            if env::args().skip(1).any(|a| a == "live") {
+                let _ = e.print();
+                return ExitCode::from(2);
+            }
             // clap's first paragraph is the message; the rest is usage text.
             let msg = e.to_string();
             let message = msg
@@ -424,6 +434,11 @@ fn main() -> ExitCode {
         print_failure(&f);
         return ExitCode::from(2);
     }
+    let live_command = matches!(cli.cmd, Some(Cmd::Live { .. }));
+    if live_command && cli.all {
+        eprintln!("unsupported_scope: live lists exactly one host; omit --all");
+        return ExitCode::from(2);
+    }
     let _ = vega_herdr::mux::current().and_then(|mux| mux.own());
     let mode_json = matches!(
         cli.cmd,
@@ -431,6 +446,7 @@ fn main() -> ExitCode {
     );
     let result = match cli.cmd {
         None => backend::home(cli.all),
+        Some(Cmd::Live { json }) => vega_herdr::mux::live::print(machine(), json),
         Some(Cmd::Ls { json }) => vega_herdr::mux::inventory::print(json),
         Some(Cmd::Run { json, keep, name, cwd, meta, argv }) =>
             vega_herdr::mux::inventory::run(json, keep, name, cwd, meta, argv, machine().map(str::to_owned)),
@@ -569,7 +585,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
-            if mode_json {
+            if live_command {
+                eprintln!("{}: {}; {}", f.code, f.message, f.hint);
+            } else if mode_json {
                 vega_herdr::print_failure_json(&f);
             } else {
                 print_failure(&f);

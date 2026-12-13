@@ -5,10 +5,10 @@ description: Lists, inspects, messages and spawns other coding agents in hc term
 
 # vega mux
 
-Help: `--help`.
-
 - `vega mux [--all]` lists agents in your hc space.
   Targets: a name, `t7`, `hc:t7` or `hc:machine/t7`.
+- `live --json [--machine <host>]`: cleanup inventory, shells included.
+  Errors: non-zero/empty stdout. Null cwd: retain. `live --help`.
 - `ls --json`: terminals and snapshot path; `run --json`/`kill` manage programs.
 - `vega mux show <target>`: status, parent, bead, tier/model/effort/reason and output.
   `transcript <target> [--last|--since N|--count]`: session log.
@@ -27,11 +27,9 @@ Help: `--help`.
   `vega post done` wakes the parent. Inbox-only targets ask the user.
 - `--worktree <branch> --base <ref>` uses worktrunk and a local app space;
   without an app, the tab uses the worktree cwd.
-  Explicit split/workspace placement is unsupported; use tabs or worktrees.
 - `vega mux close <target>` closes the agent; then `wt remove <branch>`.
   `dismiss <child>` drops a headed child's waiting hand the user handled (on the parent's host).
   `reopen <target>` resumes local Claude/Codex spawns; keep their cwd.
-  hc sessions are captured by child calls.
 - Remote: `--machine <label>`, spawn needs `--cwd`. Fleet: `hc machine ls`.
   The hc machine name must equal its registry host: `send machine/t7 "<text>"`
   needs no --host; `vega config infra --fleet` diagnoses names.
