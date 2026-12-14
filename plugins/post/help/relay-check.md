@@ -10,7 +10,8 @@ Exit 0 when all supported checks pass; exit 1 names every failed check.
 --json emits one object with ok, checks [{name, ok, detail}], and omitted.
 No services are started or restarted. No terminal receives input.
 Delivery reports "not supported" for old vegads, local/quiesced mode or inbox-only
-hosts. Those skips appear in omitted and do not fail the check.
+hosts, and "not ready" while a just started vegad sets up its workers (up to 180 s;
+after that it fails). Those skips appear in omitted and do not fail the check.
 
 The login_service information reports provisioning and loaded starter state.
 It does not affect the health verdict; installation takes effect at next login.

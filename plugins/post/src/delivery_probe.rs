@@ -2,12 +2,16 @@
 use async_nats::{header::NATS_EXPECTED_STREAM, Client, HeaderMap, Message};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vega_api::ApiError;
 
 const WAIT: Duration = Duration::from_secs(4);
+// Worker startup between subscribing and the first loop turn can take a minute
+// under load. A probe in that window says "not ready"; after it, it is a failure.
+const STARTUP: Duration = Duration::from_secs(180);
 // A stream name cannot contain '*', so no stream can accept this publication.
 const NO_STREAM: &str = "*";
 static CURRENT: Mutex<Option<Weak<Loopback>>> = Mutex::new(None);
@@ -16,6 +20,8 @@ pub struct Loopback {
     client: Client,
     host: String,
     can_publish: bool,
+    attached: Instant,
+    serving: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
@@ -25,6 +31,8 @@ pub fn attach(client: Client, host: &str, can_publish: bool) -> Arc<Loopback> {
         client,
         host: host.into(),
         can_publish,
+        attached: Instant::now(),
+        serving: AtomicBool::new(false),
         pending: Mutex::new(HashMap::new()),
     });
     *CURRENT.lock().unwrap() = Some(Arc::downgrade(&active));
@@ -87,6 +95,25 @@ impl Loopback {
         )
     }
 
+    /// The delivery loop calls this each turn, before it waits for mail.
+    pub fn serving(&self) {
+        self.serving.store(true, Ordering::Relaxed);
+    }
+
+    /// `Some(reply)` while the loop has not served its first turn.
+    fn starting(&self, grace: Duration) -> Option<Result<Value, ApiError>> {
+        if self.serving.load(Ordering::Relaxed) {
+            return None;
+        }
+        let age = self.attached.elapsed();
+        Some(if age < grace {
+            Ok(json!({"supported":false,"detail":format!(
+                "not ready: delivery loop is starting ({} s since broker setup)", age.as_secs())}))
+        } else {
+            Err(error("delivery_not_ready", "delivery loop did not start within 180 s"))
+        })
+    }
+
     /// Called first on the real delivery subscription, before any mail handling.
     pub fn seen(&self, msg: &Message) -> bool {
         let Some(pane) = msg.subject.split('.').nth(3) else {
@@ -126,6 +153,9 @@ pub async fn run() -> Result<Value, ApiError> {
         return Ok(
             json!({"supported":false,"detail":"not supported: inbox-only host cannot publish a loopback"}),
         );
+    }
+    if let Some(reply) = active.starting(STARTUP) {
+        return reply;
     }
     active.probe(WAIT).await
 }
@@ -204,6 +234,15 @@ mod tests {
             client.flush().await.unwrap();
             provisioner.flush().await.unwrap();
             let active = attach(client.clone(), "testhost", true);
+            // Before the loop's first turn: not ready inside the window, a failure after it.
+            let early = active.starting(Duration::from_secs(60)).unwrap().unwrap();
+            assert_eq!(early["supported"], false);
+            assert!(early["detail"].as_str().unwrap().starts_with("not ready: "));
+            let late = active.starting(Duration::ZERO).unwrap().unwrap_err();
+            assert_eq!(late.code, "delivery_not_ready");
+            assert_eq!(run().await.unwrap()["supported"], false);
+            active.serving();
+            assert!(active.starting(Duration::ZERO).is_none());
             let path = dir.path().join("vegad.sock");
             let _api = crate::api::start_model_server(
                 &path,

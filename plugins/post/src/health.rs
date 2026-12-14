@@ -159,6 +159,7 @@ fn delivery() -> Probe<String> {
         })?;
     match (result["supported"].as_bool(), result["detail"].as_str()) {
         (Some(true), Some(detail)) => Ok(detail.into()),
+        (Some(false), Some(detail)) if detail.starts_with("not ready: ") => Ok(detail.into()),
         (Some(false), Some(detail)) => Ok(format!(
             "not supported: {}",
             detail.strip_prefix("not supported: ").unwrap_or(detail)
@@ -213,7 +214,7 @@ fn report() -> Report {
     let omitted = delivery
         .as_ref()
         .ok()
-        .filter(|detail| detail.starts_with("not supported:"))
+        .filter(|detail| detail.starts_with("not supported:") || detail.starts_with("not ready:"))
         .map(|detail| vec![format!("delivery: {detail}")])
         .unwrap_or_default();
     let checks = vec![

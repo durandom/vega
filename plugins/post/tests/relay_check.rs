@@ -280,11 +280,22 @@ fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let out = f.run(&["--json"]);
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(out.status.success(), "{report}");
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["omitted"], json!([]));
+    // "watching" is logged before the loop's first turn. Until then the check
+    // passes with delivery "not ready" in omitted; it never fails on a starting vegad.
+    let (out, report) = loop {
+        let out = f.run(&["--json"]);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success(), "{report}");
+        assert_eq!(report["ok"], true);
+        if report["omitted"] == json!([]) {
+            break (out, report);
+        }
+        let omitted = report["omitted"][0].as_str().unwrap();
+        assert!(omitted.starts_with("delivery: not ready: "), "{report}");
+        assert!(Instant::now() < until, "{report}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(out.status.success());
     assert!(report["checks"]
         .as_array()
         .unwrap()

@@ -239,6 +239,12 @@ keeps old vegads safe. Local/quiesced delivery and inbox-only hosts also report
 "not supported". These skips appear in `omitted` and do not fail the report.
 A supported probe that fails or times out fails the delivery check.
 
+Between the inbox subscription and the first turn of the delivery loop, vegad starts
+its workers; under load that took about a minute on proteus (2026-12-14). A probe in
+that window is not published: it reports "not ready" in `omitted`, so the check at
+the end of an install does not fail on a restarting vegad. A loop that has not served
+a turn 180 s after broker setup fails the check with `delivery_not_ready`.
+
 The API uses the active relay's broker connection to publish exactly one core
 message to `vega.inbox.<host>._vega_probe_<nonce>.<host>`. This has the same broker,
 connection, host ACL and subject shape as real mail. The real inbox subscription

@@ -2402,6 +2402,7 @@ async fn serve(
                 upgrade_if_due(upgrade, lock, quiet, &d, &sup, &ci_unsent);
             }
             slow("loop", started);
+            delivery_probe.serving();
             tokio::select! {
                 msg = sub.next() => {
                     let Some(msg) = msg else { break };
