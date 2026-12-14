@@ -153,7 +153,8 @@ mod native {
                     .append(true)
                     .open(env::var("FAKE_SENDS").unwrap())
                     .unwrap();
-                writeln!(f, "{}", req["params"]).unwrap();
+                f.write_all(format!("{}\n", req["params"]).as_bytes())
+                    .unwrap();
                 json!({"turn":0,"status":state["status"],"started":true})
             }
             other => panic!("unexpected fake method {other}"),
@@ -362,6 +363,26 @@ mod native {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    fn sent_requests(path: &Path) -> Vec<Value> {
+        // A concurrent append can expose a JSON fragment, even before its text
+        // field is written. Only the terminating newline commits a request.
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).expect("complete fake hc request"))
+            .collect()
+    }
+    fn request_log_regression(path: &Path) {
+        use std::io::Write;
+        let mut writer = fs::File::create(path).unwrap();
+        writer.write_all(b"{\"terminal\":\"t4\"").unwrap();
+        assert!(sent_requests(path).is_empty());
+        writer.write_all(b",\"text\":\"[vega-post]\"}").unwrap();
+        assert!(sent_requests(path).is_empty());
+        writer.write_all(b"\n").unwrap();
+        assert_eq!(sent_requests(path)[0]["text"], "[vega-post]");
+    }
     fn relay_suite(
         win: &Host,
         peer: &Host,
@@ -374,19 +395,16 @@ mod native {
         let state = win.root.join("hc-state.json");
         let sends = win.root.join("sends.jsonl");
         let set = |status: &str, screen: &str| {
+            let tmp = state.with_extension("tmp");
             fs::write(
-                &state,
+                &tmp,
                 json!({"status":status,"screen":format!("────────\n{screen}\n────────\n  status")})
                     .to_string(),
             )
-            .unwrap()
+            .unwrap();
+            vega_herdr::platform::replace(&tmp, &state).unwrap();
         };
-        let lines = || {
-            fs::read_to_string(&sends)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
+        let lines = || sent_requests(&sends).len();
         set("blocked", "❯ ");
         peer.run(
             &["send", "--host", win.host, "t4", "worker blocked mail"],
@@ -441,7 +459,7 @@ mod native {
         assert_eq!(lines(), 0, "draft waits");
         set("idle", "❯ ");
         wait_for(|| lines() == 1);
-        let sent = fs::read_to_string(&sends).unwrap();
+        let sent = sent_requests(&sends)[0].to_string();
         assert!(sent.contains("[vega-post]"));
         assert!(sent.contains(" inbox"));
         assert!(!sent.contains("worker blocked mail"));
@@ -613,6 +631,7 @@ mod native {
     pub fn suite() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
+        request_log_regression(&root.join("partial-send.jsonl"));
         let bin = root.join("fake bin");
         fs::create_dir_all(&bin).unwrap();
         fs::copy(
@@ -627,6 +646,20 @@ mod native {
             .port();
         let url = format!("nats://127.0.0.1:{port}");
         let sidebar = Host::make(&root, "sidebar-test", &bin, &url);
+        // Enrollment commits its local record before connecting. Interrupt it
+        // at the offline broker so this worker tests broker outage, rather than
+        // repeatedly failing to read identity-native/enrollment.json.
+        let enrollment = output(
+            sidebar.cmd(&["identity", "enroll", "--checkout", "."], "t4"),
+            false,
+        );
+        assert!(
+            sidebar
+                .root
+                .join("local/vega/identity-native/enrollment.json")
+                .is_file(),
+            "{enrollment}"
+        );
         // The broker is still offline. Only this test's foreground worker and fake
         // core are used, including when running this case alone on a live host.
         let labels = sidebar.root.join("labels.jsonl");
