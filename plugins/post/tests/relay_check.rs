@@ -178,10 +178,50 @@ fn healthy_and_known_local_mode_pass() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("checks[5]{name,ok,detail}:"));
+    assert!(text.contains("login_service:"));
     for name in ["vegad", "version", "broker", "mux", "inventory"] {
         assert!(text.contains(&format!("  {name},true,")), "{text}");
     }
     assert!(text.contains("\"local (no broker configured:"));
+}
+
+#[test]
+fn login_service_is_information_and_does_not_change_the_health_verdict() {
+    let f = Fixture::new();
+    assert_eq!(f.check(&[])["login_service"]["state"], "not installed");
+    let h = f.home.path();
+    for manager in ["launchctl", "systemctl"] {
+        script(
+            &h.join("bin").join(manager),
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nActiveState=active\\nstate = not running\\n'\n",
+        );
+    }
+    let path = if cfg!(target_os = "macos") {
+        h.join("Library/LaunchAgents/vega.vegad-start.plist")
+    } else {
+        h.join("config/systemd/user/vega-vegad-start.service")
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "fixture service").unwrap();
+    if cfg!(target_os = "linux") {
+        let link = path
+            .parent()
+            .unwrap()
+            .join("default.target.wants/vega-vegad-start.service");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&path, link).unwrap();
+    }
+    let report = f.check(&[]);
+    assert_eq!(report["login_service"]["state"], "installed");
+    assert_eq!(report["login_service"]["loaded"], true);
+    assert_eq!(
+        report["login_service"]["runtime"],
+        if cfg!(target_os = "macos") {
+            "not running"
+        } else {
+            "active"
+        }
+    );
 }
 #[test]
 fn stopped_and_missing_or_wrong_pid_status_fail() {

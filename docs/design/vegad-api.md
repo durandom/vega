@@ -194,6 +194,11 @@ Found in vega-105f.5 and vega-105f.8, to keep:
 
 Each step is one bead under vega-105f, lands alone and has a switch with a way back.
 
+Login startup (vega-105f.14) is a separate switch: `vega post relay install`
+configures next login without touching the current daemon. `vega post relay uninstall`
+removes future startup and keeps that daemon and its identity pin. Verify pid and
+host are unchanged after install, then check health after the next planned login.
+
 1. **Health check.** A command that reports whether vegad runs, the inventory is fresh and a test delivery
    arrives; run after every landing. Reads files first, `health` later. No switch needed.
 2. **Endpoint.** Socket, `hello`, `health`, `inventory.get`, `inventory.watch`, `vega api call|watch`,

@@ -45,7 +45,7 @@ hc/herdr-app and the legacy herdr TUI are alternative terminal interfaces.
 | `vega` | required | `vega` on PATH | every `vega <plugin>` call | `mise run install-cli`; put `~/.local/bin` on PATH |
 | `agent` | required | one of `~/.claude`, `~/.codex`, `~/.pi/agent` | the coding agents vega runs and configures | install Claude Code, Codex or pi and start it once |
 | `hc` | optional | `hc` on PATH | hc terminals, agent labels and the herdr-app backend | https://github.com/herdrdev/herdr-core |
-| `vegad-start` | optional | no old login job file (problem if present) | no vegad login job; herdr-app and the TUI start vegad | `vega post relay install` removes it; `vega post relay status` for runtime state |
+| `vegad-start` | optional | login service file installed | vegad starts at login without an app | `vega post relay install`; `vega post relay status` for runtime state |
 | `herdr-app` | optional | `herdr-app` on PATH | vega-sidebar sidebar and vega-inbox decisions | install herdr-app, then `vega config apply herdr-app` |
 | `python3` | optional | `python3` on PATH | herdr-app badge reader and layout maintenance | the OS package manager |
 | `herdr` | optional | `herdr` on PATH (or `HERDR_BIN_PATH`) | legacy backend: agents in panes | https://github.com/herdrdev/herdr |
@@ -92,13 +92,16 @@ experimental `dev.vega.hc-core` job on ganymede separately.
 
 ### Remote-only hosts
 
-Run `vega post relay install` once on each host. It pins `vegad.env`, links the herdr TUI
-hook when herdr is installed and starts vegad. It installs no login job (vega-0h4c.42) and
-removes one from an earlier version. The app host's herdr-app vega mod starts vegad on itself
-and, via `hc exec`, on every connected hc machine, so a remote-only host (a corp Mac without
-GUI login) needs only `relay install` and a link from the app host. `vega config infra`
-reports an old login job as the `vegad-start` problem; `vega post relay status` reports
-whether the daemon actually runs. Do not run installers from sentinel worktrees.
+Run `vega post relay install` once on each host. It pins `vegad.env` and installs
+a launchd login starter on macOS or a systemd user unit on Linux. It takes effect
+at the next login (Linux: next user-manager start), without changing a running
+vegad. herdr-app is optional; its existing starter remains a fallback. macOS
+LaunchAgents need GUI login; use explicit `relay start` for SSH-only operation.
+Linux hosts needing boot before login can configure user lingering separately;
+install never enables it. `vega config infra` reports the service file;
+`vega post relay status` reports daemon and starter state. Way back:
+`vega post relay uninstall` removes future startup and leaves vegad and its pins
+intact. Do not run installers from sentinel worktrees.
 
 When the OS hostname differs from the registry host, explicitly pin the registry
 identity at install: `VEGA_POST_HOST=io vega post relay install` on WSL named

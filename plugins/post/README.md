@@ -9,10 +9,12 @@ Agent mail through a NATS broker, also across machines. A message is stored in t
 target pane; vegad, the relay on each host, types a one-line pointer into the pane and the target pulls its mail.
 This keeps long messages out of busy panes and lets agents on different machines talk.
 
-`vega post relay install` pins `vegad.env`; it writes
-no login job and removes one from an earlier version (vega-0h4c.42). The herdr-app vega mod
-starts vegad on its host and, through `hc exec`, on connected hc machines. `relay status`
-shows a leftover login job; `vega config infra` flags it. hc machine/SSH retains core ownership.
+`vega post relay install` pins `vegad.env` and installs a login starter (launchd
+on macOS, systemd user unit on Linux). It takes effect at next login and leaves a
+running daemon unchanged. No app is needed; the herdr-app mod stays as a fallback.
+`relay status` reports service and daemon state. Way back: `relay uninstall`
+removes future login startup, leaving vegad and its pins intact. hc machine/SSH
+retains core ownership. macOS needs GUI login; Linux lingering is opt-in.
 See [Lifecycle](../../docs/design/vegad.md#lifecycle-vega-lhc54).
 
 On native Windows, `vega-post.exe relay start` starts the minimal local hc pointer

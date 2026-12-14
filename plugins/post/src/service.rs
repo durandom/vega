@@ -4,8 +4,8 @@
 //!
 //! vegad runs detached in its own session and outlives its starter. The
 //! herdr-app vega mod runs the idempotent starter (`relay start`) on its host
-//! and, via `hc exec`, on connected hc machines. No login job exists
-//! (vega-0h4c.42); `relay install` removes an old one.
+//! and, via `hc exec`, on connected hc machines. A login service also runs
+//! the idempotent starter. Installation only configures the next login.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use vega_herdr::{cell, collapse_home, Failure};
+use vega_herdr::{collapse_home, Failure};
 
 use crate::host;
 
@@ -38,6 +38,20 @@ const PINNED_ENV: [&str; 4] = [
 /// Env of the starting terminal that vegad must not inherit.
 fn terminal_env(key: &str) -> bool {
     key.starts_with("HC_")
+        || key.starts_with("REX_")
+        || key.starts_with("HERDR_")
+        || matches!(
+            key,
+            "TERM"
+                | "TERM_PROGRAM"
+                | "TERM_SESSION_ID"
+                | "TMUX"
+                | "TMUX_PANE"
+                | "STY"
+                | "WINDOWID"
+                | "VEGA_PANE"
+                | "VEGA_PARENT"
+        )
 }
 
 /// The lock's fd, passed across exec by an upgrading vegad.
@@ -201,7 +215,13 @@ static API_BROKER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new(
 pub fn api_broker() -> String {
     API_BROKER
         .lock()
-        .map(|s| if s.is_empty() { "starting".into() } else { s.clone() })
+        .map(|s| {
+            if s.is_empty() {
+                "starting".into()
+            } else {
+                s.clone()
+            }
+        })
         .unwrap_or_else(|_| "unknown".into())
 }
 
@@ -539,7 +559,7 @@ pub fn start() -> Result<(), Failure> {
         println!(
             "relay: {}",
             if kickstart(u) {
-                "started (legacy unit; `vega post relay install` migrates)"
+                "started (legacy supervisor; arrange migration during planned downtime)"
             } else {
                 "start failed (legacy unit); see `vega post relay status`"
             }
@@ -586,7 +606,9 @@ pub fn stop() -> Result<(), Failure> {
     terminate(&pid)?;
     println!("relay: stopped (pid {pid})");
     if legacy_unit().is_some() {
-        println!("help: a legacy unit restarts it; `vega post relay install` migrates");
+        println!(
+            "help: a legacy supervisor restarts it; arrange migration during planned downtime"
+        );
     }
     Ok(())
 }
@@ -674,7 +696,8 @@ fn run(cmd: &str, args: &[&str]) -> (bool, String) {
 }
 
 fn uid() -> String {
-    run("id", &["-u"]).1
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }.to_string()
 }
 
 fn kickstart(m: Manager) -> bool {
@@ -692,28 +715,6 @@ fn kickstart(m: Manager) -> bool {
         }
         Manager::Systemd => run("systemctl", &["--user", "start", UNIT]).0,
     }
-}
-
-/// Stops and removes a legacy unit (its relay exits with it). Returns the
-/// removed path.
-fn remove_legacy_unit() -> Result<Option<PathBuf>, Failure> {
-    let Some(m) = legacy_unit() else {
-        return Ok(None);
-    };
-    let unit = unit_path(m)?;
-    match m {
-        Manager::Launchd => {
-            let _ = run("launchctl", &["bootout", &format!("gui/{}/{LABEL}", uid())]);
-        }
-        Manager::Systemd => {
-            let _ = run("systemctl", &["--user", "disable", "--now", UNIT]);
-        }
-    }
-    fs::remove_file(&unit).map_err(|e| io_err(&unit, e))?;
-    if m == Manager::Systemd {
-        let _ = run("systemctl", &["--user", "daemon-reload"]);
-    }
-    Ok(Some(unit))
 }
 
 /// The installed binary (the one updates replace) and the env to pin.
@@ -743,15 +744,16 @@ fn plan() -> Result<Plan, Failure> {
             "install vega first (`mise run install`), then run `vega post relay install`",
         ));
     }
-    let mut env: Vec<(String, String)> = PINNED_ENV
-        .iter()
-        .filter_map(|k| {
-            env::var(k)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(|v| (k.to_string(), v))
-        })
-        .collect();
+    let mut env = read_env_file();
+    for (key, value) in PINNED_ENV.iter().filter_map(|k| {
+        env::var(k)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| (k.to_string(), v))
+    }) {
+        env.retain(|(k, _)| k != &key);
+        env.push((key, value));
+    }
     // Always pin the resolved identity, including an existing vegad.env pin.
     env.retain(|(k, _)| k != "VEGA_POST_HOST");
     env.push(("VEGA_POST_HOST".into(), host()));
@@ -771,74 +773,190 @@ fn write_env_file(env: &[(String, String)]) -> Result<PathBuf, Failure> {
     Ok(p)
 }
 
-// vega-0h4c.25 installed a login job that ran `relay start`. It is gone (vega-0h4c.42): the
-// herdr-app vega mod starts vegad on this host and on connected hc machines. These helpers only
-// find and remove a job left by an earlier `relay install`.
+// Login services run the detached starter once. Never supervise vegad: self-exec
+// retains its pid and lock. Neither install nor uninstall touches that process.
 fn login_path(m: Manager) -> Result<PathBuf, Failure> {
-    let old = unit_path(m)?;
-    Ok(old.with_file_name(match m {
+    Ok(unit_path(m)?.with_file_name(match m {
         Manager::Launchd => format!("{LOGIN_LABEL}.plist"),
         Manager::Systemd => LOGIN_UNIT.into(),
     }))
 }
 
-/// Removes the old login job; returns its path if there was one.
-fn remove_login() -> Result<Option<PathBuf>, Failure> {
-    let Some(m) = manager() else {
-        return Ok(None);
-    };
-    remove_login_for(m)
+fn login_link(path: &Path) -> PathBuf {
+    path.parent()
+        .unwrap()
+        .join("default.target.wants")
+        .join(LOGIN_UNIT)
 }
 
-fn remove_login_for(m: Manager) -> Result<Option<PathBuf>, Failure> {
-    let path = login_path(m)?;
-    if !path.exists() {
-        return Ok(None);
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn systemd_quote(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+            .replace('$', "$$")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+    )
+}
+
+fn login_argv(p: &Plan) -> Result<Vec<String>, Failure> {
+    // env -i also clears terminal selectors imported into the user manager after
+    // installation, including future HC_/REX_ variables. No shell is involved.
+    let mut argv = vec!["/usr/bin/env".into(), "-i".into()];
+    let home = home()?;
+    argv.push(format!("HOME={}", home.display()));
+    argv.push(format!(
+        "PATH={}",
+        daemon_path(&p.exe, &env::var("PATH").unwrap_or_default())
+    ));
+    for (key, fallback) in [
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+        ("XDG_STATE_HOME", home.join(".local/state")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+    ] {
+        let value = env::var(key)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| fallback.display().to_string());
+        argv.push(format!("{key}={value}"));
     }
-    let result = match m {
+    let runtime = env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty());
+    if let Some(runtime) = runtime {
+        argv.push(format!("XDG_RUNTIME_DIR={runtime}"));
+    }
+    argv.push(format!("VEGA_POST_HOST={}", host()));
+    argv.extend([p.exe.display().to_string(), "relay".into(), "start".into()]);
+    Ok(argv)
+}
+
+fn login_body(m: Manager, argv: &[String]) -> String {
+    match m {
         Manager::Launchd => {
-            let service = format!("gui/{}/{LOGIN_LABEL}", uid());
-            if run("launchctl", &["print", &service]).0 {
-                run("launchctl", &["bootout", &service])
-            } else {
-                (true, String::new())
-            }
+            let args = argv
+                .iter()
+                .map(|a| format!("<string>{}</string>", xml(a)))
+                .collect::<String>();
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>{LOGIN_LABEL}</string><key>ProgramArguments</key><array>{args}</array><key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>\n")
         }
-        Manager::Systemd => run("systemctl", &["--user", "disable", "--now", LOGIN_UNIT]),
-    };
-    if !result.0 {
-        return Err(Failure::new(
-            "login_service",
-            result.1,
-            "retry vega post relay uninstall in a logged-in user session",
-        ));
+        Manager::Systemd => {
+            let args = argv
+                .iter()
+                .map(|a| systemd_quote(a))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("[Unit]\nDescription=Start vegad at user login\n[Service]\nType=oneshot\nRemainAfterExit=yes\nKillMode=process\nExecStart={args}\n[Install]\nWantedBy=default.target\n")
+        }
     }
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
-    if m == Manager::Systemd {
-        let _ = run("systemctl", &["--user", "daemon-reload"]);
-    }
-    Ok(Some(path))
 }
 
-/// What `relay install` says about the old login job: the line, and whether it is a warning.
-fn login_removal_report(r: Result<Option<PathBuf>, Failure>) -> (Option<String>, bool) {
-    match r {
-        Ok(Some(job)) => (
-            Some(format!(
-                "login_service: {} (removed; vegad starts from the herdr-app vega mod)",
-                collapse_home(&job.display().to_string())
-            )),
-            false,
-        ),
-        Ok(None) => (None, false),
-        Err(e) => (
-            Some(format!(
-                "warning: old login job not removed: {} ({})",
-                e.message, e.hint
-            )),
-            true,
-        ),
+fn install_login_for(m: Manager, p: &Plan) -> Result<PathBuf, Failure> {
+    let path = login_path(m)?;
+    let body = login_body(m, &login_argv(p)?);
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| io_err(&path, e))?;
+    if fs::read_to_string(&path).ok().as_deref() != Some(&body) {
+        fs::write(&path, body).map_err(|e| io_err(&path, e))?;
     }
+    if m == Manager::Systemd {
+        // Offline enable: no bus, daemon-reload or --now. This also works before
+        // the first login. The user manager reads it on its next start.
+        let link = login_link(&path);
+        fs::create_dir_all(link.parent().unwrap()).map_err(|e| io_err(&link, e))?;
+        let target = Path::new("..").join(LOGIN_UNIT);
+        if fs::read_link(&link).ok().as_deref() != Some(&target) {
+            if fs::symlink_metadata(&link).is_ok() {
+                fs::remove_file(&link).map_err(|e| io_err(&link, e))?;
+            }
+            std::os::unix::fs::symlink(target, &link).map_err(|e| io_err(&link, e))?;
+        }
+    }
+    Ok(path)
+}
+
+fn remove_login_for(m: Manager) -> Result<(), Failure> {
+    let path = login_path(m)?;
+    // Deliberately leave a loaded one-shot job until logout. Bootout/disable
+    // --now could signal descendants from an older service definition.
+    if m == Manager::Systemd {
+        remove_if_present(&login_link(&path))?;
+    }
+    remove_if_present(&path)
+}
+
+fn remove_if_present(path: &Path) -> Result<(), Failure> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(path, e)),
+    }
+}
+
+fn login_state_for(m: Manager) -> Result<Value, Failure> {
+    let path = login_path(m)?;
+    let installed = path.is_file();
+    let enabled = installed
+        && (m == Manager::Launchd
+            || fs::canonicalize(login_link(&path)).ok() == fs::canonicalize(&path).ok());
+    let (program, args) = match m {
+        Manager::Launchd => (
+            "launchctl",
+            vec!["print".into(), format!("gui/{}/{LOGIN_LABEL}", uid())],
+        ),
+        Manager::Systemd => (
+            "systemctl",
+            vec![
+                "--user".into(),
+                "show".into(),
+                "--property=LoadState".into(),
+                "--property=ActiveState".into(),
+                LOGIN_UNIT.into(),
+            ],
+        ),
+    };
+    let output = if installed {
+        vega_herdr::output_within(Command::new(program).args(args), Duration::from_millis(300))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let loaded = output.as_ref().map(|o| {
+        o.status.success()
+            && !String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|line| line == "LoadState=not-found")
+    });
+    let runtime = output
+        .as_ref()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix(if m == Manager::Systemd {
+                        "ActiveState="
+                    } else {
+                        "state = "
+                    })
+                    .map(String::from)
+            })
+        });
+    Ok(json!({
+        "manager": if m == Manager::Launchd { "launchd" } else { "systemd-user" },
+        "path": collapse_home(&path.display().to_string()),
+        "state": if enabled { "installed" } else if installed { "disabled" } else { "not installed" },
+        "loaded": loaded,
+        "runtime": runtime,
+        "activation": "next login (Linux: next user-manager start)",
+    }))
 }
 
 /// Verification is advisory: a first host or an offline/local installation must
@@ -875,63 +993,48 @@ fn host_warning(resolved: &str, known: bool) -> Option<String> {
     })
 }
 
-/// `relay install`: migrates from a launchd / systemd unit, pins the env
-/// and starts vegad. Idempotent.
+/// Configure the next login only. Never activate, stop or restart a daemon.
 pub fn install() -> Result<(), Failure> {
     let p = plan()?;
+    let m = manager().ok_or_else(|| {
+        Failure::new(
+            "unsupported_os",
+            "no login service for this OS",
+            "use vega post relay start",
+        )
+    })?;
+    if legacy_unit().is_some() {
+        return Err(Failure::new(
+            "legacy_unit",
+            "an old supervising unit is installed; left unchanged",
+            "arrange its removal during planned downtime before `vega post relay install`",
+        ));
+    }
     if let Some(warning) = install_host_warning()? {
         eprintln!("warning: {warning}");
     }
-    if let Some(unit) = remove_legacy_unit()? {
-        println!(
-            "legacy_unit: {} (stopped, removed)",
-            collapse_home(&unit.display().to_string())
-        );
-        wait_lock_free(Duration::from_secs(5));
-    }
     let envf = write_env_file(&p.env)?;
-    load_env_file();
-    let exe = p.exe.display().to_string();
-    println!("exe: {}", collapse_home(&exe));
+    let login = install_login_for(m, &p)?;
+    println!("exe: {}", collapse_home(&p.exe.display().to_string()));
     println!("env: {}", collapse_home(&envf.display().to_string()));
-    for (k, v) in &p.env {
-        println!("  {k}={}", cell(v));
-    }
+    println!(
+        "login_service: {} (installed; takes effect at next login; Linux: next user-manager start)",
+        collapse_home(&login.display().to_string())
+    );
     match lock_holder() {
-        Some(pid) => println!("relay: running (pid {pid})"),
-        None => start_exe(&p.exe)?,
+        Some(pid) => println!("relay: running (pid {pid}); unchanged"),
+        None => println!("relay: stopped; unchanged"),
     }
-    // Migration: a login job from before vega-0h4c.42 is removed; failing to do so only warns.
-    match login_removal_report(remove_login()) {
-        (line, false) => line.iter().for_each(|l| println!("{l}")),
-        (line, true) => line.iter().for_each(|l| eprintln!("{l}")),
-    }
-    println!("help: vega post relay status");
+    println!("help: vega post relay status; way back: vega post relay uninstall");
     Ok(())
 }
 
-/// `relay uninstall`: stops vegad, removes a legacy unit and the env file.
+/// Remove future login startup. Keep the running daemon and its identity pin.
 pub fn uninstall() -> Result<(), Failure> {
-    load_env_file();
-    remove_login()?;
-    if let Some(unit) = remove_legacy_unit()? {
-        println!(
-            "legacy_unit: {} (removed)",
-            collapse_home(&unit.display().to_string())
-        );
+    if let Some(m) = manager() {
+        remove_login_for(m)?;
     }
-    match lock_holder() {
-        Some(pid) => {
-            terminate(&pid)?;
-            println!("relay: stopped (pid {pid})");
-        }
-        None => println!("relay: not running"),
-    }
-    if let Ok(p) = env_file() {
-        if fs::remove_file(&p).is_ok() {
-            println!("env: {} (removed)", collapse_home(&p.display().to_string()));
-        }
-    }
+    println!("login_service: removed (running vegad and pinned env unchanged; loaded starter expires at logout)");
     Ok(())
 }
 
@@ -957,15 +1060,24 @@ fn status_value() -> Result<Value, Failure> {
         "mode": holder.as_ref().and_then(|_| read_mode()),
         "broker": holder.as_ref().and_then(|_| read_broker()),
         "legacy_unit": legacy,
-        "login_service": manager().and_then(|m| login_path(m).ok()).filter(|p| p.is_file()).map(|p| collapse_home(&p.display().to_string())),
+        "login_service": manager().map(login_state_for).transpose()?,
         "log": collapse_home(&log_path()?.display().to_string()),
     }))
 }
 
-/// The `relay status` line for an old login job; none once it is gone.
 fn login_service_line(v: &Value) -> Option<String> {
-    v["login_service"].as_str().map(|job| {
-        format!("login_service: {job} (old login job; `vega post relay install` removes it)")
+    let service = &v["login_service"];
+    service["state"].as_str().map(|state| {
+        format!(
+            "login_service: {state}, {} ({}; loaded: {}; runtime: {}; {})",
+            service["path"].as_str().unwrap_or("-"),
+            service["manager"].as_str().unwrap_or("-"),
+            service["loaded"]
+                .as_bool()
+                .map_or("unknown", |b| if b { "yes" } else { "no" }),
+            service["runtime"].as_str().unwrap_or("unknown"),
+            service["activation"].as_str().unwrap_or("-"),
+        )
     })
 }
 
@@ -995,7 +1107,7 @@ pub fn status(as_json: bool) -> Result<(), Failure> {
         println!("vegad: stopped");
     }
     if let Some(u) = v["legacy_unit"].as_str() {
-        println!("legacy_unit: {u} (installed; `vega post relay install` migrates)");
+        println!("legacy_unit: {u} (installed; arrange migration during planned downtime)");
     }
     if let Some(line) = login_service_line(&v) {
         println!("{line}");
@@ -1018,7 +1130,7 @@ pub fn status(as_json: bool) -> Result<(), Failure> {
     if v["running"].as_bool() != Some(true) {
         println!("help: vega post relay start");
     } else if s("binary") == "stale" {
-        println!("help: the binary was replaced; vegad re-execs within seconds (a relay from before self-exec: `vega post relay install`)");
+        println!("help: the binary was replaced; vegad re-execs within seconds; a relay from before self-exec needs a planned restart");
     }
     Ok(())
 }
@@ -1026,6 +1138,145 @@ pub fn status(as_json: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_formats_keep_starter_detached_and_escape_arguments() {
+        let args = vec![
+            "/usr/bin/env".into(),
+            "-i".into(),
+            "PATH=/A & B/$tools/%bin".into(),
+            "/A & B/vega-post".into(),
+            "relay".into(),
+            "start".into(),
+        ];
+        let mac = login_body(Manager::Launchd, &args);
+        assert!(mac.contains("<string>/A &amp; B/vega-post</string>"));
+        assert!(mac.contains("<key>RunAtLoad</key><true/>"));
+        assert!(mac.contains("<key>AbandonProcessGroup</key><true/>"));
+        assert!(!mac.contains("KeepAlive"));
+        let linux = login_body(Manager::Systemd, &args);
+        assert!(linux.contains("Type=oneshot\nRemainAfterExit=yes\nKillMode=process\n"));
+        assert!(linux.contains("\"PATH=/A & B/$$tools/%%bin\""));
+        assert!(linux.contains("\"/A & B/vega-post\" \"relay\" \"start\""));
+        assert!(!linux.contains("Restart="));
+        assert_eq!(systemd_quote("a%$\"\\b"), "\"a%%$$\\\"\\\\b\"");
+    }
+
+    /// Exercise both platform implementations with no access to the user's manager.
+    #[test]
+    fn login_services_in_scratch_home() {
+        use std::os::unix::fs::PermissionsExt;
+        if env::var_os("VEGA_LOGIN_TEST").is_none() {
+            let d = tempfile::tempdir().unwrap();
+            let bin = d.path().join("bin");
+            fs::create_dir(&bin).unwrap();
+            for name in ["launchctl", "systemctl"] {
+                let path = bin.join(name);
+                fs::write(
+                    &path,
+                    "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ntest -f \"$HOME/loaded\" || exit 1\nprintf 'LoadState=loaded\\nActiveState=active\\nstate = not running\\n'\n",
+                )
+                .unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "service::tests::login_services_in_scratch_home"])
+                .env_clear()
+                .env("VEGA_LOGIN_TEST", "1")
+                .env("HOME", d.path())
+                .env("XDG_CONFIG_HOME", d.path().join("config"))
+                .env("XDG_DATA_HOME", d.path().join("data"))
+                .env("XDG_STATE_HOME", d.path().join("state"))
+                .env("XDG_CACHE_HOME", d.path().join("cache"))
+                .env("XDG_RUNTIME_DIR", d.path().join("run"))
+                .env("PATH", &bin)
+                .env("VEGA_POST_HOST", "fixture-host")
+                .env("HC_TERMINAL_ID", "fixture-terminal")
+                .env("REX_CLIENT_ID", "fixture-client")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = home().unwrap();
+        let exe = root.join("bin/vega-post");
+        fs::write(&exe, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/args\"\n/usr/bin/env > \"$HOME/environment\"\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let p = Plan { exe, env: vec![] };
+        for m in [Manager::Launchd, Manager::Systemd] {
+            let path = install_login_for(m, &p).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            assert_eq!(install_login_for(m, &p).unwrap(), path);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+            // Install/reinstall do not contact either service manager.
+            assert!(!root.join("calls").exists());
+            assert_eq!(login_state_for(m).unwrap()["state"], "installed");
+            assert_eq!(login_state_for(m).unwrap()["loaded"], false);
+            fs::write(root.join("loaded"), "").unwrap();
+            let state = login_state_for(m).unwrap();
+            assert_eq!(state["loaded"], true);
+            assert_eq!(
+                state["runtime"],
+                if m == Manager::Launchd {
+                    "not running"
+                } else {
+                    "active"
+                }
+            );
+            fs::remove_file(root.join("loaded")).unwrap();
+            if m == Manager::Systemd {
+                fs::remove_file(login_link(&path)).unwrap();
+                assert_eq!(login_state_for(m).unwrap()["state"], "disabled");
+                install_login_for(m, &p).unwrap();
+            }
+            fs::remove_file(root.join("calls")).unwrap();
+            remove_login_for(m).unwrap();
+            remove_login_for(m).unwrap();
+            assert!(!path.exists());
+            assert!(!root.join("calls").exists());
+            assert_eq!(login_state_for(m).unwrap()["state"], "not installed");
+            assert!(!root.join("calls").exists());
+        }
+        // Execute exactly the service argv against a fake starter. env -i clears
+        // selectors dynamically, even if the manager inherited them after install.
+        let argv = login_argv(&p).unwrap();
+        assert!(Command::new(&argv[0])
+            .args(&argv[1..])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            fs::read_to_string(root.join("args")).unwrap(),
+            "relay start\n"
+        );
+        let vars = fs::read_to_string(root.join("environment")).unwrap();
+        for name in [
+            "HOME",
+            "PATH",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+            "VEGA_POST_HOST",
+        ] {
+            assert!(
+                vars.lines()
+                    .any(|line| line.starts_with(&format!("{name}="))),
+                "{vars}"
+            );
+        }
+        assert!(vars.contains("VEGA_POST_HOST=fixture-host\n"));
+        assert!(!vars.contains("HC_TERMINAL_ID="));
+        assert!(!vars.contains("REX_CLIENT_ID="));
+    }
 
     #[test]
     fn install_identity_checks_registry_and_preserves_wsl_pin() {
@@ -1134,112 +1385,6 @@ mod tests {
         assert!(warning.contains("io-wsl"));
         assert!(warning.contains("VEGA_POST_HOST=<registry-host> vega post relay install"));
         assert!(host_warning("io", true).is_none());
-    }
-
-    /// `relay install` writes no login job and removes one from vega-0h4c.25. The fake managers
-    /// run in a subprocess so HOME and PATH stay private to the test.
-    #[test]
-    fn old_login_jobs_are_removed_and_never_written() {
-        use std::os::unix::fs::PermissionsExt;
-        if env::var_os("VEGA_LOGIN_TEST").is_none() {
-            let d = tempfile::tempdir().unwrap();
-            let bin = d.path().join("bin");
-            fs::create_dir(&bin).unwrap();
-            for (name, body) in [
-                ("id", "echo 123"),
-                (
-                    "launchctl",
-                    r#"echo "$*" >> "$HOME/calls"
-case "$1" in print) test -f "$HOME/loaded" ;; bootout) test -z "$FAIL_BOOTOUT" && /bin/rm -f "$HOME/loaded" ;; esac"#,
-                ),
-                ("systemctl", r#"echo "$*" >> "$HOME/calls""#),
-            ] {
-                let p = bin.join(name);
-                fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-                fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            std::os::unix::fs::symlink(env::current_exe().unwrap(), bin.join("vega-post")).unwrap();
-            let status = Command::new(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "service::tests::old_login_jobs_are_removed_and_never_written",
-                ])
-                .env("VEGA_LOGIN_TEST", "1")
-                .env("HOME", d.path())
-                .env("XDG_DATA_HOME", d.path().join("data"))
-                .env("XDG_CONFIG_HOME", d.path().join("config"))
-                .env("XDG_STATE_HOME", d.path().join("state"))
-                .env("PATH", &bin)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let calls = || fs::read_to_string(home().unwrap().join("calls")).unwrap_or_default();
-        // relay status names an old job of this OS's manager with the removal hint, and drops
-        // the line once the job is gone.
-        let ours = login_path(manager().expect("launchd or systemd")).unwrap();
-        fs::create_dir_all(ours.parent().unwrap()).unwrap();
-        fs::write(&ours, "old job").unwrap();
-        let line = login_service_line(&status_value().unwrap()).expect("old job reported");
-        assert!(line.starts_with("login_service: "), "{line}");
-        assert!(
-            line.ends_with("(old login job; `vega post relay install` removes it)"),
-            "{line}"
-        );
-        fs::remove_file(&ours).unwrap();
-        assert_eq!(login_service_line(&status_value().unwrap()), None);
-        let mac = login_path(Manager::Launchd).unwrap();
-        fs::create_dir_all(mac.parent().unwrap()).unwrap();
-        fs::write(&mac, "old job").unwrap();
-        fs::write(home().unwrap().join("loaded"), "").unwrap();
-        assert_eq!(
-            remove_login_for(Manager::Launchd).unwrap(),
-            Some(mac.clone())
-        );
-        assert!(!mac.exists());
-        assert!(calls().contains("bootout gui/123/vega.vegad-start"));
-        assert_eq!(
-            remove_login_for(Manager::Launchd).unwrap(),
-            None,
-            "idempotent"
-        );
-        let linux = login_path(Manager::Systemd).unwrap();
-        fs::create_dir_all(linux.parent().unwrap()).unwrap();
-        fs::write(&linux, "old unit").unwrap();
-        assert_eq!(
-            remove_login_for(Manager::Systemd).unwrap(),
-            Some(linux.clone())
-        );
-        assert!(!linux.exists());
-        assert!(calls().contains("--user disable --now vega-vegad-start.service"));
-        // A job that cannot be unloaded only warns during install and stays for repair.
-        fs::write(&mac, "old job").unwrap();
-        fs::write(home().unwrap().join("loaded"), "").unwrap();
-        // This subprocess is the only reader/writer of its environment.
-        unsafe {
-            env::set_var("FAIL_BOOTOUT", "yes");
-        }
-        let (line, warning) = login_removal_report(remove_login_for(Manager::Launchd));
-        assert!(
-            warning
-                && line
-                    .unwrap()
-                    .starts_with("warning: old login job not removed")
-        );
-        assert!(mac.exists());
-        let (line, _) = login_removal_report(Err(Failure::new("x", "boom", "run: fix it")));
-        assert!(line.unwrap().ends_with("boom (run: fix it)"));
-        let (line, warning) = login_removal_report(Ok(Some(mac.clone())));
-        assert!(!warning && line.unwrap().contains("removed"));
-        unsafe {
-            env::remove_var("FAIL_BOOTOUT");
-        }
-        fs::remove_file(&mac).unwrap();
-        // Real planning writes no job.
-        let planned = plan().expect("planning must work");
-        assert!(planned.env.contains(&("VEGA_POST_HOST".into(), host())));
-        assert!(!mac.exists() && !linux.exists());
     }
 
     fn scratch(name: &str) -> PathBuf {

@@ -39,6 +39,7 @@ struct Report {
     ok: bool,
     checks: Vec<Check>,
     omitted: [&'static str; 1],
+    login_service: Value,
 }
 
 // Start independent reads together; a stuck file or helper cannot hold the check open.
@@ -173,6 +174,10 @@ fn report() -> Report {
         ok: checks.iter().all(|c| c.ok),
         checks,
         omitted: [DELIVERY],
+        login_service: status
+            .as_ref()
+            .map(|v| v["login_service"].clone())
+            .unwrap_or(Value::Null),
     }
 }
 
@@ -182,6 +187,7 @@ pub fn run(json: bool) -> ExitCode {
         println!("{}", serde_json::to_string(&report).expect("health JSON"));
     } else {
         println!("healthy: {}", report.ok);
+        println!("login_service: {}", report.login_service);
         println!("checks[{}]{{name,ok,detail}}:", report.checks.len());
         for c in &report.checks {
             println!(

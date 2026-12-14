@@ -51,6 +51,10 @@ as its first implementation, is in [mux-decoupling](mux-decoupling.md).
    start, when a machine turns connected, then every five minutes (a failed start retries after
    one minute and shows in the status line after three failures). `relay install` writes no login
    job and removes one left by an earlier install.
+   Superseded for vegad (Slayer, 2026-12-13, vega-105f.14): login startup is independent
+   of herdr-app. `relay install` writes a deferred launchd/systemd user starter;
+   `relay uninstall` removes future startup without stopping vegad. The mod stays
+   as a fallback until vega-105f.26. hc-core ownership is unchanged. See vegad Lifecycle.
    Amended (Slayer, 2026-11-06, vega-0h4c.13): slice 0 found that a mod no layout shows never runs
    `init()`. The vega mod is therefore a small, always visible vega status element. The Slayer chose
    a **vega-owned clone** of main: `config/herdr-app/layouts/vega.json`, unit `herdr-app.layouts`.

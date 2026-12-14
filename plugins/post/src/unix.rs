@@ -101,7 +101,7 @@ use vega_herdr::{cell, collapse_home, local_time, print_failure, Failure};
     bin_name = "vega post",
     disable_version_flag = true,
     about = "Agent mail over a NATS JetStream broker (spike)",
-    after_help = "Broker: VEGA_NATS_URL, else ~/.config/vega/nats.url (first line), else unconfigured; local dev: nats://127.0.0.1:4222.\nKey: VEGA_NATS_NKEY (default $XDG_CONFIG_HOME/vega/nats.nk if it exists, else no auth).\n\nExamples:\n  vega post                                   # broker, my pane, unread count\n  vega post send t7 \"ping\"                     # the target's relay types a pointer\n  vega post send --host ganymede t7 \"ping\"\n  vega post inbox                             # read and ack my mail\n  vega post log --since 1d                    # archive, newest first\n  vega post relay start                       # vegad, one per machine (started by the herdr-app mod)\n  vega post relay install                     # once per machine: pinned env (removes an old login job)"
+    after_help = "Broker: VEGA_NATS_URL, else ~/.config/vega/nats.url (first line), else unconfigured; local dev: nats://127.0.0.1:4222.\nKey: VEGA_NATS_NKEY (default $XDG_CONFIG_HOME/vega/nats.nk if it exists, else no auth).\n\nExamples:\n  vega post                                   # broker, my pane, unread count\n  vega post send t7 \"ping\"                     # the target's relay types a pointer\n  vega post send --host ganymede t7 \"ping\"\n  vega post inbox                             # read and ack my mail\n  vega post log --since 1d                    # archive, newest first\n  vega post relay start                       # vegad, one per machine (started at login)\n  vega post relay install                     # once per machine: pinned env and login service"
 )]
 struct Cli {
     /// Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)
@@ -284,7 +284,7 @@ enum Cmd {
     /// Watch this machine's inboxes and type a pointer into each target pane
     #[command(
         args_conflicts_with_subcommands = true,
-        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: hc event stream, else `terminal.list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe herdr-app mod (locally and on hc machines) starts it. It outlives the UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs (the app mod does this)\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay check          # bounded read-only health checks, nonzero on failure\n  vega post relay install        # once per machine: pinned env\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
+        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: hc event stream, else `terminal.list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe login service starts it; the herdr-app mod remains a fallback. It outlives the UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay check          # bounded read-only health checks, nonzero on failure\n  vega post relay install        # once per machine: login service\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
     )]
     Relay {
         /// Notify pending mail now, whatever the agent status, then exit
@@ -381,14 +381,14 @@ enum RelayAction {
     Start,
     /// Stop the running relay (SIGTERM to the lock holder)
     Stop,
-    /// Once per machine: pinned env and start; drops an old login job (idempotent)
+    /// Configure pinned env and login startup; running vegad is unchanged (idempotent)
     #[command(
         after_help = include_str!("../help/relay-install.md")
     )]
     Install,
-    /// Stop the relay, remove any old login job, legacy unit and env file
+    /// Remove login startup; running vegad and pinned env stay unchanged
     Uninstall,
-    /// Show whether vegad runs: pid, version, binary current or stale, delivery mode, last log lines
+    /// Show daemon and login service state, version, delivery mode and log tail
     Status {
         /// One JSON object (UI consumers read it)
         #[arg(long)]

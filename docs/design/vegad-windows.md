@@ -4,6 +4,16 @@ Extend the Windows worker behind `vega-post.exe relay serve` (vega-nic.28.21).
 The user-state lock serializes foreground, scheduled and app-initiated starts.
 One worker retains ownership of delivery state and io-win registry keys.
 
+## Login service scope (vega-105f.14)
+
+The launchd/systemd login installer and non-disruptive uninstall in this change
+apply to Unix only. Windows keeps its native relay lifecycle. The native starter
+already uses a temporary limited interactive scheduled task to escape the caller's
+job; that demand task is not a persistent logon task. No Windows code changes here.
+Provisioning a persistent Windows logon starter and the full native daemon remain
+under vega-nic.28.21. Desktop hc-core startup and session-0 pipe access remain under
+vega-4hyn and vega-upe6. This change neither starts nor reconfigures the core.
+
 ## Worker inventory
 
 | Unix daemon responsibility | Windows disposition |

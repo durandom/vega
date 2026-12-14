@@ -151,10 +151,10 @@ pub fn mode(seen: Option<u32>, newest: u32) -> Mode {
     }
 }
 
-/// Whether `relay install` ran: its pinned `vegad.env` exists (every install writes it).
-/// There is no login job (vega-0h4c.42).
+/// Whether the pinned environment and login service are installed.
 pub fn vegad_installed(env: &Env) -> bool {
     env.state.join("vega/vegad.env").is_file()
+        && vega_config::infra::vegad_login_path(env).is_file()
 }
 
 /// The home view's vegad line (docs/design/vegad.md, Local mode): install it
@@ -165,11 +165,11 @@ pub fn vegad_line(installed: bool, broker: bool) -> String {
                  relay, registry, beads sync and ci verdict mail stay off";
     match (installed, broker) {
         (false, false) => format!(
-            "vegad: not installed; run vega post relay install (once per host; herdr-app starts it; {local})"
+            "vegad: not installed; run vega post relay install (once per host; starts at login; herdr-app optional; {local})"
         ),
-        (false, true) => "vegad: not installed; run vega post relay install (once per host; herdr-app starts it)".into(),
-        (true, false) => format!("vegad: installed; {local}"),
-        (true, true) => "vegad: installed".into(),
+        (false, true) => "vegad: not installed; run vega post relay install (once per host; starts at login; herdr-app optional)".into(),
+        (true, false) => format!("vegad: login service installed; {local}"),
+        (true, true) => "vegad: login service installed".into(),
     }
 }
 

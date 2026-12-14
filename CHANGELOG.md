@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 328 · 2026-12-14
+
+- migration: `vega post relay install` now installs vegad login startup on macOS and
+  Linux, independently of herdr-app. It configures the next login without changing
+  a running daemon. Linux needs the next user-manager start; lingering is opt-in.
+  Way back: `vega post relay uninstall` removes future startup and preserves vegad
+  and its pinned env. macOS automatic startup requires GUI login. `relay status`,
+  `relay check`, `vega onboard` and `vega config infra` report the login service.
+
 ## 327 · 2026-12-09
 
 - migration: The legacy herdr TUI backend is removed; vega drives hc and herdr-app only.

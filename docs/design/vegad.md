@@ -66,8 +66,8 @@ main path.
 
 ## Shape
 
-`vegad` is the existing `vega post relay` service, grown up. One per machine. herdr starts it, it
-upgrades itself in place, and the herdr-app mod starts it locally and on connected hc machines (see Lifecycle).
+`vegad` is the existing `vega post relay` service, grown up. One per machine. A login service
+starts it independently of any app, and it upgrades itself in place (see Lifecycle).
 
 On Silverblue the binaries are built in a toolbox (newer glibc) but herdr's startup hook runs on the
 host, where they fail with `GLIBC_x not found`. `relay install` detects a toolbox
@@ -210,32 +210,51 @@ The socket client uses socket2 for a portable connect deadline on Unix sockets.
 
 ## Lifecycle (vega-lhc.54)
 
-vegad needs starting, not supervising. herdr and the real-home herdr-app can start it;
-it upgrades itself in place. No login job starts it (amendment vega-0h4c.42; the LaunchAgent and
-systemd unit of vega-0h4c.25 are gone, and a corp Mac without GUI login could not load one). The
-app host owns startup, like the hc core: the herdr-app vega mod runs `vega-post relay start`
-locally (real default homes only) and, through `hc exec --on <machine>`, on every connected hc
-machine: at start, when a machine turns connected, then every five minutes. The Unix starter checks
-for `$HOME/.local/bin/vega-post` before executing it through `sh -c`, so that host's `vegad.env` pin
-(for example `VEGA_POST_HOST=io` on WSL `io-wsl`) applies: `relay start` loads `vegad.env` before
-it takes the lock. A failed start retries after one minute; the status line shows
-`hc <machine> vegad start failed` after three failures in a row, and nothing blocks the UI.
-On native Windows, Git sh identifies its platform via `uname -s`. This signal or hc's
-explicit missing-sh error selects direct `vega-post.exe relay start` through the desktop core.
-A missing Unix installation (preflight marker and exit 77) or missing native executable
-logs `not provisioned` once per episode and retries after five minutes or reconnection.
-Other launch errors count towards the failure threshold.
-The lock arbitrates simultaneous starts. `relay stop` on a machine holds at most five minutes
-while the app host runs; on the app host itself it holds until the next app start, herdr hook or explicit relay start.
+vegad needs starting, not supervising. `vega post relay install` writes a login starter:
+`~/Library/LaunchAgents/vega.vegad-start.plist` on macOS, or
+`$XDG_CONFIG_HOME/systemd/user/vega-vegad-start.service` on Linux. Both run the
+idempotent `vega-post relay start`, which detaches vegad. launchd uses RunAtLoad
+and AbandonProcessGroup. systemd uses Type=oneshot, RemainAfterExit and
+KillMode=process. Neither supervises vegad or competes with its self-exec upgrade.
+The existing host lock arbitrates simultaneous app, explicit and login starts.
 
-`relay install` pins `vegad.env`, links the herdr TUI hook and starts vegad. It writes no login
-job and removes `vega.vegad-start.plist` / `vega-vegad-start.service` left by an earlier install
-(`relay uninstall` removes them too). `relay status` shows `login_service` only while such an old
-job exists; `vega config infra` reports it as the `vegad-start` problem row.
+Install only writes files and enables the Linux unit with a default.target.wants
+symlink. It never bootstraps, starts, stops, restarts or signals vegad. The service
+takes effect at the next login; Linux needs the next user-manager start if another
+session or lingering keeps that manager alive. Reinstall repairs the definition and
+link. An old supervising vega.post-relay unit causes a failure before any writes;
+arrange its removal separately during planned downtime. hc-core and Rex services
+are never installed or reconfigured here.
 
-A host with no app (no herdr-app, no TUI) and no hc machine link has no starter: run
-`vega post relay start` by hand. Live check after landing: no login job on proteus, ganymede and
-io; puck gets `relay install` and its vegad starts from the app host.
+The starter uses `/usr/bin/env -i` with pinned HOME, PATH (installed binaries first,
+no agent shims), XDG config/data/state/cache directories, runtime directory when set,
+and resolved VEGA_POST_HOST. It cannot inherit terminal identity or server selectors
+from a terminal or user manager. Broker and Dolt settings remain in `vegad.env`.
+Without XDG_RUNTIME_DIR, the local API keeps its normal state-directory fallback.
+
+`relay status` and `--json` report provisioning and loaded starter state separately
+from the daemon lock. A missing manager or query timeout leaves loaded state unknown.
+`relay check` includes that service information without making it a health requirement.
+`vega onboard` and `vega config infra` show login-service installation.
+
+Switch: `vega post relay install`. Way back: `vega post relay uninstall` removes
+future login startup, leaving vegad and its identity pin unchanged. A loaded one-shot
+starter expires at logout. Explicit `relay start` is available for immediate startup.
+macOS automatic LaunchAgent loading requires a GUI login; SSH-only hosts can still
+start vegad explicitly or use the existing app fallback. Linux boot before login
+requires the operator to configure `loginctl enable-linger <user>` separately. Install
+does not enable lingering. With lingering, the user manager reads the service at its
+next start, often the next boot.
+
+The earlier login service was removed by the November decision (vega-0h4c.42),
+including a corp Mac unable to bootstrap a gui/ job. The December 13 decision
+(vega-105f.14) restores independent startup. Deferred installation avoids requiring
+an active login domain or user-manager bus. The GUI-login limit on macOS remains
+explicit; this installer does not claim boot-time or SSH-only automatic startup.
+
+After the first real install, compare the daemon pid and host before and after,
+inspect the service environment, and verify one lock holder, current binary, fresh
+inventory and `relay check` after the next planned login with no app needed.
 
 **What herdr does with a plugin's children** (herdr 0.9.3 source and a live probe, 2026-10-10):
 startup hooks, actions and event hooks are plain child processes of the server (no process group,
@@ -248,29 +267,24 @@ plugin pane is no host either: a PTY, closed by the user, gone after a server re
 
 **Who starts it**
 
-- herdr-app (primary, vega-0h4c.42): the `vega` mod runs `vega-post relay start` on its own host
-  at app start, and through `hc exec` on every connected hc machine (at start, when a machine
-  connects, then every five minutes; that host's `vegad.env` pin applies). Only in the default
-  real home: `HERDR_APP_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` must be unset or resolve to
-  `~/.config/herdr-app`, `~/.config`, `~/.local/state`. Scratch apps never start it; their owner
-  must stop any app/core explicitly started for a probe. There is no login job.
-- herdr: plugin `vega.vegad` (written and linked by `relay install`) runs `vega-post relay start`
-  as its `[[startup]]` hook, at every server start and again on every live handoff.
+- The login service, independently of any app.
+- The herdr-app vega mod remains a fallback until vega-105f.26. It runs the
+  idempotent starter locally at app start and on connected hc machines at start,
+  connection and every five minutes. Its existing real-home guards remain.
 - By hand: `vega post relay start`.
-- Not as a side effect of other commands: a `vega post send` that starts a daemon hides where it
-  runs and with which env. `vega mux send` already falls back to a direct paste.
+- Other CLI commands do not start vegad as a side effect.
 
 `relay start` is idempotent: if the lock is held it prints the pid. Otherwise it spawns
 `vega-post relay` in a new session (setsid), stdin from /dev/null, stdout and stderr appended to
 `$XDG_STATE_HOME/vega/post-relay-<host>.log` (moved to `.log.1` above 10 MB at start), and waits
 up to 3 s for the lock. Env: the starter's, minus pane variables (`HERDR_PANE_ID`, ...) and the
-agent shims on PATH, plus the broker, socket and Dolt values from `vegad.env`
-(`$XDG_STATE_HOME/vega/vegad.env`: `VEGA_NATS_URL`, `VEGA_NATS_NKEY`, `HERDR_SOCKET_PATH`,
+agent shims on PATH, plus the broker, host and Dolt values from `vegad.env`
+(`$XDG_STATE_HOME/vega/vegad.env`: `VEGA_NATS_URL`, `VEGA_NATS_NKEY`, `VEGA_POST_HOST`,
 `DOLT_REMOTE_USER` as `relay install` found them, the values the unit used to pin).
 The child always receives `VEGA_POST_HOST` set to the starter's resolved host: a non-empty
 process override, then the pinned file value, then the short hostname, normalized as in
 [host precedence](../concepts.md). This keeps the starter and child's lock and log names aligned.
-The pinned socket keeps a named herdr session from binding vegad to itself.
+Terminal selectors are removed before the detached child starts.
 
 **One instance**: the existing lock (`post-relay-<host>.lock`). Two racing starts each spawn; the
 loser fails on the lock and exits.
@@ -279,7 +293,7 @@ loser fails on the lock and exits.
 handoff (the old server exits each herdr update) and drop its delivery state each time. Mail,
 commands and the registry do not need herdr; agent status falls back to `herdr agent list` polling
 (one log line per outage, not per poll) and retries the stream, so vegad picks up the next server
-by itself. After a reboot the herdr-app mod or the herdr hook starts vegad; until then mail waits in
+by itself. After a reboot and login the login starter starts vegad; until then mail waits in
 JetStream. The start rescans it.
 
 **Upgrade in place.** vegad records the identity of its executable (device, inode, size, mtime of
@@ -311,13 +325,11 @@ background threads. It never uses a process-wide SIGCHLD ignore or competes with
 their child statuses. Regression tests cover repeated request cycles and live/exited children
 across self-exec (`plugins/post/src/child.rs`).
 
-**Migration.** `relay install` (the user runs it once per host): stops and removes the launchd
-plist / systemd supervising unit if present, writes `vegad.env`, writes and links
-plugin vega.vegad when herdr is installed, starts vegad and removes an old login
-job. herdr is optional. `relay uninstall`: removes any old login job, stops vegad,
-unlinks the plugin, and removes any leftover old supervising unit. Until a host
-is migrated, `relay start` with no relay running kickstarts its old unit as before. A relay from
-before self-exec does not upgrade itself: `relay status` shows it `stale` until `relay install`.
+**Migration.** `relay install` now configures login startup without touching a running
+vegad. `relay uninstall` removes that startup and preserves the daemon and pins.
+A pre-self-exec daemon or old supervising unit requires a separately planned
+migration; installation never stops it automatically. Until that migration,
+`relay start` with no relay running still kickstarts its old unit.
 
 **Install fallback (vega-lhc.122).** The exec waits for a quiet point (no stashed draft, no command
 handler running); on proteus one never came and vegad ran a replaced binary for a day. So

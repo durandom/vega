@@ -56,7 +56,7 @@ pub const COMPONENTS: [Component; 25] = [
     c("vega", Required, "every vega <plugin> call", "mise run install-cli in the vega checkout; put ~/.local/bin on PATH"),
     c("agent", Required, "the coding agents vega runs and configures", "install Claude Code, Codex or pi and start it once"),
     c("cargo-target", Optional, "bounded local Cargo deps directory", "run mise run target-sweep in the vega checkout after builds finish; see docs/design/build-cache.md"),
-    c("vegad-start", Optional, "no old vegad login job (herdr-app starts vegad)", "vega post relay install removes it; runtime status: vega post relay status"),
+    c("vegad-start", Optional, "vegad startup at login without an app", "vega post relay install; runtime status: vega post relay status"),
     c("hc", Optional, "hc terminals, agent labels and the herdr-app backend", "install herdr-core (hc): https://github.com/herdrdev/herdr-core"),
     c("herdr-app", Optional, "vega-sidebar sidebar and vega-inbox decisions; apply the herdr-app config group", "install herdr-app, then vega config apply herdr-app"),
     c("python3", Optional, "herdr-app vega badge file reader and layout maintenance", "install Python 3 with the OS package manager"),
@@ -479,7 +479,7 @@ fn moshi_row(p: &Probe) -> (bool, String) {
     }
 }
 
-/// The old login job of vega-0h4c.25 (no longer installed; `relay install` removes it).
+/// The login starter installed by `vega post relay install`.
 pub fn vegad_login_path(env: &Env) -> PathBuf {
     if cfg!(target_os = "macos") {
         env.home.join("Library/LaunchAgents/vega.vegad-start.plist")
@@ -494,12 +494,15 @@ pub fn check(p: &Probe, ctx: &Ctx) -> Vec<Row> {
         .iter()
         .map(|comp| {
             let (ok, state) = match comp.name {
-                // vega-0h4c.42: no login job any more; one left by an earlier install is a problem.
+                // File presence is provisioning only; relay status reports runtime separately.
                 "vegad-start" => {
                     if vegad_login_path(&p.env).is_file() {
-                        (false, "old login job installed (vega post relay install removes it)".into())
+                        (
+                            true,
+                            "login service installed (runtime: vega post relay status)".into(),
+                        )
                     } else {
-                        (true, "no login job (herdr-app starts vegad; runtime: vega post relay status)".into())
+                        (false, "no login service (vega post relay install)".into())
                     }
                 }
                 "cargo-target" => cargo_target(p.cargo_target.as_deref(), 50_000),
@@ -602,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn old_login_job_is_reported_as_a_leftover() {
+    fn login_service_is_reported_as_installed() {
         let (_d, p, ctx) = setup(&[]);
         let path = if cfg!(target_os = "macos") {
             p.env
@@ -611,10 +614,10 @@ mod tests {
         } else {
             p.env.config.join("systemd/user/vega-vegad-start.service")
         };
-        assert!(row(&check(&p, &ctx), "vegad-start").ok);
+        assert!(!row(&check(&p, &ctx), "vegad-start").ok);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "login job").unwrap();
-        assert!(!row(&check(&p, &ctx), "vegad-start").ok);
+        assert!(row(&check(&p, &ctx), "vegad-start").ok);
     }
 
     fn row<'a>(rows: &'a [Row], name: &str) -> &'a Row {
@@ -712,7 +715,7 @@ mod tests {
     fn bare_home_misses_everything_with_a_next_step() {
         let (_d, p, ctx) = setup(&[]);
         let rows = check(&p, &ctx);
-        assert_eq!(summary(&rows), "required 0/5, optional 3/20");
+        assert_eq!(summary(&rows), "required 0/5, optional 2/20");
         // chezmoi absent is fine: nothing manages vega's targets.
         assert!(row(&rows, "chezmoi").ok);
         for r in rows.iter().filter(|r| !r.ok) {

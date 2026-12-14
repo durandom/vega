@@ -188,9 +188,12 @@ fn vegad_is_recommended_also_without_a_broker() {
     let none = vegad_line(false, false);
     assert!(none.contains("run vega post relay install"), "{none}");
     assert!(none.contains("local mode"), "{none}");
-    assert!(none.contains("herdr-app starts it"), "{none}");
+    assert!(
+        none.contains("starts at login; herdr-app optional"),
+        "{none}"
+    );
     assert!(!vegad_line(false, true).contains("local mode"));
-    assert_eq!(vegad_line(true, true), "vegad: installed");
+    assert_eq!(vegad_line(true, true), "vegad: login service installed");
     assert!(vegad_line(true, false).contains("local mode"));
     let d = tempfile::tempdir().unwrap();
     let env = Env::at(d.path());
@@ -198,6 +201,10 @@ fn vegad_is_recommended_also_without_a_broker() {
     let pinned_env = env.state.join("vega/vegad.env");
     fs::create_dir_all(pinned_env.parent().unwrap()).unwrap();
     fs::write(&pinned_env, "VEGA_POST_HOST=x\n").unwrap();
+    assert!(!vegad_installed(&env));
+    let login = vega_config::infra::vegad_login_path(&env);
+    fs::create_dir_all(login.parent().unwrap()).unwrap();
+    fs::write(login, "login service").unwrap();
     assert!(vegad_installed(&env));
     fs::remove_file(pinned_env).unwrap();
     assert!(!vegad_installed(&env));

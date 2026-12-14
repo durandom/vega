@@ -275,7 +275,12 @@ with no retained record emits Removed directly.
 [vega-105f.14](vega-bead:vega-105f.14) makes `vega post relay install` install the
 Linux systemd user unit or macOS launchd login job. It pins the registry identity and
 service environment. The unit starts one vegad at login, independently of any app.
-A second start is idempotent. Put the matching vega CLI, vegad/relay and required
+Install configures the next login without starting, stopping, restarting or signalling
+an existing daemon. Linux reads the unit on the next user-manager start. The way
+back, `vega post relay uninstall`, removes future startup and preserves the daemon
+and its pins. macOS automatic startup needs GUI login; SSH-only hosts can explicitly
+run `relay start`. Linux lingering for boot before login is opt-in, never enabled
+by the installer. A second start is idempotent. Put the matching vega CLI, vegad/relay and required
 plugins on the service PATH. Install the Rex CLI and a compatible personal Rex server
 for the same OS user. Make its local socket, vega config and state available to the
 service. Configure broker identity and grants for remote mail and peer routing. Install
