@@ -1,13 +1,16 @@
-//! Local read-only endpoint. Its own runtime isolates all client I/O from relay loops.
+//! Local endpoint. Its own runtime isolates all client I/O from relay loops.
+use crate::ui_registry::{self, Connection, Registry};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio_util::codec::{Framed, LinesCodec};
 use vega_api::{ApiError, Health, Hello, Reply, Request, MAX_LINE, METHODS, SCHEMA};
 use vega_herdr::mux::inventory::Published;
@@ -98,11 +101,12 @@ fn bind(path: &Path) -> io::Result<(std::os::unix::net::UnixListener, SocketPath
 }
 
 pub fn start(shared: Published) -> io::Result<Server> {
-    start_at(
+    start_server(
         &vega_api::endpoint()?,
         shared,
         vega_build::version_line!().into(),
         health,
+        true,
     )
 }
 
@@ -113,11 +117,12 @@ fn health() -> (String, Option<u64>, Option<u64>) {
 
 type HealthSource = fn() -> (String, Option<u64>, Option<u64>);
 
-fn start_at(
+fn start_server(
     path: &Path,
     shared: Published,
     version: String,
     health: HealthSource,
+    adapter: bool,
 ) -> io::Result<Server> {
     let (listener, cleanup) = bind(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -138,6 +143,8 @@ fn start_at(
                     version,
                     started: Instant::now(),
                     health,
+                    uis: Arc::new(Registry::new(adapter)),
+                    next_connection: AtomicU64::new(1),
                 });
                 let mut tasks = tokio::task::JoinSet::new();
                 tokio::pin!(stopped);
@@ -177,6 +184,8 @@ struct State {
     version: String,
     started: Instant,
     health: HealthSource,
+    uis: Arc<Registry>,
+    next_connection: AtomicU64,
 }
 
 fn failure(id: Value, code: &str, message: &str, hint: &str) -> Value {
@@ -202,6 +211,15 @@ async fn send(io: &mut Framed<UnixStream, LinesCodec>, value: Value) -> bool {
 
 async fn serve(stream: UnixStream, state: &State) {
     let mut io = Framed::new(stream, LinesCodec::new_with_max_length(MAX_LINE));
+    let connection = Connection {
+        id: state.next_connection.fetch_add(1, Ordering::Relaxed),
+        registry: state.uis.clone(),
+    };
+    let (ui_sender, mut ui_commands) = mpsc::channel::<ui_registry::Command>(16);
+    let mut registered = false;
+    let mut pending = BTreeMap::<u64, ui_registry::Command>::new();
+    let mut next_ui_request = 0u64;
+    let mut requests = tokio::task::JoinSet::new();
     let mut hello = false;
     let mut watch = false;
     let mut last_rev = None;
@@ -211,6 +229,24 @@ async fn serve(stream: UnixStream, state: &State) {
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         tokio::select! {
+            Some(Ok((id, result))) = requests.join_next(), if !requests.is_empty() => {
+                let reply = match result {
+                    Ok(result) => json!({"id":id,"result":result}),
+                    Err(error) => json!({"id":id,"error":error}),
+                };
+                if !send(&mut io, reply).await { return; }
+            }
+            Some(command) = ui_commands.recv(), if registered => {
+                if command.reply.is_closed() { continue; }
+                pending.retain(|_, command| !command.reply.is_closed());
+                if pending.len() >= 16 { continue; }
+                next_ui_request += 1;
+                let mut data = command.params.clone();
+                data["request"] = next_ui_request.into();
+                let event = json!({"event":command.method,"sub":2,"data":data});
+                pending.insert(next_ui_request, command);
+                if !send(&mut io, event).await { return; }
+            }
             request = io.next() => {
                 let line = match request {
                     Some(Ok(line)) => line,
@@ -240,6 +276,51 @@ async fn serve(stream: UnixStream, state: &State) {
                     "hello" => {
                         hello = true;
                         serde_json::to_value(Hello { version: state.version.clone(), schema: SCHEMA, methods: METHODS.iter().map(|s| (*s).into()).collect() }).unwrap()
+                    }
+                    "ui.register" => {
+                        match state.uis.register(connection.id, request.params, ui_sender.clone()) {
+                            Ok(value) => { registered = true; pending.clear(); value },
+                            Err(error) => {
+                                if !send(&mut io, json!({"id":id,"error":error})).await { return; }
+                                continue;
+                            }
+                        }
+                    }
+                    "ui.event" => {
+                        let params = &request.params;
+                        let validation = if let Some(number) = params.get("request") {
+                            match number.as_u64().and_then(|n| pending.get(&n)) {
+                                Some(command) if params["event"] == "done" && command.method != "ui.place"
+                                    || params["event"] == "placed" && command.method == "ui.place" && params["terminal"] == command.params["terminal"]
+                                    || params.get("error").is_some() && params["event"] == "done" => Ok(()),
+                                _ => Err(ui_registry::invalid("request must name a pending event on this connection; place requires placed with the same terminal")),
+                            }
+                        } else { Ok(()) };
+                        let result = validation.and_then(|_| state.uis.event(connection.id, params));
+                        match result {
+                            Ok(value) => {
+                                if let Some(command) = params["request"].as_u64().and_then(|n| pending.remove(&n)) {
+                                    let result = if let Some(error) = params.get("error") {
+                                        serde_json::from_value::<ApiError>(error.clone()).map_or_else(|_| Err(ui_registry::invalid("invalid UI error")), Err)
+                                    } else { Ok(params.clone()) };
+                                    let _ = command.reply.send(result);
+                                }
+                                value
+                            }
+                            Err(error) => {
+                                if !send(&mut io, json!({"id":id,"error":error})).await { return; }
+                                continue;
+                            }
+                        }
+                    }
+                    "ui.toast" | "ui.focus" | "ui.place" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, json!({"id":id,"error":ui_registry::unavailable()})).await { return; }
+                        } else {
+                            let registry = state.uis.clone();
+                            requests.spawn(async move { (id, registry.route(request.method, request.params).await) });
+                        }
+                        continue;
                     }
                     "health" => {
                         let p = state.shared.read();
@@ -281,8 +362,16 @@ async fn serve(stream: UnixStream, state: &State) {
                     let at = partial_since.get_or_insert_with(Instant::now);
                     if at.elapsed() >= Duration::from_secs(5) { return; }
                 }
-                if !watch {
-                    if last_request.elapsed() >= Duration::from_secs(5) { return; }
+                pending.retain(|_, command| !command.reply.is_closed());
+                if !watch && !registered {
+                    if requests.is_empty() && last_request.elapsed() >= Duration::from_secs(5) { return; }
+                    continue;
+                }
+                if registered && !watch {
+                    if last_event.elapsed() >= HEARTBEAT {
+                        if !send(&mut io, json!({"event":"heartbeat","sub":2,"data":{"at":crate::now_ms()}})).await { return; }
+                        last_event = Instant::now();
+                    }
                     continue;
                 }
                 let p = state.shared.read();
@@ -299,6 +388,16 @@ async fn serve(stream: UnixStream, state: &State) {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn start_at(
+    path: &Path,
+    shared: Published,
+    version: String,
+    health: HealthSource,
+) -> io::Result<Server> {
+    start_server(path, shared, version, health, false)
 }
 
 #[cfg(test)]
@@ -654,5 +753,270 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+    fn ui(path: &Path, kind: &str, at: u64) -> vega_api::Client {
+        let mut client = vega_api::Client::connect(path).unwrap();
+        client
+            .call(
+                "ui.register",
+                json!({"kind":kind,"host":"fixture","can":["focus","place","toast"]}),
+            )
+            .unwrap();
+        client
+            .call("ui.event", json!({"event":"human","at":at}))
+            .unwrap();
+        client
+    }
+
+    #[test]
+    fn builtin_adapter_uses_existing_terminals_and_enriches_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("config/herdr-app")).unwrap();
+        let _app =
+            std::os::unix::net::UnixListener::bind(root.join("config/herdr-app/herdr-app.sock"))
+                .unwrap();
+        let hc = include_str!("../../mux/tests/fixtures/hc.py").replace(" method=request['method']", " method=request['method']\n if method=='doc.get':\n  emit({'version':1,'value':{'spaces':[{'id':'s1','folder':'/repo','name':'fixture'}]}});sys.exit(0)");
+        let app = include_str!("../../mux/tests/fixtures/app.py").replace("# Real space.new", "snapshot=json.loads((root/'app-ls.json').read_text())\nsnapshot['spaces'].append({'id':'s2','active':False,'tabs':[]})\n(root/'app-ls.json').write_text(json.dumps(snapshot))\n# Real space.new");
+        for (name, source) in [("hc", hc.as_str()), ("herdr-app", app.as_str())] {
+            fs::write(root.join("bin").join(name), source).unwrap();
+            fs::set_permissions(
+                root.join("bin").join(name),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("app-ls.json"),
+            json!({"spaces":[{"id":"s1","active":true,"tabs":[]}]}).to_string(),
+        )
+        .unwrap();
+        fs::write(root.join("terminals.json"), json!({"t8":{"address":"t8","state":"live","name":"worker","argv":["codex"],"cwd":"/repo","labels":{},"created_ms":0,"screen":"","cols":80,"rows":24}}).to_string()).unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "api::tests::adapter_fixture", "--nocapture"])
+            .env_clear()
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .env("HC_SESSION", "ui-fixture")
+            .env("TEST_PARENT_PID", std::process::id().to_string())
+            .env("VEGA_UI_FIXTURE", "1")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+        assert_eq!(terminals["t8"]["labels"]["herdr.space"], "s2");
+        assert!(fs::read_to_string(root.join("app-calls"))
+            .unwrap()
+            .contains("agent.focus --terminal t8"));
+    }
+
+    #[test]
+    fn adapter_fixture() {
+        if std::env::var_os("VEGA_UI_FIXTURE").is_none() {
+            return;
+        }
+        let path = vega_api::endpoint().unwrap();
+        let _server =
+            start_server(&path, Published::default(), "fixture".into(), healthy, true).unwrap();
+        let mut client = vega_api::Client::connect(&path).unwrap();
+        client.call("ui.focus", json!({"terminal":"t8"})).unwrap();
+        let result = client
+            .call(
+                "ui.place",
+                json!({"terminal":"t8","hint":{"kind":"tab","parent":"t7"}}),
+            )
+            .unwrap();
+        assert_eq!(result["where"]["herdr.space"], "s1");
+        let result = client
+            .call(
+                "ui.place",
+                json!({"terminal":"t8","hint":{"kind":"space","name":"worktree","parent":"t7"}}),
+            )
+            .unwrap();
+        assert_eq!(result["where"]["herdr.space"], "s2");
+        assert_eq!(result["where"]["herdr.tab"], "tb2");
+        let terminals: Value = serde_json::from_slice(
+            &fs::read(PathBuf::from(std::env::var_os("HOME").unwrap()).join("terminals.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            terminals.get("t0").is_none(),
+            "confirmed adoption removes the placeholder"
+        );
+        assert!(client
+            .call("ui.toast", json!({"title":"not supported"}))
+            .is_err());
+        let mut agents = vec![json!({"labels":{"herdr.space":"s1"}})];
+        crate::ui_adapter::enrich(&mut agents);
+        assert_eq!(agents[0]["space_folder"], "/repo");
+        assert_eq!(agents[0]["space_name"], "fixture");
+        fs::remove_file(
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap()
+                .join("herdr-app/herdr-app.sock"),
+        )
+        .unwrap();
+        let error = client
+            .call("ui.focus", json!({"terminal":"t8"}))
+            .unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<ApiError>()
+                .unwrap()
+                .code,
+            "ui_unavailable"
+        );
+    }
+    fn acknowledge(client: &mut vega_api::Client, expected: &str) -> Value {
+        let event = loop {
+            let event = client.event().unwrap();
+            if event.event != "heartbeat" {
+                break event;
+            }
+        };
+        assert_eq!(event.event, expected);
+        let mut params = json!({"event":"done","request":event.data["request"]});
+        if expected == "ui.place" {
+            params["event"] = "placed".into();
+            params["terminal"] = event.data["terminal"].clone();
+            params["where"] = json!({"tab":"fixture"});
+        }
+        client.call("ui.event", params).unwrap();
+        event.data
+    }
+
+    #[test]
+    fn registered_uis_select_latest_human_and_broadcast_toasts() {
+        let (_dir, path, _, _server) = fixture();
+        let mut a = ui(&path, "first", 20);
+        let mut b = ui(&path, "second", 10);
+        // A stale event cannot move a UI's last input time backwards.
+        a.call("ui.event", json!({"event":"human","at":1})).unwrap();
+        let target = path.clone();
+        let focus = std::thread::spawn(move || {
+            vega_api::Client::connect(&target)
+                .unwrap()
+                .call("ui.focus", json!({"terminal":"t7"}))
+                .unwrap()
+        });
+        assert_eq!(acknowledge(&mut a, "ui.focus")["terminal"], "t7");
+        focus.join().unwrap();
+        b.call("ui.event", json!({"event":"human","at":30}))
+            .unwrap();
+        let target = path.clone();
+        let place = std::thread::spawn(move || {
+            vega_api::Client::connect(&target)
+                .unwrap()
+                .call("ui.place", json!({"terminal":"t8","hint":{"kind":"tab"}}))
+                .unwrap()
+        });
+        assert_eq!(acknowledge(&mut b, "ui.place")["terminal"], "t8");
+        assert_eq!(place.join().unwrap()["where"]["tab"], "fixture");
+        let toast = std::thread::spawn(move || {
+            vega_api::Client::connect(&path)
+                .unwrap()
+                .call("ui.toast", json!({"title":"hello","body":"both screens"}))
+                .unwrap()
+        });
+        assert_eq!(acknowledge(&mut a, "ui.toast")["title"], "hello");
+        assert_eq!(acknowledge(&mut b, "ui.toast")["body"], "both screens");
+        toast.join().unwrap();
+    }
+
+    #[test]
+    fn no_ui_and_disconnect_mid_request_are_unavailable() {
+        let (_dir, path, _, _server) = fixture();
+        let mut caller = vega_api::Client::connect(&path).unwrap();
+        for (method, params) in [
+            ("ui.focus", json!({"terminal":"t7"})),
+            ("ui.place", json!({"terminal":"t7","hint":{}})),
+            ("ui.toast", json!({"title":"hello"})),
+        ] {
+            let e = caller.call(method, params).unwrap_err();
+            assert_eq!(
+                e.get_ref()
+                    .unwrap()
+                    .downcast_ref::<ApiError>()
+                    .unwrap()
+                    .code,
+                "ui_unavailable"
+            );
+        }
+        let mut screen = ui(&path, "disconnect", 1);
+        let target = path.clone();
+        let pending = std::thread::spawn(move || {
+            vega_api::Client::connect(&target)
+                .unwrap()
+                .call("ui.focus", json!({"terminal":"t7"}))
+        });
+        assert_eq!(screen.event().unwrap().event, "ui.focus");
+        drop(screen);
+        let error = pending.join().unwrap().unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<ApiError>()
+                .unwrap()
+                .code,
+            "ui_unavailable"
+        );
+        // A new connection cannot report input for the disconnected UI.
+        assert!(caller
+            .call("ui.event", json!({"event":"human","at":5}))
+            .is_err());
+        assert!(caller.call("ui.focus", json!({"terminal":"t7"})).is_err());
+    }
+
+    #[test]
+    fn slow_ui_has_a_deadline_without_blocking_health_or_other_uis() {
+        let (_dir, path, _, _server) = fixture();
+        let mut slow = ui(&path, "slow", 1);
+        let target = path.clone();
+        let pending = std::thread::spawn(move || {
+            vega_api::Client::connect(&target)
+                .unwrap()
+                .call("ui.place", json!({"terminal":"t7","hint":{}}))
+        });
+        let event = slow.event().unwrap();
+        assert_eq!(event.event, "ui.place");
+        let mut health = vega_api::Client::connect(&path).unwrap();
+        assert!(health.call("health", json!({})).unwrap().is_object());
+        // A foreign connection cannot acknowledge this request.
+        let mut other = ui(&path, "other", 2);
+        assert!(other
+            .call(
+                "ui.event",
+                json!({"event":"placed","request":event.data["request"],"terminal":"t7","where":{}})
+            )
+            .is_err());
+        let error = pending.join().unwrap().unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<ApiError>()
+                .unwrap()
+                .code,
+            "ui_unavailable"
+        );
+        assert!(health.call("health", json!({})).is_ok());
     }
 }

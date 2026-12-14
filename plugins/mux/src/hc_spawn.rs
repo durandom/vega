@@ -235,8 +235,17 @@ pub fn spawn(
         outlive_parent: true,
         ..Default::default()
     };
-    let ui = ui::detect(machine());
-    let placed = ui.place(&mut spec, &placement, mux)?;
+    let mut ui_api = ui::api::connect();
+    // Remote UI placement previously set this before spawn. Keep the terminal
+    // across connection loss while its layout is assigned after spawn.
+    if ui_api.is_some() && spec.machine.is_some() {
+        spec.keep = true;
+    }
+    let ui = ui_api.is_none().then(|| ui::detect(machine()));
+    let placed = match &ui {
+        Some(ui) => ui.place(&mut spec, &placement, mux)?,
+        None => ui::Placed::Unplaced,
+    };
     let v = mux.spawn(&spec).inspect_err(|_| placed.cancel(mux))?;
     // Keep the harness as argv[0]. A nice/env wrapper hides its identity.
     // With the toolbox launcher `pid` is the `toolbox` client on the host, not the agent (that
@@ -249,7 +258,11 @@ pub fn spawn(
         }
     }
     let pane = v.id.address();
-    ui.placed(&v, &placed)?;
+    if let Some(api) = &mut ui_api {
+        api.place(&v.id, &placement, own.as_ref());
+    } else if let Some(ui) = &ui {
+        ui.placed(&v, &placed)?;
+    }
     let mut record = old.cloned().unwrap_or_else(|| SpawnRecord {
         backend: mux.backend().to_string(),
         pane: pane.clone(),

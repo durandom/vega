@@ -5,6 +5,7 @@ use crate::{
     Failure,
 };
 
+pub mod api;
 pub mod headless;
 pub mod herdr_app;
 
@@ -33,7 +34,9 @@ impl Placed {
     pub fn cancel(&self, mux: &dyn Mux) {
         let placeholder = match self {
             Self::HerdrApp(herdr_app::Placement::Remote(p)) => p.placeholder.as_deref(),
-            Self::HerdrApp(herdr_app::Placement::Space { placeholder }) => placeholder.as_deref(),
+            Self::HerdrApp(herdr_app::Placement::Space { placeholder, .. }) => {
+                placeholder.as_deref()
+            }
             _ => None,
         };
         if let Some(id) = placeholder.and_then(TerminalId::parse) {

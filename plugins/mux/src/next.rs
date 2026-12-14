@@ -74,7 +74,7 @@ pub fn run(statuses: &[String]) -> Result<(), Failure> {
         format!("{m}/{}", c.pane)
     };
     let id = TerminalId::parse(&target).expect("validated waiting terminal");
-    vega_herdr::ui::detect(id.machine.as_deref()).focus(&id)?;
+    vega_herdr::ui::api::focus(&id)?;
     println!(
         "focused {} ({label}) on {}: {} for {age}",
         c.pane, c.host, c.status

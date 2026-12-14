@@ -5,7 +5,17 @@ use std::path::PathBuf;
 
 pub const SCHEMA: u32 = 1;
 pub const MAX_LINE: usize = 1024 * 1024;
-pub const METHODS: &[&str] = &["hello", "health", "inventory.get", "inventory.watch"];
+pub const METHODS: &[&str] = &[
+    "hello",
+    "health",
+    "inventory.get",
+    "inventory.watch",
+    "ui.register",
+    "ui.event",
+    "ui.toast",
+    "ui.focus",
+    "ui.place",
+];
 
 pub fn endpoint() -> std::io::Result<PathBuf> {
     endpoint_from(

@@ -1,6 +1,6 @@
 # vegad API: one hub for many UIs and foreign plugins
 
-Status: approved by the Slayer on 2026-12-14 (vega-105f.16). Step 2 is implemented by vega-105f.17.
+Status: approved by the Slayer on 2026-12-14 (vega-105f.16). Step 2 is implemented by vega-105f.17. Step 3 is implemented by vega-105f.24.
 
 ## Goal
 
@@ -88,8 +88,8 @@ Today the CLI detects one app and calls it. With several UIs the direction turns
 - No UI that can do it: vegad answers `ui_unavailable`. For notify this means the `ui` channel is
   unavailable and routing moves to the next channel; the default becomes `[ui, ntfy]` (vega-105f.13).
 - A UI reports back with `ui.event`: `placed {terminal, where}`, `human {at}`. `human` is the human focus
-  signal of vega-105f.4 item 4: vegad puts it into the host beat as `human_at`; the readers in notify and
-  Uber stay as they are.
+  signal of vega-105f.4 item 4: this step stores the latest timestamp per UI in memory. Writing `human_at` into the host beat
+  follows in vega-105f.27; the readers in notify and Uber stay as they are.
 
 herdr-app cannot be changed in one step. Until its mods hold a connection, vegad carries a built-in
 herdr-app adapter: the code of `crates/vega-herdr/src/ui/herdr_app.rs`, registered inside vegad as a UI with
@@ -190,6 +190,49 @@ Found in vega-105f.5 and vega-105f.8, to keep:
 - Windows has no endpoint yet; `vega api` returns `unsupported`. Named pipes and native inventory/health
   integration are follow-up vega-105f.30. Existing native relay behavior is unchanged.
 
+## Step 3 implementation (vega-105f.24)
+
+- The switch is `api.ui`: `ui = true` in `$XDG_CONFIG_HOME/vega/api.toml` (default
+  `~/.config/vega/api.toml`). This follows the per-service config file convention. Missing files and
+  `ui = false` keep the existing in-process `Ui` path, without an API connection. Set it to false or
+  remove the file to go back. It is read on each CLI invocation; no daemon restart is needed.
+- `ui.register {kind, host, can}` replaces the registration on that connection and returns `{ui, sub: 2}`.
+  Capabilities are `toast`, `focus`, and `place`. The connection owns the registration; disconnect removes
+  it and fails its pending requests. `kind` and `host` are nonempty strings. Host identifies the UI;
+  terminal addresses can still name a remote mux terminal displayed by this host's UI.
+- Forwarded events are `ui.toast`, `ui.focus`, and `ui.place`, with `sub: 2`. Their `data` contains the
+  original params plus a connection-local `request` number. A UI acknowledges focus/toast with
+  `ui.event {event: "done", request}`; placement uses
+  `ui.event {event: "placed", request, terminal, where}` with the same terminal. A failed operation uses
+  `{event: "done", request, error: {code, message, hint}}`. Acknowledgements must use the registered
+  connection. The synchronous client queues events that arrive while it waits for a method reply.
+- `ui.event {event: "human", at}` stores Unix milliseconds, retaining the maximum reported value per UI.
+  A `placed` event can also be unsolicited; only the latest placement report per UI is retained.
+  Focus/place select the latest human timestamp; ties select the most recent registration. Toast fans
+  out to all capable UIs and succeeds if at least one acknowledges. Nothing writes `human_at` to beats.
+- The built-in herdr-app adapter is the registry's fallback UI for focus/place, with no human timestamp
+  and no toast capability. A connected capable UI wins ties over it. The adapter detects reachability
+  on each request using the existing `ui::detect` rules, excluding the offline inherited-space case.
+  Its blocking work runs in one bounded worker slot on the API runtime; no app I/O runs on relay loops.
+  Spaces are read and interpreted through this same adapter and `vega-herdr::ui::herdr_app` on Unix and
+  Windows. The existing inventory enrichment remains independent of window detection.
+- A UI request has a 4 s deadline. App subprocesses share a 3 s budget; existing hc RPC deadlines still
+  bound core calls. A timed-out adapter keeps its worker slot until the blocking work ends. Each
+  connection has at most 16 forwarded requests in flight, 16 queued events and 16 pending UI replies.
+  Registered connections receive 5 s heartbeats and are exempt from the non-watch idle timeout.
+  Missing, disconnected, overloaded or unresponsive UIs return `ui_unavailable`.
+- With the switch on, mux spawn creates the terminal first, then calls `ui.place`. The hint is
+  `{kind: "tab" | "space" | "background", name?, parent?}`. The built-in adapter reads the existing
+  terminal, applies layout labels and performs the existing placeholder cleanup. A new local space
+  retains its shell until the app confirms adoption. Placement errors warn on stderr and leave a valid
+  spawned terminal. `mux next` calls `ui.focus`. An unreachable endpoint warns on stderr and falls back
+  to the in-process path. A lost placement reply is warned about and is not replayed, since the UI may
+  already have created a space. Neither operation starts vegad.
+- After enabling, check `vega api call health`, spawn a terminal and a worktree terminal, and run
+  `vega mux next` for a waiting terminal. With two connected test UIs, report human input from each and
+  verify selection and toast fanout. With no UI, focus must report `ui_unavailable` while spawn succeeds.
+  Verify the existing project/space hints in the sidebar. Restart-free rollback is `ui = false`.
+
 ## Migration
 
 Each step is one bead under vega-105f, lands alone and has a switch with a way back.
@@ -205,8 +248,8 @@ host are unchanged after install, then check health after the next planned login
    client crate. Nothing uses it yet. Way back: none needed.
 3. **UI registry.** `ui.register`, `ui.toast`, `ui.focus`, `ui.place`, the built-in herdr-app adapter. The
    CLI uses it behind a setting (`api.ui = true`); off means the `Ui` trait as today. This step replaces the
-   description of vega-105f.12 (post reads spaces through the registry) and vega-105f.13 (notify channel
-   `ui`).
+   UI seam of vega-105f.12 (post reads spaces through the registry adapter). The notify channel `ui`
+   follows separately in vega-105f.13.
 4. **Read model for mods.** `attention.*`, `machines.get`, `project.overview`, and the projection file if
    mods cannot hold a connection. Mods switch one at a time behind a mod setting, the status line first.
    The switch takes effect at the next app start.

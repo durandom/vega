@@ -84,6 +84,180 @@ fn success(o: Output) -> String {
     String::from_utf8(o.stdout).unwrap()
 }
 
+fn api_switch(f: &Fixture, enabled: bool) {
+    fs::create_dir_all(f.root().join("config/vega")).unwrap();
+    fs::write(
+        f.root().join("config/vega/api.toml"),
+        format!("ui = {enabled}\n"),
+    )
+    .unwrap();
+}
+
+fn fake_ui_api(f: &Fixture, unavailable: bool) -> std::thread::JoinHandle<Value> {
+    use std::io::{BufRead, BufReader, Write};
+    fs::create_dir_all(f.root().join("state/vega")).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(f.root().join("state/vega/vegad.sock")).unwrap();
+    let root = f.root().to_path_buf();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        let mut io = BufReader::new(stream);
+        let mut line = String::new();
+        io.read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(hello["method"], "hello");
+        writeln!(io.get_mut(), "{}", serde_json::json!({"id":hello["id"],"result":{"version":"fixture","schema":1,"methods":[]}})).unwrap();
+        line.clear();
+        io.read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        // Both placement and focus refer to an existing mux terminal.
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+        assert!(terminals
+            .get(request["params"]["terminal"].as_str().unwrap())
+            .is_some());
+        let reply = if unavailable {
+            serde_json::json!({"id":request["id"],"error":{"code":"ui_unavailable","message":"no screen","hint":"connect a UI"}})
+        } else {
+            serde_json::json!({"id":request["id"],"result":{"ok":true}})
+        };
+        writeln!(io.get_mut(), "{reply}").unwrap();
+        request
+    })
+}
+
+#[test]
+fn api_ui_off_makes_no_api_connection() {
+    let f = Fixture::new();
+    api_switch(&f, false);
+    fs::create_dir_all(f.root().join("state/vega")).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(f.root().join("state/vega/vegad.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    f.spawn();
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    assert_eq!(
+        f.calls().iter().find(|c| c[0] == "run").unwrap()[1]["labels"]["herdr.space"],
+        "s1"
+    );
+}
+
+#[test]
+fn api_ui_on_places_after_spawn_and_focuses_through_vegad() {
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let server = fake_ui_api(&f, false);
+    f.spawn();
+    let request = server.join().unwrap();
+    assert_eq!(request["method"], "ui.place");
+    assert_eq!(request["params"]["hint"]["parent"], "t7");
+    assert!(!f.root().join("app-calls").exists());
+    let state = f.root().join("state/vega");
+    fs::write(
+        state.join("waiting.json"),
+        serde_json::json!({"panes":{"t8":{"status":"done","since":1}}}).to_string(),
+    )
+    .unwrap();
+    fs::remove_file(state.join("vegad.sock")).unwrap();
+    let server = fake_ui_api(&f, false);
+    f.run(&["next"]);
+    assert_eq!(server.join().unwrap()["method"], "ui.focus");
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn api_ui_no_screen_still_spawns_and_down_vegad_falls_back() {
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let server = fake_ui_api(&f, true);
+    let output = f
+        .cmd()
+        .args(["spawn", "worker", "--kind", "codex", "--", "-m", "chosen"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(success(output).contains("pane: t8"));
+    assert!(stderr.contains("ui_unavailable"));
+    assert_eq!(server.join().unwrap()["method"], "ui.place");
+    assert!(!f.root().join("app-calls").exists());
+    let state = f.root().join("state/vega");
+    fs::write(
+        state.join("waiting.json"),
+        serde_json::json!({"panes":{"t8":{"status":"done","since":1}}}).to_string(),
+    )
+    .unwrap();
+    fs::remove_file(state.join("vegad.sock")).unwrap();
+    let server = fake_ui_api(&f, true);
+    let output = f.cmd().args(["next"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ui_unavailable"));
+    assert_eq!(server.join().unwrap()["method"], "ui.focus");
+    assert!(!f.root().join("app-calls").exists());
+
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let output = f
+        .cmd()
+        .args(["spawn", "worker", "--kind", "codex", "--", "-m", "chosen"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(success(output).contains("pane: t8"));
+    assert!(stderr.contains("using in-process UI"));
+    assert_eq!(
+        f.calls().iter().find(|c| c[0] == "run").unwrap()[1]["labels"]["herdr.space"],
+        "s1"
+    );
+    let state = f.root().join("state/vega");
+    fs::write(
+        state.join("waiting.json"),
+        serde_json::json!({"panes":{"t8":{"status":"done","since":1}}}).to_string(),
+    )
+    .unwrap();
+    let output = f.cmd().args(["next"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    success(output);
+    assert!(stderr.contains("using in-process UI"));
+    assert!(fs::read_to_string(f.root().join("app-calls"))
+        .unwrap()
+        .contains("agent.focus --terminal t8"));
+}
+
+#[test]
+fn api_ui_remote_spawn_keeps_the_terminal_before_placement() {
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let server = fake_ui_api(&f, false);
+    success(
+        f.cmd()
+            .env("TEST_MACHINES", REMOTE_MACHINES)
+            .args([
+                "spawn",
+                "worker",
+                "--kind",
+                "codex",
+                "--machine",
+                "remote",
+                "--cwd",
+                "/repo",
+                "--",
+                "-m",
+                "chosen",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let request = server.join().unwrap();
+    assert_eq!(request["params"]["terminal"], "remote/t8");
+    assert_eq!(
+        f.calls().iter().find(|c| c[0] == "run").unwrap()[1]["keep"],
+        true
+    );
+}
+
 #[test]
 fn live_inventory_is_complete_single_host_and_preserves_unknown_cwd() {
     let f = Fixture::new();

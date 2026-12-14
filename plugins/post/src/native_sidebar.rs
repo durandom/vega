@@ -20,7 +20,7 @@ pub fn start(projects: Projects) -> mpsc::Sender<()> {
             let native = health.native.as_mut().unwrap();
             let inventory = mux::current().and_then(|mux| mux.list()).map(|ts| {
                 let mut agents = terminals::agents(&ts);
-                crate::herdr_app::enrich(&mut agents);
+                crate::ui_adapter::enrich(&mut agents);
                 agents
             });
             native.inventory.record(

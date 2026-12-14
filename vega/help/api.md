@@ -14,3 +14,31 @@ Examples:
   vega api call health
   vega api call inventory.get '{}'
   vega api watch inventory.watch
+
+UI methods:
+  ui.register {kind, host, can: ["toast", "focus", "place"]}
+  ui.event {event: "human", at: <Unix milliseconds>}
+  ui.toast {title, body}
+  ui.focus {terminal}
+  ui.place {terminal, hint: {kind: "tab" | "space" | "background", name?, parent?}}
+
+A UI registers on a persistent connection after hello. Disconnect removes it.
+`api call ui.register` closes immediately, so it does not keep a UI registered.
+Events use sub 2, the method name as event, and params plus request in data.
+On the same connection, acknowledge focus/toast with ui.event {event:"done", request}.
+Acknowledge placement with {event:"placed", request, terminal, where}.
+For failure use {event:"done", request, error:{code,message,hint}}.
+Human input updates selection; latest input wins focus/place. Toast reaches all
+capable UIs. No capable UI, disconnect or a 4 s timeout returns ui_unavailable.
+The built-in herdr-app adapter supports focus/place, never toast.
+
+CLI switch: ui = true in $XDG_CONFIG_HOME/vega/api.toml (default ~/.config/vega/api.toml).
+This setting is named api.ui. Default off uses the in-process Ui path.
+Set ui = false or remove the file to roll back. No restart is needed.
+With vegad down, mux warns on stderr and falls back. Spawn still works without a UI.
+After enabling, check health, spawn placement, mux next, and sidebar space hints.
+
+Examples:
+  vega api call ui.focus '{"terminal":"t7"}'
+  vega api call ui.place '{"terminal":"t7","hint":{"kind":"tab","parent":"t6"}}'
+  vega api call ui.toast '{"title":"Ready","body":"Review the result"}'

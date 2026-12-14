@@ -1,0 +1,224 @@
+//! Connection-owned UI registrations. All forwarding runs off the relay loops.
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot, Semaphore};
+use vega_api::ApiError;
+
+pub const WAIT: Duration = Duration::from_secs(4);
+pub type Result = std::result::Result<Value, ApiError>;
+
+pub fn unavailable() -> ApiError {
+    ApiError {
+        code: "ui_unavailable".into(),
+        message: "no registered UI completed the request".into(),
+        hint: "connect a UI with the required capability".into(),
+    }
+}
+pub fn invalid(message: &str) -> ApiError {
+    ApiError {
+        code: "invalid_params".into(),
+        message: message.into(),
+        hint: "see `vega api --help` for the UI protocol".into(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Registration {
+    kind: String,
+    host: String,
+    can: Vec<String>,
+}
+
+struct Ui {
+    _kind: String,
+    _host: String,
+    can: Vec<String>,
+    human: u64,
+    sequence: u64,
+    placed: Option<Value>,
+    sender: mpsc::Sender<Command>,
+}
+
+pub struct Command {
+    pub method: String,
+    pub params: Value,
+    pub reply: oneshot::Sender<Result>,
+}
+
+pub struct Registry {
+    uis: Mutex<BTreeMap<u64, Ui>>,
+    adapter: bool,
+    next_registration: AtomicU64,
+    adapter_slot: Arc<Semaphore>,
+}
+impl Registry {
+    pub fn new(adapter: bool) -> Self {
+        Self {
+            uis: Mutex::new(BTreeMap::new()),
+            adapter,
+            next_registration: AtomicU64::new(1),
+            adapter_slot: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    pub fn register(&self, id: u64, params: Value, sender: mpsc::Sender<Command>) -> Result {
+        let registration: Registration = serde_json::from_value(params)
+            .map_err(|_| invalid("expected kind, host and can array"))?;
+        if registration.kind.trim().is_empty()
+            || registration.host.trim().is_empty()
+            || registration
+                .can
+                .iter()
+                .any(|c| !matches!(c.as_str(), "focus" | "place" | "toast"))
+        {
+            return Err(invalid(
+                "kind and host must be nonempty; can contains toast, focus or place",
+            ));
+        }
+        self.uis.lock().unwrap().insert(
+            id,
+            Ui {
+                _kind: registration.kind,
+                _host: registration.host,
+                can: registration.can,
+                human: 0,
+                sequence: self.next_registration.fetch_add(1, Ordering::Relaxed),
+                placed: None,
+                sender,
+            },
+        );
+        Ok(json!({"ui":id,"sub":2}))
+    }
+
+    pub fn remove(&self, id: u64) {
+        self.uis.lock().unwrap().remove(&id);
+    }
+
+    pub fn event(&self, id: u64, params: &Value) -> Result {
+        let mut uis = self.uis.lock().unwrap();
+        let ui = uis
+            .get_mut(&id)
+            .ok_or_else(|| invalid("ui.register is required on this connection"))?;
+        match params["event"].as_str() {
+            Some("human") => {
+                let at = params["at"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("human requires at as Unix milliseconds"))?;
+                ui.human = ui.human.max(at);
+            }
+            Some("placed") => {
+                if params["terminal"]
+                    .as_str()
+                    .and_then(vega_herdr::mux::TerminalId::parse)
+                    .is_none()
+                    || params.get("where").is_none()
+                {
+                    return Err(invalid("placed requires terminal and where"));
+                }
+                ui.placed = Some(params.clone());
+            }
+            Some("done") => (),
+            _ => return Err(invalid("event must be human, placed or done")),
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    pub async fn route(&self, method: String, params: Value) -> Result {
+        let capability = method.strip_prefix("ui.").unwrap_or("");
+        if capability != "toast" {
+            if params["terminal"]
+                .as_str()
+                .and_then(vega_herdr::mux::TerminalId::parse)
+                .is_none()
+            {
+                return Err(invalid("terminal must be a mux address"));
+            }
+            if capability == "place" && !params["hint"].is_object() {
+                return Err(invalid("place requires a hint object"));
+            }
+        }
+        let mut targets: Vec<_> = self
+            .uis
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|ui| ui.can.iter().any(|c| c == capability))
+            .map(|ui| (ui.human, ui.sequence, ui.sender.clone()))
+            .collect();
+        targets.sort_by_key(|(human, id, _)| (*human, *id));
+        if capability != "toast" {
+            targets = targets.into_iter().rev().take(1).collect();
+        }
+        if targets.is_empty() {
+            if self.adapter && capability != "toast" {
+                let slot = self
+                    .adapter_slot
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| unavailable())?;
+                return tokio::time::timeout(
+                    WAIT,
+                    tokio::task::spawn_blocking(move || {
+                        let _slot = slot;
+                        crate::ui_adapter::request(&method, &params)
+                    }),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_else(|| Err(unavailable()));
+            }
+            return Err(unavailable());
+        }
+        let replies = futures_util::future::join_all(targets.into_iter().map(|(_, _, sender)| {
+            let method = method.clone();
+            let params = params.clone();
+            async move {
+                let (reply, result) = oneshot::channel();
+                sender
+                    .try_send(Command {
+                        method,
+                        params,
+                        reply,
+                    })
+                    .map_err(|_| unavailable())?;
+                tokio::time::timeout(WAIT, result)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_else(|| Err(unavailable()))
+            }
+        }))
+        .await;
+        if capability != "toast" {
+            return replies
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Err(unavailable()));
+        }
+        // Toast fanout is best effort; one working UI is sufficient.
+        replies
+            .into_iter()
+            .find(|r| r.is_ok())
+            .unwrap_or_else(|| Err(unavailable()))
+    }
+}
+
+/// Removes the registration even if the connection task is aborted.
+pub struct Connection {
+    pub id: u64,
+    pub registry: Arc<Registry>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.registry.remove(self.id);
+    }
+}

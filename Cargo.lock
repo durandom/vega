@@ -3001,6 +3001,7 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "url",
+ "vega-api",
  "windows-sys 0.61.2",
 ]
 

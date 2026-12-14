@@ -1,4 +1,4 @@
-mod herdr_app;
+mod ui_adapter;
 include!("client_common.rs");
 // `vega post`: agent mail over a NATS JetStream broker (spike, see
 // docs/design/vega-mux-broker-spike.md).
@@ -19,6 +19,7 @@ include!("client_common.rs");
 // and may only touch the JetStream API of `VEGA_INBOX_<self>`.
 
 mod api;
+mod ui_registry;
 mod agents;
 mod archive;
 mod auth;

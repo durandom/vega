@@ -5,6 +5,22 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::{env, path::Path, process::Command, time::Duration};
 
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Bound app subprocesses for registry work without changing the legacy path.
+pub fn within<T>(timeout: Duration, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<std::time::Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _reset = Reset(DEADLINE.replace(Some(std::time::Instant::now() + timeout)));
+    run()
+}
+
 /// The shared herdr-app layout document. UI adapters choose their existing
 /// deadline without exposing the hc transport to plugin consumers.
 pub fn document(timeout: Duration) -> Result<Value, Failure> {
@@ -29,7 +45,10 @@ impl HerdrApp {
 #[derive(Debug)]
 pub enum Placement {
     Tab,
-    Space { placeholder: Option<String> },
+    Space {
+        placeholder: Option<String>,
+        tab: Option<String>,
+    },
     Remote(RemotePlacement),
 }
 
@@ -38,7 +57,21 @@ pub enum Placement {
 pub fn reachable() -> bool {
     #[cfg(unix)]
     {
-        std::os::unix::net::UnixStream::connect(socket_path()).is_ok()
+        if DEADLINE.get().is_some() {
+            let Ok(socket) =
+                socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+            else {
+                return false;
+            };
+            let Ok(address) = socket2::SockAddr::unix(socket_path()) else {
+                return false;
+            };
+            socket
+                .connect_timeout(&address, Duration::from_millis(250))
+                .is_ok()
+        } else {
+            std::os::unix::net::UnixStream::connect(socket_path()).is_ok()
+        }
     }
     #[cfg(not(unix))]
     {
@@ -91,7 +124,17 @@ fn shown_space() -> Result<Option<String>, Failure> {
 }
 
 pub fn app(args: &[&str]) -> Result<Value, Failure> {
-    let out = Command::new("herdr-app").args(args).output().map_err(|e| {
+    let mut command = Command::new("herdr-app");
+    command.args(args);
+    let output = if let Some(deadline) = DEADLINE.get() {
+        crate::output_within(
+            &mut command,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        )
+    } else {
+        command.output().map(Some)
+    };
+    let out = output.map_err(|e| {
         Failure::new(
             if e.kind() == std::io::ErrorKind::NotFound {
                 "app_unavailable"
@@ -100,6 +143,13 @@ pub fn app(args: &[&str]) -> Result<Value, Failure> {
             },
             e.to_string(),
             "open herdr-app",
+        )
+    })?;
+    let out = out.ok_or_else(|| {
+        Failure::new(
+            "ui_unavailable",
+            "herdr-app timed out",
+            "check the app before retrying",
         )
     })?;
     // Older app CLIs have no structured transport error. Restrict the legacy
@@ -160,11 +210,22 @@ impl Window {
         };
         let mut argv = vec!["herdr-app"];
         argv.extend(args);
-        let timeout = if args.first() == Some(&"do") { 30 } else { 3 };
+        let timeout = Duration::from_secs(if args.first() == Some(&"do") { 30 } else { 3 });
+        let timeout = DEADLINE
+            .get()
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .min(timeout)
+            })
+            .unwrap_or(timeout);
+        if timeout.is_zero() {
+            return Err(unavailable());
+        }
         let v = hc::rpc(
             "machine.exec",
-            json!({"on":host,"argv":argv,"timeout":timeout}),
-            Duration::from_secs(timeout + 1),
+            json!({"on":host,"argv":argv,"timeout":timeout.as_secs_f64()}),
+            timeout.saturating_add(Duration::from_secs(1)),
         )?;
         if v["code"] != 0 || v["timed_out"] == true || v["truncated"] == true {
             return Err(unavailable());
@@ -345,7 +406,76 @@ impl Ui for HerdrApp {
         if spec.machine.is_some() {
             return place_remote(spec, mux);
         }
-        if let Some(own) = mux.own().ok().flatten() {
+        self.place_for(spec, place, mux, mux.own().ok().flatten().as_ref())
+    }
+    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure> {
+        match placed {
+            Placed::HerdrApp(Placement::Remote(p)) => {
+                p.cleanup(&t.id.address(), t.id.machine.as_deref().unwrap_or(""))
+            }
+            Placed::HerdrApp(Placement::Space {
+                placeholder: Some(p),
+                ..
+            }) => {
+                for verb in ["kill", "rm"] {
+                    if let Err(f) = hc::hc_local(&[verb, p]) {
+                        eprintln!(
+                            "warning: cannot {verb} the space's placeholder shell {p} ({})",
+                            f.message
+                        );
+                        break;
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn focus(&self, id: &TerminalId) -> Result<(), Failure> {
+        if self.offline {
+            return Err(Failure::new(
+                "app_unavailable",
+                "no local app socket",
+                "open herdr-app",
+            ));
+        }
+        app(&["do", "agent.focus", "--terminal", &id.address()]).map(|_| ())
+    }
+    fn toast(&self, note: &Note) -> Result<(), Failure> {
+        crate::notes::toast(&note.title, &note.body)
+    }
+}
+
+pub fn apply_spaces(agents: &mut [Value], doc: &Value) {
+    for agent in agents {
+        let space = agent["labels"]["herdr.space"].as_str();
+        if let Some(s) = doc["value"]["spaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| space.is_some() && s["id"].as_str() == space)
+        {
+            agent["space_folder"] = s["folder"].clone();
+            agent["space_name"] = s["name"].clone();
+        }
+    }
+}
+
+impl HerdrApp {
+    fn place_for(
+        &self,
+        spec: &mut Spawn,
+        place: &Place,
+        mux: &dyn Mux,
+        caller: Option<&TerminalId>,
+    ) -> Result<Placed, Failure> {
+        if matches!(place, Place::Background) {
+            return Ok(Placed::Unplaced);
+        }
+        if spec.machine.is_some() {
+            return place_remote(spec, mux);
+        }
+        if let Some(own) = caller.cloned() {
             if let Some(space) = mux.get(&own)?.meta.get("herdr.space") {
                 spec.meta.insert("herdr.space".into(), space.clone());
             }
@@ -386,41 +516,87 @@ impl Ui for HerdrApp {
                 );
             }
         }
-        Ok(Placed::HerdrApp(Placement::Space { placeholder }))
+        Ok(Placed::HerdrApp(Placement::Space {
+            placeholder,
+            tab: v["tab"].as_str().map(String::from),
+        }))
     }
-    fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure> {
-        match placed {
-            Placed::HerdrApp(Placement::Remote(p)) => {
-                p.cleanup(&t.id.address(), t.id.machine.as_deref().unwrap_or(""))
-            }
-            Placed::HerdrApp(Placement::Space {
-                placeholder: Some(p),
-            }) => {
-                for verb in ["kill", "rm"] {
-                    if let Err(f) = hc::hc_local(&[verb, p]) {
-                        eprintln!(
-                            "warning: cannot {verb} the space's placeholder shell {p} ({})",
-                            f.message
-                        );
-                        break;
-                    }
-                }
-            }
-            _ => (),
+}
+
+/// Registry placement: the terminal exists before layout
+/// work. The caller comes from the request, never from vegad's environment.
+pub fn place_existing(
+    id: &TerminalId,
+    place: &Place,
+    caller: Option<&TerminalId>,
+) -> Result<Value, Failure> {
+    let mux = crate::mux::current()?;
+    let terminal = mux.get(id)?;
+    let mut spec = Spawn {
+        cwd: Some(terminal.cwd.clone()),
+        name: Some(terminal.name.clone()),
+        machine: id.machine.clone(),
+        ..Default::default()
+    };
+    let ui = HerdrApp::default();
+    let placed = ui.place_for(&mut spec, place, mux, caller)?;
+    if matches!(placed, Placed::Unplaced) && !matches!(place, Place::Background) {
+        return Err(unavailable());
+    }
+    if matches!(placed, Placed::HerdrApp(Placement::Tab)) && !spec.meta.contains_key("herdr.space")
+    {
+        let space = match terminal.meta.get("herdr.space") {
+            Some(space) => Some(space.clone()),
+            None => shown_space()?,
+        };
+        if let Some(space) = space {
+            spec.meta.insert("herdr.space".into(), space);
+        } else {
+            return Err(unavailable());
         }
-        Ok(())
     }
-    fn focus(&self, id: &TerminalId) -> Result<(), Failure> {
-        if self.offline {
-            return Err(Failure::new(
-                "app_unavailable",
-                "no local app socket",
-                "open herdr-app",
-            ));
+    if let Placed::HerdrApp(Placement::Space { tab: Some(tab), .. }) = &placed {
+        spec.meta.insert("herdr.tab".into(), tab.clone());
+    }
+    let changes: Vec<_> = spec
+        .meta
+        .iter()
+        .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+        .collect();
+    if !changes.is_empty() {
+        mux.set_meta(id, &changes)?;
+    }
+    let mut confirmed = true;
+    if matches!(
+        &placed,
+        Placed::HerdrApp(Placement::Space {
+            placeholder: Some(_),
+            ..
+        })
+    ) {
+        confirmed = false;
+        for _ in 0..10 {
+            let Ok(snapshot) = app(&["ls"]) else { break };
+            if snapshot["spaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["id"].as_str() == spec.meta.get("herdr.space").map(String::as_str))
+                .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+                .flat_map(|t| t["terminals"].as_array().into_iter().flatten())
+                .any(|t| t["terminal"].as_str() == Some(id.address().as_str()))
+            {
+                confirmed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        app(&["do", "agent.focus", "--terminal", &id.address()]).map(|_| ())
+        if !confirmed {
+            eprintln!("warning: placement shell retained; app has not confirmed adoption of {id}");
+        }
     }
-    fn toast(&self, note: &Note) -> Result<(), Failure> {
-        crate::notes::toast(&note.title, &note.body)
+    if confirmed {
+        ui.placed(&terminal, &placed)?;
     }
+    Ok(json!({"terminal":id.address(),"where":spec.meta}))
 }

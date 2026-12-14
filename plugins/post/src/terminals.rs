@@ -50,7 +50,7 @@ pub fn hc_list() -> Result<Vec<Value>, Failure> {
     vega_herdr::resume::record_terminals(&list);
     let mut agents = agents(&list);
     // The herdr-app adapter enriches local projects without UI detection.
-    crate::herdr_app::enrich(&mut agents);
+    crate::ui_adapter::enrich(&mut agents);
     Ok(agents)
 }
 
@@ -251,7 +251,7 @@ mod tests {
             .map(|t| mux::hc::terminal(t).unwrap())
             .collect();
         let mut agents = agents(&typed);
-        crate::herdr_app::apply_spaces(
+        vega_herdr::ui::herdr_app::apply_spaces(
             &mut agents,
             &json!({"version":1,"value":{"spaces":[{"id":"sp1","name":"vega","folder":"/repo","tabs":[]}]}}),
         );

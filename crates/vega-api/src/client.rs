@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub struct Client {
     stream: BufReader<UnixStream>,
     next_id: u64,
+    events: std::collections::VecDeque<Event>,
 }
 
 impl Client {
@@ -21,6 +22,7 @@ impl Client {
         let mut client = Self {
             stream: BufReader::new(stream),
             next_id: 0,
+            events: Default::default(),
         };
         let hello: Hello = serde_json::from_value(client.call("hello", empty_params())?)?;
         if hello.schema != SCHEMA {
@@ -58,20 +60,37 @@ impl Client {
             }
             pending = &pending[n..];
         }
-        match serde_json::from_slice::<Reply>(&self.line()?)? {
-            Reply::Success { id: got, result } if got == id => Ok(result),
-            Reply::Error { id: got, error } if got == id => Err(io::Error::other(error)),
-            _ => Err(io::Error::other("vegad reply id mismatch")),
+        let deadline = Instant::now() + Duration::from_secs(7);
+        loop {
+            let value: Value = serde_json::from_slice(&self.line_until(deadline)?)?;
+            if value.get("event").is_some() {
+                if self.events.len() >= 32 {
+                    return Err(io::Error::other("too many pending vegad events"));
+                }
+                self.events.push_back(serde_json::from_value(value)?);
+                continue;
+            }
+            return match serde_json::from_value::<Reply>(value)? {
+                Reply::Success { id: got, result } if got == id => Ok(result),
+                Reply::Error { id: got, error } if got == id => Err(io::Error::other(error)),
+                _ => Err(io::Error::other("vegad reply id mismatch")),
+            };
         }
     }
 
     pub fn event(&mut self) -> io::Result<Event> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(event);
+        }
         Ok(serde_json::from_slice(&self.line()?)?)
     }
 
     fn line(&mut self) -> io::Result<Vec<u8>> {
+        self.line_until(Instant::now() + Duration::from_secs(7))
+    }
+
+    fn line_until(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(7);
         loop {
             self.stream
                 .get_ref()
