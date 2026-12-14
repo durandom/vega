@@ -16,6 +16,8 @@ fn now_ms() -> u64 {
 #[path = "read_model_demand.rs"]
 mod demand;
 use demand::{Demand, Interest, Schedule, Source, BEAT_GAP, FAST_GAP};
+#[path = "waiting.rs"]
+mod waiting;
 
 #[derive(Default)]
 struct Control {
@@ -29,6 +31,7 @@ pub struct Shared {
     marks: Arc<Mutex<()>>,
     control: Arc<(Mutex<Control>, Condvar)>,
     epoch: Arc<Instant>,
+    waiting: Arc<Mutex<waiting::Waiting>>,
 }
 impl Default for Shared {
     fn default() -> Self {
@@ -38,6 +41,7 @@ impl Default for Shared {
             marks: Default::default(),
             control: Default::default(),
             epoch: Arc::new(Instant::now()),
+            waiting: Default::default(),
         }
     }
 }
@@ -69,6 +73,24 @@ impl Shared {
         let mut control = self.control.0.lock().unwrap();
         !control.stopped && control.demand.toast_reader(self.elapsed())
     }
+    pub fn viewed(&self, params: &Value) -> Result<Value, ApiError> {
+        // A focus fact cannot turn on background work or extend a reader lease.
+        if self.active().is_none() {
+            return Err(error("read_model_unavailable", "viewed requires active read-model demand"));
+        }
+        let result = self.waiting.lock().unwrap().viewed(params, now_ms());
+        self.notify();
+        result
+    }
+    fn next_dismissal(&self) -> Option<waiting::Dismissal> {
+        let mut control = self.control.0.lock().unwrap();
+        let mut waiting = self.waiting.lock().unwrap();
+        if control.stopped || control.demand.active(self.elapsed()).is_none() {
+            waiting.reset();
+            return None;
+        }
+        waiting.next()
+    }
     fn wait(&self, duration: Duration) -> bool {
         let guard = self.control.0.lock().unwrap();
         if guard.stopped {
@@ -87,6 +109,7 @@ impl Shared {
                 return Some(active);
             }
             REGISTRY_WANTED.store(false, Ordering::Release);
+            self.waiting.lock().unwrap().reset();
             guard = self.control.1.wait(guard).unwrap();
         }
     }
@@ -273,7 +296,7 @@ impl Drop for Worker {
         }
     }
 }
-pub fn start(root: PathBuf, shared: Shared) -> std::io::Result<Worker> {
+pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventory::Published) -> std::io::Result<Worker> {
     let updates = Arc::new(Mutex::new(None));
     let update = updates.clone();
     let slow_shared = shared.clone();
@@ -286,6 +309,15 @@ pub fn start(root: PathBuf, shared: Shared) -> std::io::Result<Worker> {
                 shared: slow_shared.clone(),
             };
             while let Some((interest, _)) = slow_shared.wait_active() {
+                if SOURCES_READY.load(Ordering::Acquire) {
+                    let action = slow_shared.next_dismissal();
+                    if let Some(action) = action {
+                        let result = action.run();
+                        if let Err(error) = &result { crate::log(&format!("waiting reconcile: {error}")); }
+                        slow_shared.waiting.lock().unwrap().complete(&action, result.is_ok());
+                        slow_shared.notify();
+                    }
+                }
                 if SOURCES_READY.load(Ordering::Acquire)
                     && worker::refresh_sources(
                         &mut schedule,
@@ -331,7 +363,14 @@ pub fn start(root: PathBuf, shared: Shared) -> std::io::Result<Worker> {
                         now_ms(),
                         || {
                             let reg = registry().lock().unwrap().clone();
-                            cache.snapshot(&root, &reg)
+                            let mut data = cache.snapshot(&root, &reg);
+                            if let Some(terminals) = fast_shared.active().and_then(|_| waiting::terminals(&inventory)) {
+                                fast_shared.waiting.lock().unwrap().tick(&mut data, &terminals, now_ms());
+                                data["attention"]["rev"] = json!(revision(&data["attention"]));
+                                data["rev"] = json!(revision(&data));
+                                fast_shared.notify();
+                            }
+                            data
                         },
                         &mut output,
                     );

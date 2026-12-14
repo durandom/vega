@@ -106,7 +106,7 @@ fn bind(path: &Path) -> io::Result<(std::os::unix::net::UnixListener, SocketPath
 pub fn start(shared: Published) -> io::Result<Server> {
     let model = crate::read_model::Shared::default();
     let root = crate::service::state_dir().map_err(|e| io::Error::other(e.message))?;
-    let worker = crate::read_model::start(root.clone(), model.clone())?;
+    let worker = crate::read_model::start(root.clone(), model.clone(), shared.clone())?;
     let mut server = start_model_server(
         &vega_api::endpoint()?,
         shared,
@@ -324,6 +324,17 @@ async fn serve(stream: UnixStream, state: &State) {
                     }
                     "ui.event" => {
                         let params = &request.params;
+                        if params["event"] == "viewed" {
+                            let result = if params.get("request").is_some() {
+                                Err(ui_registry::invalid("viewed cannot acknowledge a UI request"))
+                            } else { state.model.viewed(params) };
+                            let reply = match result {
+                                Ok(value) => json!({"id":id,"result":value}),
+                                Err(error) => json!({"id":id,"error":error}),
+                            };
+                            if !send(&mut io, reply).await { return; }
+                            continue;
+                        }
                         let validation = if let Some(number) = params.get("request") {
                             match number.as_u64().and_then(|n| pending.get(&n)) {
                                 Some(command) if params["event"] == "done" && command.method != "ui.place"

@@ -801,6 +801,67 @@ test('attention popover routes remote Open and Done, decisions and project-scope
   click('attention-notes');assert(h.calls.some(c=>c[0]==='open'&&c[1].props?.tab==='notes'));
 });
 
+test('waiting reconcile timer stays only on the legacy setting path', async()=>{
+  for (const enabled of [false,true]) {
+    const h=load('vega-sidebar',{readModel:enabled});
+    let reconciles=0;
+    h.mod.reconcileWaiting=()=>reconciles++;
+    h.mod.init({},h.cx);await h.flush();
+    h.calls.length=0;
+    for (const [ms,tick] of h.timers) if (ms===1000) tick(h.cx);
+    await h.flush();
+    assert.equal(reconciles,enabled?0:1);
+    if (enabled) assert.equal(h.calls.filter(c=>c[0]==='exec').length,0);
+  }
+});
+
+test('read model reports only the focused projected waiter once per episode across copies',async()=>{
+  const h=load('vega-sidebar',{readModel:true});
+  let terminal='t9';h.api.focused=()=>({terminal});
+  const r={...row(),read_model:true,waiting:1,waiting_panes:[{pane:'hc:t2',attention:'input'}]};
+  h.state.set('vega.badges',[r]);
+  // Reporting sends a UI fact even for a live dialog. Decisions use no mod
+  // terminal metadata, turn counters, or attention classification.
+  h.api.terminals=()=>{throw Error('report must not read terminal facts');};
+  h.mod.reportWaitingViewed(h.cx);await h.flush();assert.equal(h.calls.length,0);
+  terminal='t2';h.mod.reportWaitingViewed(h.cx);
+  h.newCopy().reportWaitingViewed(h.cx);await h.flush();
+  const processes=()=>h.calls.filter(c=>c[0]==='exec');
+  assert.equal(processes().length,1);
+  assert.deepEqual(Array.from(processes()[0][2]).slice(0,3),['api','call','ui.event']);
+  const event=JSON.parse(processes()[0][2][3]);
+  assert.equal(event.event,'viewed');assert.equal(event.terminal,'t2');assert.equal(typeof event.at,'number');
+  terminal='t9';h.mod.reportWaitingViewed(h.cx);
+  terminal='t2';h.mod.reportWaitingViewed(h.cx);await h.flush();
+  assert.equal(processes().length,1,'focus changes cannot repeat an episode report');
+  r.waiting_panes=[];h.mod.reportWaitingViewed(h.cx);
+  r.waiting_panes=[{pane:'hc:peer/t2',attention:'silent'}];terminal='peer/t2';
+  h.mod.reportWaitingViewed(h.cx);await h.flush();
+  assert.equal(processes().length,2);
+  assert.equal(JSON.parse(processes()[1][2][3]).terminal,'peer/t2');
+  assert(!processes().some(c=>c[2][0]==='mux'),'opt-in sample never dismisses');
+  r.read_model=false;r.waiting_panes=[{pane:'hc:t9'}];terminal='t9';
+  h.mod.reportWaitingViewed(h.cx);await h.flush();assert.equal(processes().length,2);
+});
+
+test('projected waiting visibility ignores legacy cleared flags and follows the projection after explicit dismiss',async()=>{
+  const h=load('vega-sidebar',{readModel:true});
+  h.mod.init({},h.cx);await h.flush();
+  const w={pane:'hc:t2',attention:'silent'},r={...row(),read_model:true,waiting:1,waiting_panes:[w]};
+  const key=JSON.stringify([r.project,'',w.pane]);
+  const legacy={[key]:{cleared:true}};
+  h.state.set('vega.waiting-state',legacy);h.state.set('vega.badges',[r]);
+  const off=load('vega-sidebar');off.state.set('vega.waiting-state',legacy);off.state.set('vega.badges',[r]);
+  assert.equal(off.mod.vegaTotals('t1',r.project).waiting,0,'setting off keeps legacy visibility even for a retained projected row');
+  assert.equal(h.mod.vegaTotals('t1',r.project).waiting,1);
+  assert(h.mod.vegaIcons('t2',{}).items.length>0);
+  await h.mod.dismissWaiting(r,w,h.cx);
+  assert.equal(h.state.get('vega.waiting-state'),legacy,'explicit projected action creates no legacy episode');
+  assert.equal(h.mod.vegaTotals('t1',r.project).waiting,1,'projection owns visibility until its next update');
+  r.waiting_panes=[];assert.equal(h.mod.vegaTotals('t1',r.project).waiting,0);
+  r.waiting_panes=[w];assert.equal(h.mod.vegaTotals('t1',r.project).waiting,1,'later episode stays visible');
+});
+
 test('unchanged waiting reconciliation never publishes or redraws, including empty and expired state',()=>{
   const h=load('vega-sidebar');let writes=0, redraws=0;
   h.api.setShared=(key,value)=>{writes++;h.state.set(key,value);};
