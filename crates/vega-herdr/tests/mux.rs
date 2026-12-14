@@ -352,6 +352,12 @@ else:raise Exception(m)
     let sorted_requests = |path| {
         let text = fs::read_to_string(path).unwrap();
         text.lines()
+            // The t98 deadline covers hc startup too: a slow fake can be killed
+            // before it logs the request. Its timeout is asserted in contract().
+            .filter(|line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                !(request["method"] == "terminal.get" && request["params"]["terminal"] == "t98")
+            })
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>()
     };
