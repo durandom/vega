@@ -3141,8 +3141,12 @@ name = "vega"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "same-file",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "toml_edit",
  "vega-api",
  "vega-build",
  "vega-herdr",

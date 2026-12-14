@@ -80,7 +80,12 @@ pub fn bd_path() -> String {
 
 /// First executable named `bin` on PATH.
 pub fn find_on_path(bin: &str) -> Option<PathBuf> {
-    path_dirs().find_map(|d| find_in_dir(&d, bin))
+    path_dirs().find_map(|dir| find_in_dir(&dir, bin))
+}
+
+/// First executable accepted by the caller, preserving PATH/PATHEXT order.
+pub fn find_on_path_where(bin: &str, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    path_dirs().find_map(|dir| find_in_dir_where(&dir, bin, &accept))
 }
 
 fn path_dirs() -> impl Iterator<Item = PathBuf> {
@@ -91,7 +96,7 @@ fn path_dirs() -> impl Iterator<Item = PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     path.metadata()
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
@@ -307,8 +312,12 @@ fn plugin_name(file: &str) -> Option<String> {
 }
 
 fn find_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
+    find_in_dir_where(dir, bin, &|_| true)
+}
+
+fn find_in_dir_where(dir: &Path, bin: &str, accept: &impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let path = dir.join(bin);
-    if is_executable(&path) {
+    if is_executable(&path) && accept(&path) {
         return Some(path);
     }
     #[cfg(windows)]
@@ -316,7 +325,7 @@ fn find_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
         return extensions()
             .into_iter()
             .map(|ext| dir.join(format!("{bin}{ext}")))
-            .find(|p| is_executable(p));
+            .find(|p| is_executable(p) && accept(p));
     }
     None
 }
@@ -332,7 +341,7 @@ fn extensions() -> Vec<String> {
 }
 
 #[cfg(windows)]
-fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     path.is_file()
         && path.extension().is_some_and(|ext| {
             extensions()

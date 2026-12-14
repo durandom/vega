@@ -17,12 +17,23 @@ fn discovers_and_dispatches_native_executable_preserving_exit() {
     let fixture = bin.join(format!("vega-post{}", env::consts::EXE_SUFFIX));
     fs::copy(env::current_exe().unwrap(), &fixture).unwrap();
     let vega = env!("CARGO_BIN_EXE_vega");
-    let out = Command::new(vega).env("PATH", &bin).output().unwrap();
+    let out = Command::new(vega)
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("XDG_STATE_HOME", root.path().join("state"))
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.lines().any(|line| line == "  post"), "{text}");
     let out = Command::new(vega)
         .args(["post", "--exact", "child_fixture", "--nocapture"])
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("XDG_STATE_HOME", root.path().join("state"))
         .env("PATH", &bin)
         .env("VEGA_DISPATCH_FIXTURE", "1")
         .output()
@@ -31,4 +42,32 @@ fn discovers_and_dispatches_native_executable_preserving_exit() {
     assert!(String::from_utf8(out.stdout)
         .unwrap()
         .contains("native dispatcher child"));
+}
+
+#[cfg(windows)]
+#[test]
+fn native_override_uses_appdata_without_home_and_preserves_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("appdata/vega");
+    fs::create_dir_all(&config).unwrap();
+    let replacement = root.path().join("replacement.EXE");
+    fs::copy(env::current_exe().unwrap(), &replacement).unwrap();
+    fs::write(
+        config.join("plugins.toml"),
+        format!(
+            "[plugins.overrides]\npost = {}\n",
+            serde_json::to_string(&replacement).unwrap()
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vega"))
+        .args(["post", "--exact", "child_fixture", "--nocapture"])
+        .env_clear()
+        .env("APPDATA", root.path().join("appdata"))
+        .env("PATH", root.path())
+        .env("VEGA_DISPATCH_FIXTURE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(17));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("override post:"));
 }
