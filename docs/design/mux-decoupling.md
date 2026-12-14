@@ -1,38 +1,29 @@
 # Decoupling vega from the terminal multiplexer
 
-Status: approved by the Slayer, 2026-12-09 (vega-105f.2). Follows [hc-migration](hc-migration.md).
+The Slayer approved the hc interface on 2026-12-09 ([vega-105f.2](vega-bead:vega-105f.2)).
+The per-machine design below follows the Slayer's direction of 2026-12-14 and awaits approval
+([vega-105f.18](vega-bead:vega-105f.18)). See also [hc migration](hc-migration.md).
 
 ## Goal
 
-vega runs on hc + herdr-app today and keeps doing so; no switch is planned. The goal is an architecture in
-which both halves are replaceable:
+Each machine runs one vegad and uses one mux. AI agent machines use hc. Every other
+machine uses Rex, starting with the Linux servers callisto and triton. Neither server is
+in herdr. A UI talks only to vegad. The same terminal can appear in several UIs.
 
-- **Terminals** (`Mux`): another multiplexer, or none, must be one new implementation of one interface, not a
-  second branch at every call site.
-- **UI** (`Ui`): herdr-app with its mods and windows is one UI. Another UI, including vega's own, must be one
-  new implementation plus a client of the same data contract, not a fork of the mods.
-
-Rex 1.0.1 serves as the hypothetical second multiplexer: its mapping below tests that the interface is not
-hc in disguise. It is not a plan to build it.
-
-State after vega-105f.1: one backend (hc), but no interface. Callers pass hc verbs (`hc_local(&["get", ..])`,
-`hc::rpc("terminal.run", ..)`) and read hc JSON (`labels`, `address`, `status.state`, `turn`,
-`foreground.cwd`). Three plugins each carry their own `normalize()` of an hc terminal. herdr-app is called
-directly (`herdr-app do space.new|agent.focus`), and the mods read hc labels (`vega.project`, `vega.host`,
-`vega.waiting`, `vega.group`) next to `vega … --json` commands.
-
-Out of scope: a Rex backend, another UI, new features, renaming the `vega-herdr` crate.
+The hc adapter, typed inventory and cleanup inventory already exist. Rex support and its
+local metadata store are implementation work for [vega-105f.19](vega-bead:vega-105f.19).
+The UI-facing API belongs to [vega-105f.16](vega-bead:vega-105f.16).
 
 ## Terms
 
 | vega term | hc | Rex |
 |---|---|---|
 | terminal | terminal (`t7`) | block (`block:<uuid>`) |
-| machine | machine (`hc machine ls`) | host (`hosts.list`, `rex -S <host>`) |
-| backend | the implementation: `hc` | `rex` |
-| agent | a terminal whose program reports a status | the same |
-| metadata | labels (`k=v`) | none: vega-side store |
-| UI | herdr-app (mods, windows, spaces, tabs) | Rex app (window / split; Lua `init.lua`) |
+| machine | registry host served by hc | registry host served by its local Rex server |
+| backend | `hc` | `rex` |
+| agent | a terminal running a known harness | the same |
+| metadata | labels (`k=v`) | host-local vega store |
+| mux viewer | herdr-app can display hc terminals | a Rex client can display blocks independently of vega |
 | placement (UI) | herdr-app space / tab (labels `herdr.space`, `herdr.tab`) | session / window / split / detached |
 
 ## The interface
@@ -62,9 +53,11 @@ pub trait Mux {
     fn backend(&self) -> Backend;
     fn caps(&self) -> Caps;
 
-    fn own(&self) -> Result<Option<TerminalId>, Failure>;        // ancestry-verified, see World detection
+    fn own(&self) -> Result<Option<TerminalId>, Failure>;        // ancestry-verified on the owner
     fn machines(&self) -> Result<Vec<Machine>, Failure>;
-    fn list(&self) -> Result<Vec<Terminal>, Failure>;            // every reachable machine
+    fn list(&self) -> Result<Vec<Terminal>, Failure>;            // inventory in backend scope
+    fn list_for_cleanup(&self) -> Result<Vec<Terminal>, Failure>; // complete or error
+    fn get_within(&self, id: &TerminalId, timeout: Duration) -> Result<Terminal, Failure>;
     fn get(&self, id: &TerminalId) -> Result<Terminal, Failure>;
     fn resolve(&self, name_or_id: &str, machine: Option<&str>) -> Result<Terminal, Failure>;
 
@@ -95,7 +88,7 @@ its ancestry-verified parent when wanted.
 Where a terminal is shown and how the human is pointed at it is not the multiplexer's business: see
 [The UI seam](#the-ui-seam).
 
-`Guard` is `None | IfIdle | Force`; `Sent` is `{ started: bool, turn: u64 }`. `Until` is `Exit | Status(..)`.
+`Guard` is `None | IfIdle | Force`; `Sent` carries `started: Option<bool>`, `turn: u64` and `status: Option<Status>`. `Until` is `Exit | Status(..)`.
 `Events` yields `Snapshot(Vec<Terminal>)`, `Created`, `Changed` (status, turn, title, meta), `Finished`,
 `Removed`, `Missed` (the consumer must take the next snapshot) and a heartbeat.
 
@@ -103,90 +96,207 @@ Above the trait, not in it (vega policy, the same for every backend): paused mac
 (`paused::check`), the corp-to-private direction check, draft hold, mail pointers, dialog classification,
 supervision, the registry, spawn and parent records, tiers, footers.
 
-### Capabilities
+## Selecting a machine and its mux
 
-A backend fills a gap itself where it can (metadata store, fan-out over hosts). `Caps` names only what
-cannot be emulated, so callers ask for a capability, never for a backend name:
+Use one host-local declaration. The proposed file `$XDG_CONFIG_HOME/vega/mux.toml`
+(default `~/.config/vega/mux.toml`) contains `backend = "rex"` on callisto and triton,
+and `backend = "hc"` on each agent host. The machine key is the existing registry/mail
+identity from `state::post_host()`. Onboarding writes the file and pins that identity
+for the login service. vegad publishes its machine, selected backend and availability
+with its existing host presence. The file is authoritative even when the registry is down.
 
-| capability | hc | Rex 1.0.1 | effect when missing |
-|---|---|---|---|
-| `native_meta` | yes (labels) | no | backend uses the vega-side store |
-| `native_parent` | yes | no | parent comes from vega's records only |
-| `child_bound_to_parent` | yes (default; vega passes `outlive_parent`) | no | children always outlive; nothing to do |
-| `status` | native | `Reported` (OSC 7501, only if the program emits it) | agents show `Unknown`; delivery falls back to screen checks |
-| `atomic_idle_send` | yes (`send --if idle`) | no | check-then-send race; vega's draft hold still applies |
-| `merged_inventory` | yes (one core lists every machine) | no (one server per host) | backend asks each host |
+Today `mux::current()` accepts an unset `VEGA_MUX` or `hc` and returns the hc adapter.
+Add `Backend::Rex`. Make `current()` read the local declaration. During migration an
+absent file retains the existing hc default on legacy installs. New installs declare
+their mux explicitly. A malformed file or unknown value fails with the file path and
+the accepted values. A conflicting `VEGA_MUX` fails with the declared machine and mux.
+Keep the environment selector for isolated tests with no declaration. Never select by
+installed binaries, inherited pane variables or whether either server happens to answer.
 
-### Operation map
+For an operation on another machine, resolve its registry identity and apply existing
+direction and paused-host checks first. Route to the owning vegad, which verifies the
+requested backend and uses its local adapter. An unknown host gives `unknown_machine`.
+An offline host or conflicting advertisement gives an unavailable or mismatch error.
+An explicit prefix asserts the expected mux. It cannot change the destination's mux.
+A disagreement between `--machine` and a qualified address fails before dispatch.
+Keep existing hc peer routing working through migration. Filter hc's merged rows to
+their declared owners and deduplicate by canonical ID when composing a fleet view.
+A failed host stays visible as unavailable. A failed fleet read cannot prove local absence.
 
-| operation | hc (RPC over `hc connect`) | Rex 1.0.1 (`rex api`) |
-|---|---|---|
-| `own` | `HC_TERMINAL_ID` + `terminal.get` pids | `REX_BLOCK` + `com.superlogical.terminal.process` pids |
-| `machines` | `machine.list` | `hosts.list` |
-| `list` | `terminal.list` (all machines) | per host: `session.list` + `session.list_blocks` |
-| `get` / `resolve` | `terminal.get` (id or unique live name) | `session.describe_block`; names via `target.resolve` (labels are not unique: several matches are an error) |
-| `spawn` | `terminal.run` (`argv`, `env`, `cwd`, `name`, `labels`, `on`, `no_parent`, `outlive_parent`, `wait`) | `session.new_window` / `new_split` / `new_block` with `shell=none`, env, cwd, label, `idempotency_key`; `rex -S host` for a machine |
-| `send` | `terminal.send` (`if`, paste, Enter, reports `started`) | `com.superlogical.terminal.write` + `block.event` Enter; guard from `program_status` / `input_mode` |
-| `keys` | `terminal.keys` | `block.event` / `client.key` |
-| `read` | `terminal.read` (`lines`) | `com.superlogical.terminal.format` (text) |
-| `wait` | events (`finished`, `status`) | `rex wait`; events `terminal.child_exited`, `program_status_changed` |
-| `kill` / `remove` | `terminal.kill` / `terminal.rm` | `block.close` / nothing (a closed block is gone) |
-| `set_meta` | `terminal.label` | vega-side store |
-| `events` | `events.subscribe` (snapshot, created, finished, removed, status, turn, title, labels, `missed`, heartbeat) | `rex events --json --all` per host (`block_created`, `block_closed`, `program_status_changed`, `title_changed`, ...) |
-| `exec` | `machine.exec` | `rex -S host run --wait` + capture, or ssh |
+### Addresses and caller identity
 
-Unknown for Rex, each needs a spike before a backend is written: whether Claude Code and Codex emit OSC 7501;
-resume (`OSC 7577`: Claude yes through Rex's hook, Codex not yet); Rex under WSL.
-
-## Metadata without k/v labels
-
-vega's labels are data, not decoration: `vega.role`, `vega.project`, `vega.mode`, `vega.tier`, `vega.model`,
-`vega.bead`, `vega.parent`, `vega.worktree-placeholder`, `vega.review` and more. Rex has one non-unique label
-string per block.
-
-- The interface exposes `Terminal.meta` and `set_meta`. Callers never know where it lives.
-- hc: labels, as today, behind `Mux`; herdr-app mods read the vega inventory below.
-- A backend without labels uses a vega-side store on the machine that runs the terminal:
-  `$XDG_STATE_HOME/vega/mux-meta/<backend>-<encoded id>.json`, holding the map plus the terminal's start time
-  as a guard against id reuse. The backend writes it at `spawn` (remote: through `exec`) and deletes it on
-  `Removed`. Reading another machine's metadata goes through `exec` in the backend's `list`.
-- The backend's one label string carries the vega name, so a human reading the multiplexer's own UI still
-  sees it.
-- Filtering by metadata is done by vega after `list`, for every backend.
-
-## Addresses
-
-Grammar: `[<backend>:][<machine>/]<id>`.
-
-| form | meaning |
+| Input | Resolution |
 |---|---|
-| `t7`, `io/t7` | hc, by id shape (`t` + digit + alphanumerics) |
-| `hc:t7`, `hc:io/t7` | hc, explicit |
-| `rex:<short id>`, `rex:io/<short id>` | Rex; the prefix is required, its ids have no reserved shape |
-| a name | resolved through the caller's backend, then the others; several hits are an error |
+| `t7`, `io/t7`, `hc:t7`, `hc:io/t7` | Preserve existing hc address forms and storage tokens. |
+| `rex:block:<uuid>`, `rex:callisto/block:<uuid>` | Local or named Rex host. Store the complete `block:<uuid>` returned by Rex. |
+| Name or Rex ID suffix | Resolve once on the selected host. Report all ambiguous matches and ask for a full address. Never persist a suffix or a label as identity. |
 
-Stored records (state files, registry rows, spawn records, gate state) keep the canonical form with the backend,
-as they do today (`backend` field, storage token `hc-<encoded>`). The token becomes `<backend>-<encoded>`;
-`hc-` tokens stay valid. Rows of an unknown backend (the retired `herdr`) are stale.
+A local `TerminalId` may have `machine: None` inside the adapter. At a host boundary
+fill it with the owner's registry name. Store or transmit backend, machine and full ID
+together in new mail routes, parent links, spawn records and land receipts. On the owner,
+normalize its own machine to local scope for existing lookups. Keep `hc-<encoded address>`
+keys readable, including old local keys. Interpret an old bare hc ID only in its original
+host context. Use the same component encoder with the `rex-` prefix for new Rex keys.
 
-## World detection
+For example, a spawn from `hc:proteus/t7` with `--machine callisto` goes to
+callisto's vegad. It returns `rex:callisto/block:<uuid>` and records
+`hc:proteus/t7` as the parent. A reply uses that original parent address.
 
-Which terminal hosts this process? Environment alone is not proof:
+For `own()`, the caller on the owning host checks its actual process ancestry against
+the live terminal's PIDs. A vegad lookup can supply those PIDs, but vegad's own ancestry
+cannot identify a CLI caller. Check only the configured backend. An inherited
+`HC_TERMINAL_ID` in a Rex block, or an unrelated `REX_BLOCK`, proves nothing. Clear
+inherited terminal, client and server selectors in the login service. Address the local
+Rex server explicitly under the service account.
 
-- Trap: a multiplexer server inherits the environment of whatever started it. A Rex server autostarted from an hc
-  terminal hands `HC_TERMINAL_ID` to every Rex terminal; the reverse holds for an hc core started in a Rex block.
-- Rule: each backend whose variable is set (`HC_TERMINAL_ID`, `REX_BLOCK`) is asked for that terminal's pids;
-  the claim counts only if this process descends from one of them (today's hc check, generalized).
-- If two backends verify (a server really running inside the other's terminal), the nearer ancestor wins.
-- No verified claim: not in a terminal.
-- `VEGA_MUX=<backend>` restricts detection to one backend (tests, emergencies).
-- Daemons (vegad) strip every backend's variables, as they strip `HC_*` today.
+## Rex capability and operation map
 
-Which backend does an operation use? By address prefix or shape; for a new terminal the caller's own backend,
-else the configured default (`VEGA_MUX`, then the only installed one). Inventory is the union over enabled
-backends, so both can run during a move.
+Surveyed on proteus on 2026-12-14 with `REX_AUTOSTART=0`. The bundled CLI's
+`rex version` and the running server's `server.version` both reported 1.0.1, API
+revision 31 (darwin_arm64). Evidence below comes from `rex --help`, the installed
+skill (`rex __internal skill --feature-session-naming=false`), `rex api list`, and
+the named `rex api describe METHOD` schemas. `terminal.*` in the tables abbreviates
+`com.superlogical.terminal.*`. The shell flavor and event names come from the read-only
+`rex api call block_creator.list '{}'`. The hc column records the existing adapter. The last column describes proposed Rex behavior.
+
+| `Caps` field | hc today | Rex evidence | Rex behavior |
+|---|---|---|---|
+| `native_meta` | true | `session.set_block_label` takes one string. `session.describe_block` has no key/value map. | false. Keep the display name in the label and vega keys on the owner. |
+| `native_parent` | true | `session.new_block` takes a session. `list_blocks.owner` names a client. | false. Record the verified parent terminal at spawn or explicit adoption. |
+| `child_bound_to_parent` | true | `session.new_block` has no parent or lifetime field. A detached block runs on its own. | false. An independent child can outlive its parent. Refuse a requested lifetime binding before spawn. |
+| `status` | Native | `terminal.program_status` returns OSC 7501 records with state, owner and update time. An empty set is valid. | Reported. A known agent without a usable report has status Unknown. |
+| `atomic_idle_send` | true | `block.event` takes a target and one event. `terminal.write` acknowledges queued bytes. Neither accepts a status condition. | false. Refuse `Guard::IfIdle` before writing any input. |
+| `merged_inventory` | true | `session.list` covers one server. `hosts.list` lists configured destinations. | false. Each vegad serves its local rows. The hub can combine host results. |
+
+| `Mux` method | hc today | Rex evidence | Rex adapter contract |
+|---|---|---|---|
+| `backend` | `Backend::Hc` | `server.version` reports `rex_version` and `api_revision`. | Return `Backend::Rex` from the declaration, including while offline. |
+| `caps` | `Hc::caps()` | `rex api list`, `session.new_block`, `terminal.program_status`, `block.event`. | Return the six values above. Check API compatibility on connect. |
+| `own` | `HC_TERMINAL_ID` and `terminal.get` | Rex skill identifies `REX_BLOCK`. `terminal.process` supplies child and foreground PIDs. | Resolve the full block and verify local host, live state and ancestry. No verified claim yields `None`. |
+| `machines` | `machine.list` | `hosts.list` lists saved Rex connections. Its labels belong to that server. | Use declared registry machines for vega routing. Advertise the local machine even if it has no saved Rex peers. |
+| `list` | `terminal.list` | `session.list` then `session.list_blocks` includes detached blocks, creator and host ID. | Enumerate every session on this server. Include terminals started outside vega. Load terminal details as for `get`. |
+| `list_for_cleanup` | Strict parse of `terminal.list` | `session.list_blocks` distinguishes placement, creator and host. `terminal.process` can omit unreadable cwd. | Require a fresh, complete owner scan. Skip positively identified nonterminal creators. An unclassified block, wrong host, failed session or unstable enumeration invalidates the scan. Preserve rows with unknown paths. |
+| `get` | `terminal.get` | `target.resolve` finds the containing session. `session.describe_block`, `terminal.process`, `title` and `program_status` describe the occupant. | Read the block by full ID, join its sidecar, map child, foreground and last exit. Re-resolve once on a session move. Of the process arguments, Rex exposes only argv0. Use recorded launch argv where known. |
+| `get_within` | `terminal.get` with RPC deadline | Global `rex --timeout DURATION` bounds each request. | Share one deadline across resolution, detail calls and retries. Cancel the CLI at expiry and report `rex_timeout`. |
+| `resolve` | `terminal.get` by address or unique name | `target.resolve` returns `not_found` or `ambiguous` per query. It searches detached blocks too. | Search block targets across the selected host's sessions with neutral caller context. Require a unique terminal. Return its full ID. |
+| `spawn` | `terminal.run` | `session.new_block` takes flavor, label, options and a short-lived idempotency key. The shell flavor takes command array, shell, env, cwd and exit policy. | Use a known session and direct argv. Store lineage and metadata on the owner. See spawn rules below. |
+| `send` | `terminal.send` | `block.event` supports paste and key, ordered on one connection. `rex send --help` documents a separate Enter. | For permitted direct sends, paste once then send Enter to the same full ID. Report `started: None`. Never replay uncertain input automatically. |
+| `keys` | `terminal.keys` | `block.event` delivers directly to the block. `client.key` gives bindings first chance. | Map supported key names to block key events in order. Validate the entire sequence before sending. |
+| `read` | `terminal.read` | `terminal.format` returns screen plus scrollback, `blob_read` continues by byte offset and `terminal.size` supplies rows. | Tail the complete plain text for Last(n). For Visible, keep the last screen-height physical rows with wrapping and blanks preserved. Verify resize and alternate-screen behavior in the fixture. |
+| `wait` | `events.subscribe` | `rex wait --for DURATION --json` returns the terminating payload. `terminal.process.last_exit` and `program_status_changed` are available. | For Exit use the payload or retained exit record. For Status subscribe before checking current state, then follow reports until the deadline. Distinguish timeout, removal, disconnect and unknown exit code. |
+| `kill` | `terminal.kill` | `block.close` by block ID ends its program and emits `block_closed`. Undoable close may keep it running. | Close the exact block with undo disabled. Wait for confirmed closure. Retain the last typed terminal as finished, exit code unknown unless observed. |
+| `remove` | `terminal.rm` | `block.close` also closes a retained block. The skill documents that a kept-open exited block accepts no input. | Reject a live block. Close an exited retained block if present, then forget its finished record. A repeat on a confirmed removed ID is harmless. |
+| `set_meta` | `terminal.label` | `session.set_block_label` only changes the display label. | Apply key updates and deletions atomically in the owner store. Emit a typed Changed event. |
+| `events` | `events.subscribe` | `rex events --all --json`, `session.attach_all` and shell flavor events cover block lifecycle, process, title and status. Slow subscribers can disconnect. | Subscribe before listing. Buffer changes, reconcile by full ID, emit Snapshot then typed changes. Emit Missed then a fresh Snapshot on a gap. On disconnect fail the stream. Resubscription starts with a fresh Snapshot. Generate heartbeats while connected. |
+| `exec` | `machine.exec` | `rex run --wait` opens a PTY block and returns its child's status. `capture` yields formatted terminal text. | Execute direct argv with pipes on the owning host through vegad's authorized command path. Preserve binary stdin, separate stdout/stderr, exit code or signal, duration, truncation and timeout. |
+
+Keep `Mux::exec` internal to authorized vega operations. If a remote
+operation has no authorized route to the owner, return `host execution unavailable on <machine>`. A PTY capture cannot reconstruct separate byte streams.
+
+## State owned by the Rex host
+
+Decision 2 below has not been built. vegad is the single writer for files in
+`$XDG_STATE_HOME/vega/mux-meta/` (default `~/.local/state/vega/mux-meta/`).
+Use one `rex-<encoded full block ID>.json` per terminal on its owner. Store the
+qualified ID, Rex host ID, server instance, start identity when known, vega keys,
+launch cwd and verified parent. Reuse existing spawn records for launch arguments,
+session and brief. Exclude credentials and explicit environment values. A native Rex
+block initially has empty metadata and no known parent. Its label remains a display name.
+
+Serialize updates per ID and replace files by atomic rename. Journal a spawn intent
+before creating the block, then bind the returned full ID before reporting success.
+Retry within Rex's idempotency window using the same key. If the result is still
+ambiguous after that window, report an unresolved spawn and reconcile it before
+creating another. A metadata write failure after creation must surface the created
+ID for recovery. Never adopt a block by matching its label alone.
+
+`server.status` exposes host and instance IDs. Revision 31's block description has
+no creation timestamp. On restart or reconnect, validate records against a complete
+inventory and the stored incarnation. Quarantine uncertain matches, including a reused
+ID from a different server instance, until identity is proven. Preserve state while the
+server is down. For a tracked terminal, confirmed exit or closure produces Finished.
+Keep the last typed row for list/get/wait, including any known exit result. Omit it
+from live inventory. Clear the active metadata and parent link when the block closes.
+Explicit remove forgets the finished record and emits Removed. A closed native block
+with no retained record emits Removed directly.
+
+## Rex host behavior
+
+- **Spawn.** Run in a vegad-owned Rex session identified by full session ID. Create it
+  lazily with `session.create` and remember it. Start a detached terminal with
+  `shell=none` and a command array. Validate the requested cwd on the owner first
+  because Rex falls back to the home directory. Set `exit.on_completion=false` for
+  vega spawns so even a fast exit can be observed. Supply the harness brief as its
+  supported argv input. Preserve unknown first-message delivery and any pending brief
+  across startup dialogs. Explicit first-turn wait and recovery to a shell
+  (`Spawn.keep`) need stronger signals than `rex run --wait` and `--keep-open` offer.
+  Refuse those requests before launch with “first-turn wait unavailable on Rex” or
+  “shell recovery unavailable on Rex”. Explicit parent binding gives “Rex children
+  outlive their parent”. A cross-host parent is always a vega record.
+- **Send, read, wait and kill.** Default `vega mux send` uses post. Direct input
+  (`--now`) is available to an explicitly selected
+  terminal under the existing draft and blocked-agent rules. Handle None and Force
+  according to the caller's existing policy. A failure between paste and Enter reports
+  “partial send, inspect the terminal before retrying”. IfIdle gives “Rex cannot send
+  atomically when idle”. Reads and bounded waits use the mappings above. A target
+  without a known reporter gives “agent status unavailable on Rex” for a status wait.
+  A known reporter that does not reach the requested state times out.
+  Kill acts on one block, including a detached block.
+- **Agent status.** Map the five known OSC 7501 states and update time of the current
+  agent's root report. Match its owner to the current process where available. Treat
+  missing, stale-owner or unrecognized reports as Unknown. A plain shell has no agent.
+  A child task's status describes that task only. Rex supplies no turn counter or
+  proof of first-prompt consumption. Use zero for an unknown turn in today's numeric
+  field and never use it as delivery evidence. [Rex program status](https://www.superlogical.com/rex/docs/build/program-status)
+- **Post pointers.** Persist mail and route by full backend, host and ID. The owner
+  verifies live identity. In the first release Rex recipients read pending mail with
+  `vega post inbox`. Report `mail queued on <machine>, read with vega post inbox`.
+  Hold automatic terminal pointers, including parent and urgent pointers, since no
+  guarded write can protect a human draft. A screen read or `terminal.input_mode`
+  (echo, canonical mode, signals) cannot close that race. CLI input explicitly requested
+  by a human is a separate operation. A timeout keeps mail pending. Only confirmed
+  closure can mark the terminal gone.
+- **Live inventory and janitor.** `vega mux live [--machine …] --json` uses the
+  owning vegad's fresh `list_for_cleanup`. Include every live terminal, including
+  ordinary shells and detached blocks. Canonicalize paths on that host. Keep unknown
+  cwd and launch cwd as nulls. Janitor may use its existing launch-cwd fallback.
+  A complete empty list exits zero. On scan failure, return nonzero with empty stdout.
+  On missing locations or incomplete inventory show “live location unknown, retain
+  checkout”. A cached UI list or a failed scan cannot authorize cleanup.
+- **UAC land and prune.** Prune needs a fresh complete inventory with known current
+  paths and no occupant of the checkout. Land also proves the same sentinel, session,
+  success report, brief, parent and worktree, and idle/done status before closing it.
+  Carry qualified IDs into receipts and recheck before each destructive step. On a
+  Rex host with missing proof report “sentinel identity or status unknown, retain
+  terminal and worktree”. Existing Git, bead, gate and Worktrunk checks still apply.
+
+## Running headless
+
+[vega-105f.14](vega-bead:vega-105f.14) makes `vega post relay install` install the
+Linux systemd user unit or macOS launchd login job. It pins the registry identity and
+service environment. The unit starts one vegad at login, independently of any app.
+A second start is idempotent. Put the matching vega CLI, vegad/relay and required
+plugins on the service PATH. Install the Rex CLI and a compatible personal Rex server
+for the same OS user. Make its local socket, vega config and state available to the
+service. Configure broker identity and grants for remote mail and peer routing. Install
+the requested harness and project tools only for workloads that use them. The Linux
+hosts need neither hc nor a herdr-app window. [Rex server modes](https://www.superlogical.com/rex/docs/linux/server-modes)
+
+Provision the Rex server separately. vegad connects with `REX_AUTOSTART=0`.
+If the server is absent, keep vegad and its mailbox available, report `rex_unavailable`
+and retry with backoff. `vega post relay status` should distinguish a running vegad,
+configured mux, connected Rex server and unavailable inventory. Preserve the existing
+failure predicates for missing binary, disconnect and deadline. Only a confirmed missing target gives `pane_not_found`.
 
 ## The UI seam
+
+**Target.** All vega UIs consume vegad. The Rex adapter needs the hub to route commands
+to the owning host, expose host capabilities and availability, carry qualified terminal
+IDs, publish typed snapshots and changes, and surface pending mail or refused actions.
+Layout and focus belong to the UI. A headless spawn needs no UI response. Transport,
+versioning and commands are designed in [vega-105f.16](vega-bead:vega-105f.16).
+
+**Existing hc path.** The following describes the interface being migrated.
 
 A UI is where the human sees terminals and vega's state: herdr-app today, perhaps vega's own UI later. Two
 directions cross the seam, and they get two different shapes.
@@ -254,7 +364,7 @@ name, not spread through plugins. Another UI brings its own equivalents and reus
 `hc_timeout`, `hc_bad_output`); callers test them through `Failure::is_unavailable()` and friends instead of
 comparing strings.
 
-## Migration (vega-105f.3)
+## Original hc migration ([vega-105f.3](vega-bead:vega-105f.3))
 
 No behaviour change; the fake `hc` in the tests stays the contract.
 
@@ -268,15 +378,64 @@ No behaviour change; the fake `hc` in the tests stays the contract.
    behind `Ui` (herdr-app + `Headless`); `layout.switch`, `vega window` and the config units stay in
    `plugins/config` as herdr-app adapter code.
 
-Not in vega-105f.3: moving the mods off direct hc label reads onto a vega read model. That is JS work with
-visible UI risk and gets its own bead after vega-105f.3.
+The mods moved to the vega read model in [vega-105f.5](vega-bead:vega-105f.5).
 
 ## Decisions (Slayer, 2026-12-09)
 
-1. Crate name: `vega-herdr` stays in vega-105f.3; a rename is a later chore.
+1. Crate name: keep `vega-herdr` for the hc migration.
 2. Metadata store for label-less backends: a local file per terminal and machine under
-   `$XDG_STATE_HOME/vega/mux-meta/`, not the NATS registry. Not built in vega-105f.3.
+   `$XDG_STATE_HOME/vega/mux-meta/`, not the NATS registry. Deferred to the second backend.
 3. Transport error codes stay `hc_*`; callers test them through `Failure::is_unavailable()` and friends.
-4. Moving the mods onto the vega data contract is its own bead after vega-105f.3.
+4. Moving the mods onto the vega data contract is a separate change after the hc migration.
 
 Phase B adds `Terminal.keep` (default false) and `resume::record_terminals` for explicit-session scans, `Failure::is_missing_backend()`, a default `Mux::get_within(id, timeout)` with an hc RPC deadline, and the Windows existing-only `mux::hc::core_status()` diagnostic.
+
+## Contract tests and rollout
+
+Extend [the existing mux contract](../../crates/vega-herdr/tests/mux.rs). Run the same
+typed assertions in two isolated subprocesses, each with a temporary host config, state
+directory and fake binary first on PATH. Keep the fake `hc connect` wire checks. Add a
+fake `rex` using revision 31 JSON from the described schemas. Set `REX_AUTOSTART=0`
+and reject unexpected server or client commands. Exercise differences by capability.
+
+| Case | Required observations |
+|---|---|
+| Host and caller identity | Both host declarations, legacy hc keys, conflicting prefix/env, unreachable owner, equal labels on different hosts and an ambiguous suffix. Verify own with child/foreground ancestry and reject inherited or finished IDs. |
+| Terminal lifecycle | Direct argv with spaces and shell characters, env, cwd, parent and metadata. Assert get/list/resolve for a native shell and a detached block. Exercise visible/last reads, keys, exit before wait, retained exit, close and repeat remove. |
+| Input and status | Assert hc's atomic guard. On Rex, IfIdle writes zero events. A direct paste precedes Enter. A partial failure never auto-replays. Unknown status keeps mail pending. A real reported state can satisfy a bounded wait. |
+| Failure and recovery | Bound get and wait across multiple calls. Test child exit versus transport failure, slow snapshots, event gaps, disconnect/reconnect, metadata changes, concurrent updates, uncertain spawn replies and a recycled ID after restart. |
+| Cleanup and execution | Preserve binary stdin and distinct stdout/stderr, signals and timeouts. Reject incomplete scans, retain unknown paths, cover janitor, land and prune with local, remote, finished and nonterminal rows. |
+
+After the fake contracts pass, run an opt-in smoke test on an isolated Linux Rex
+server with its own account and state. Verify physical screen rows, events, exit
+retention, restart identity and login-service recovery. Then onboard one host at a time.
+The design survey verified CLI help, published documentation and read-only server
+schemas on macOS. It did not exercise terminal input, spawn, exit, event streams,
+Linux services, either target host, or OSC 7501/7577 support in individual harnesses.
+The contract tests above are planned work.
+
+### Proposed bead titles in order
+
+1. **Start vegad at login** — deliver the service and headless status in [vega-105f.14](vega-bead:vega-105f.14).
+2. **Route terminal operations to the owning vegad** — use the hub design and implementation in [vega-105f.16](vega-bead:vega-105f.16) and [vega-105f.17](vega-bead:vega-105f.17).
+3. **Declare one mux per machine** — add host declarations, discovery, qualified IDs and legacy hc reads under [vega-105f.19](vega-bead:vega-105f.19).
+4. **Implement Rex terminal operations and local metadata** — add the adapter, owner-side state, event recovery and both fake contracts.
+5. **Use Rex capabilities in mail and cleanup** — port guarded callers, inventory, janitor and UAC receipts and test their refusals.
+6. **Onboard callisto, then triton** — pass the isolated Linux smoke test, verify login and local CLI operations on callisto, then repeat on triton.
+
+Steps 3–6 are proposed slices of the existing implementation bead. The release check is
+`nice -n 10 mise run check` with exit code zero.
+
+### Open questions for the Slayer
+
+- **When should the implicit hc default end?** Keep it for existing installs until every
+  agent machine publishes an explicit declaration. Require declarations at new onboarding.
+- **How should a Rex recipient learn about mail?** Start with inbox reads and vegad UI
+  notifications. Enable automatic terminal pointers only with a tested guarded input path.
+- **Which agent features belong on the first Rex hosts?** Ship direct spawn and explicit
+  sends. Leave bound children, first-turn wait and recovery to a shell unavailable until
+  their semantics can be demonstrated. Use the agent machines for tasks that need them.
+- **Must these Linux servers serve requests before any login?** Start with the login
+  service in [vega-105f.14](vega-bead:vega-105f.14). If boot-time availability is needed,
+  enable user lingering and arrange the personal Rex service under the same account
+  during host onboarding.
