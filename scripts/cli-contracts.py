@@ -24,6 +24,8 @@ def normalize(text, replacements):
              + r", |\d+ commits? past v" + semver + r", )?(?:[a-f0-9]+|unknown)(?:, dirty)?)")
     text = re.sub(r"(?m)^(vega(?:-[a-z-]+)?) " + semver + r"(?:-dev)? \(" + stamp + r"\)$",
                   r"\1 <VERSION>", text)
+    # argparse (vega service) titles this section differently before Python 3.10.
+    text = text.replace("optional arguments:", "options:")
     return text.replace("\r\n", "\n")
 
 
