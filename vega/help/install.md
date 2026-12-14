@@ -3,6 +3,8 @@ vega install: recover an interrupted publication or select a previous build.
 Usage:
   vega install plan --artifacts <list>  Read-only ownership/publication preview.
   vega install attest --reviewed <name>...  Record operator-reviewed file hashes.
+  vega install attest --reviewed-all --artifacts <list> [--yes]  Review all present regular artifact names.
+  --allow-physical <absolute-directory>  Consent to a resolved public directory (repeatable).
   vega install rollback <name>   Restore one plugin, e.g. mux or vega-mux.
   vega install rollback --all    Restore all names with a previous build.
   vega install recover           Finish a journaled publication under the lock.
@@ -29,39 +31,52 @@ even if a pending artifact is missing. This recovery also uses the journal and l
 A missing or changed artifact fails before switching; restore that file from the
 saved build, then recover. Never delete current, journal.json or a worker image.
 A changed/unowned public path is preserved; resolve its ownership before retrying.
-Ownership requires a matching receipt, identical new artifact bytes, or a regular
-public executable whose bounded --version probe identifies this exact vega name.
-Cargo package metadata alone proves nothing about the present file. Human symlinks
-without matching receipts are preserved. Unproven retired paths stay, with a reason.
-A collision at a required name stops publication before changing public paths.
+Ownership requires a receipt whose hash/link target matches the present path,
+identical new artifact bytes, or explicit operator attestation. The installer never
+executes an existing file to infer ownership. Cargo package metadata and printable
+version strings prove nothing about the present file. Human symlinks without
+matching receipts are preserved. Unproven retired paths stay, with a reason.
+A collision at a required name stops publication before staging or replacement.
 
 plan reads the same artifact list as publication (one Cargo package ID and absolute
 executable path per line, separated by a space). It lists every public name and
 the five forwarding shims, evidence, intended action and whether ownership stops
-publication. Receipt hash/target and exact-byte decisions are final. A regular
-vega executable without that evidence is self-identification-required, with stop
-undetermined: plan never runs it. Publication performs its bounded version probe.
-Forwarding shims and vega_uber_capture have no usable identity probe. Without a
-matching receipt or identical new bytes, their ownership is definitively unowned.
-plan writes nothing, takes no lock, and never recovers a pending journal. It exits
-0 when the preview succeeds even if publication would stop. It does not run the
-staged build's smoke probes; pending journals also make the outcome undetermined.
+publication. An existing file without matching evidence is unowned and blocks a
+required name. plan writes nothing, takes no lock, and never recovers a pending
+journal. It exits 0 when the preview succeeds even if publication would stop.
+It does not run the staged build's smoke probes; pending journals alone make the
+outcome undetermined. Only new artifacts in the new generation receive smoke probes.
 
-Flat hosts without receipts can stop on the five shims and the capture hook.
+A flat host without a receipt stops at every existing vega file that differs from
+the new artifact, including all public executables, five shims and capture hook.
 install.json's checkout/commit does not prove any present file's ownership.
-Blocked publication lists all collisions and prints the exact attestation command
-using the running newer core's absolute path: the old public vega may not support
-install commands yet. Only after reviewing those files as your vega install, e.g.:
-  ./target/release/vega install attest --reviewed shims/agent-browser shims/bd shims/gh shims/git shims/tea vega_uber_capture
-Then retry installation. This explicit operator assertion records current hashes
-in install-receipt.json under the prefix lock; it does not change executable bytes
-or execute them. It refuses symlinks, special files and nonexecutables, preflights
-every name, and preserves other receipt entries. Use only the names actually
-reviewed. A human symlink must be preserved and resolved separately, never attested.
-Builds from 7742ca78 onward, before this generation step, write receipts
-automatically when the optional Python writer succeeds. Normal upgrades through
-such an install need no attestation. Missing/skipped receipts require the explicit
-review above when neither exact bytes nor executable self-identification suffices.
+The normal migration is to install a build from before this generation step first:
+builds from 7742ca78 onward write receipts when the optional Python writer succeeds.
+Then install this build. The fallback is explicit review and attestation.
+Blocked publication lists all collisions and prints the filled-in command using
+the running newer core's absolute path; the old public vega may lack install commands:
+  ./target/release/vega install attest --reviewed vega-mux shims/git
+To review all artifact names that exist as regular executables in one command:
+  ./target/release/vega install attest --reviewed-all --artifacts /absolute/artifacts.list
+It lists the physical paths and hashes without writing. After reviewing that set,
+repeat with --yes to record it (no need to type all 33 names). Only names in the
+artifact list are included; symlinks, special files and nonexecutables are excluded.
+Named --reviewed refuses those paths. Attestation never executes a file or changes
+its bytes. It preflights every reviewed file, records physical paths and hashes
+in install-receipt.json under the prefix lock, and preserves other receipt entries.
+Retry installation after review. Human symlinks must be resolved separately.
+
+Public bin and shim directories are resolved once and pinned by open directory
+descriptors. If either directory or an ancestor inside ~/.local is a symlink,
+attestation and publication refuse and print the resolved physical directory.
+Only explicit --allow-physical repeating that exact absolute path permits it:
+  ./target/release/vega install attest --reviewed vega-mux --allow-physical /reviewed/bin
+Pass the same flag on publication, plan, rollback or recovery as needed. Repeat it
+for each redirected public directory, including both if ~/.local itself is a link.
+Attestation does not permanently waive this consent. Receipt paths are physical;
+selection receipts also record both physical public directories. Public file opens,
+links, replacements and retirements use the pinned directories, so a later ancestor
+swap cannot redirect them. Leaf symlinks are still never eligible for attestation.
 
 A running vegad hands off at a quiet point. Busy activation stays pending;
 installation does not force a restart. Stopped hosts stay stopped. Existing

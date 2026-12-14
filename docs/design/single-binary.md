@@ -150,7 +150,7 @@ Keep all former public entry names initially, including `vega-project`, `vega-wi
 
 For an existing flat install, first stage a complete working old generation and seed a receipt. Convert each verified managed path to an indirection still selecting the same old program. Only then switch the generation. Update the install record atomically after publication. Journal the previous pointer and pending receipt so a retry can finish or roll back after an interruption. Keep state formats readable by the previous generation. Roll back by restoring the pointer and receipt under the same lock. Read the selected manifest to choose the old worker path and argv, then let a running worker hand off. Never overwrite the bytes of a mapped executable.
 
-Record managed names, target identities/digests, prefix and commit. Replace or retire only a proven owned file/link in that prefix. Without a matching receipt, require exact new-artifact bytes or a bounded identity probe of a regular public executable of that vega name. Historical Cargo metadata alone is insufficient; never follow a human symlink for the probe. Leave an unidentifiable file alone and report its path and reason. If it occupies a required compatibility path, leave the old generation active until ownership is resolved. No wildcard deletion on PATH. Carry forward existing retirements (`vega-skill`, `vega-board`, `vega-open`, old `herdr` shim) for proven legacy artifacts. For retired binaries also exclude known managed artifacts from discovery. Unrelated third-party plugins keep working.
+Record managed names, target identities/digests, prefix and commit. Replace or retire only a proven owned file/link in that prefix. Without a matching receipt, require exact new-artifact bytes or explicit operator attestation. Never execute an existing prefix file to infer ownership: a printable identity string is forgeable. Historical Cargo metadata alone is insufficient. Leave an unidentifiable file alone and report its path and reason. If it occupies a required compatibility path, leave the old generation active until ownership is resolved. No wildcard deletion on PATH. Carry forward existing retirements (`vega-skill`, `vega-board`, `vega-open`, old `herdr` shim) for proven legacy artifacts. For retired binaries also exclude known managed artifacts from discovery. Unrelated third-party plugins keep working.
 
 `vega upgrade` retains the install-record checkout, clean-tree and fast-forward checks, deploy-managed refusal and existing ancillary steps. Build and verify before activation. Run onboard using the published path so it reports the new changelog. Keep local-only plugin overrides out of deployment evidence and generation selection. [Upgrade flow](upgrade.md)
 
@@ -353,33 +353,50 @@ to a fresh inode. It never unlinks the old public entry first. This refinement w
 approved during implementation: pre-step-2 daemons use canonical `current_exe` and
 would watch an immutable generation forever if rollback launched them through a
 symlink. Keeping the public inode path preserves their watcher in both directions.
-Receipts must match the existing hash/link target. Pre-receipt installs can use
-an exact match to the new artifact, or a regular public executable identifying
-itself as that exact vega name with a one-second, 4 KiB --version probe in scratch
-HOME/XDG. The probe opens without following links and executes a private snapshot.
-Cargo's historical package/bin list never proves ownership of present bytes.
-Shims forwarding version to another tool need receipts or an exact artifact match. An
-unidentifiable or changed file blocks publication and is preserved. Retired
-`vega-skill`, `vega-board`, `vega-open` and the old herdr shim are removed only
-with matching ownership evidence; unproven paths are left and reported.
-A host that never runs this installer keeps its flat layout and behavior.
+Receipts must match the present hash/link target. Other ownership evidence is an
+exact match to the new artifact or explicit operator attestation. There is no
+self-identification probe: the installer never executes an existing file to infer
+ownership. Cargo's historical package/bin list and printable version strings prove
+nothing about present bytes. A required unowned or changed path blocks publication
+before staging and is preserved. Retired `vega-skill`, `vega-board`, `vega-open`
+and the old herdr shim are removed only with matching receipt evidence; unproven
+paths stay and are reported. A host that never runs this installer keeps its layout.
 
-`vega install plan --artifacts <list>` reads the same publication inputs without
-creating files, taking the install lock, recovering a journal or executing installed
-programs. Each public path and all five shims show receipt/hash/link evidence,
-exact-byte evidence, unowned status or a required self-identification probe, plus
-the intended action. Probes and pending recovery make the result undetermined;
-unowned required paths stop it. Staging smoke tests remain outside this preview.
-Without receipts, forwarding shims and the private capture hook need exact new
-bytes or an explicit operator assertion; install.json alone proves no file hash.
-Blocked publication lists all collisions and the filled-in command
-`vega install attest --reviewed <name>...`. After reviewing the named regular
-executables, the operator can record their current hashes without changing bytes.
-Attestation refuses links/special files, preserves other receipt entries, and
-serializes the receipt update under the prefix lock. Builds since 7742ca78 already
-write receipts when the optional Python writer succeeds, so normal recorded
-upgrades avoid this manual step. No automatic trust is derived from Cargo metadata
-or the old install record.
+`vega install plan --artifacts <list>` reads publication inputs without creating
+files, taking the install lock, recovering a journal or executing installed programs.
+Public paths and all five shims show receipt/hash/link evidence, exact-byte evidence
+or unowned status, plus the intended action. Unowned required paths definitively
+stop publication. Only pending journal recovery makes its result undetermined.
+Staging smoke tests remain outside this preview and run only on new artifacts
+copied into the new generation, after the existing-path ownership preflight.
+
+Flat hosts without receipts stop at every existing vega file differing from the
+new artifacts, including all public executables, five shims and capture hook.
+install.json alone proves no present file hash. The normal migration first installs
+a build from before this step: builds since 7742ca78 write receipts when the optional
+Python writer succeeds. The reviewed fallback is operator attestation. Blocked
+publication prints every collision and the filled-in command using the running
+newer core, `vega install attest --reviewed <name>...`. Attestation hashes the
+reviewed regular executables without executing or changing them. For the entire
+artifact set, `vega install attest --reviewed-all --artifacts <list>` lists physical
+paths and hashes without writing; repeating it with `--yes` records all present
+regular executables in that set, without typing 33 names. Symlinks, special files
+and nonexecutables are excluded from the bulk set and refused by named review.
+Other receipt entries are preserved. Receipt writes serialize under the prefix lock.
+
+Public bin and shim directories are physically resolved once. A symlink in either
+directory or an ancestor inside the prefix refuses attestation and publication,
+with the resolved physical directory in the error. An operator can explicitly
+consent with `--allow-physical <that-exact-absolute-directory>`, repeated for both
+directories if necessary. This flag is needed on each operation, including plan,
+rollback and recovery; attestation does not store a standing waiver. Attestation
+receipts record physical file paths and selection receipts record both physical
+public directories. All public file opens, identities, legacy copies, symlinks,
+atomic replacements and retirements are relative to pinned directory descriptors.
+Physical paths are opened component by component with no-follow semantics; a
+symlink swap during opening fails, and later ancestor swaps cannot redirect the
+operation. Leaf symlinks remain ineligible for attestation even with this flag.
+No automatic trust comes from Cargo metadata or the old install record.
 
 The durable journal records old/new selections and expected public-file identities
 before conversion. Retry finishes publication after validating the entire pending
@@ -449,9 +466,9 @@ config, skills, editor extensions and state-schema changes are not transactional
 with the executable switch and are not undone by rollback. A busy daemon can run
 older code indefinitely while CLI commands use the new build. The unchanged health
 check can return nonzero while that version difference is pending. Unidentified
-files on older hosts require ownership review before upgrading. Pre-receipt files
-that cannot identify themselves, including forwarding shims, need a matching receipt
-or an exact new-artifact match. Unproven human links stay; required-name collisions
+files on older hosts require ownership review before upgrading. Every pre-receipt file needs a matching receipt, an exact new-artifact match or
+operator attestation. Redirected public directories need explicit physical-path
+consent on each operation. Unproven human links stay; required-name collisions
 stop before publication. External code that
 canonicalizes a public executable can cache a generation path and must not assume
 that path lives forever. Changing HOME/XDG changes installation identity. No

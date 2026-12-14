@@ -8,6 +8,9 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[path = "public_dirs.rs"]
+mod public_dirs;
+use public_dirs::PublicDirs;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -18,6 +21,8 @@ struct Entry {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Selection {
     prefix: PathBuf,
+    #[serde(default)]
+    public_directories: BTreeMap<String, PathBuf>,
     entries: BTreeMap<String, Entry>,
     previous: BTreeMap<String, Entry>,
     previous_all: BTreeMap<String, Entry>,
@@ -38,6 +43,7 @@ struct Store {
     home: PathBuf,
     state: PathBuf,
     _lock: Option<File>,
+    public_dirs: PublicDirs,
 }
 
 #[derive(Debug)]
@@ -45,7 +51,7 @@ struct Usage;
 impl std::fmt::Display for Usage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "usage: vega install plan --artifacts <list>; vega install attest --reviewed <name>...; vega install rollback <name>|--all; vega install recover; valid flags: --help",
+            "usage: vega install plan --artifacts <list>; vega install attest --reviewed <name>... | --reviewed-all --artifacts <list> [--yes]; vega install rollback <name>|--all; vega install recover; valid flags: --help, --allow-physical <absolute-directory> (repeatable)",
         )
     }
 }
@@ -69,6 +75,21 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
 }
 
 fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
+    let mut allowed = Vec::new();
+    let mut filtered = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--allow-physical" {
+            let path = PathBuf::from(iter.next().ok_or(Usage)?);
+            if !path.is_absolute() {
+                return Err(Box::new(Usage));
+            }
+            allowed.push(path);
+        } else {
+            filtered.push(arg);
+        }
+    }
+    let args = filtered;
     if args.is_empty()
         || args == ["--help"]
         || args == ["-h"]
@@ -93,16 +114,38 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
             .iter()
             .all(|n| n.to_str().is_some_and(attestable_name));
     if plan {
-        return Store::paths()?.plan(Path::new(&args[2]));
+        return Store::paths(&allowed, false)?.plan(Path::new(&args[2]));
+    }
+    let reviewed_all = action == "attest"
+        && matches!(args.len(), 4 | 5)
+        && args[1] == "--reviewed-all"
+        && args[2] == "--artifacts"
+        && (args.len() == 4 || args[4] == "--yes");
+    if reviewed_all {
+        let yes = args.len() == 5;
+        let mut store = Store::paths(&allowed, yes)?;
+        if yes {
+            store.acquire_lock()?;
+        }
+        let sources = artifact_sources(Path::new(&args[3]))?;
+        let names = sources
+            .keys()
+            .filter(|n| {
+                attestable_name(n) && store.public_dirs.regular_executable(&store.public(n))
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        return store.attest(&names, yes);
     }
     if attest {
-        let mut store = Store::paths()?;
+        let mut store = Store::paths(&allowed, true)?;
         store.acquire_lock()?;
         return store.attest(
             &args[2..]
                 .iter()
                 .map(|n| n.to_str().unwrap())
                 .collect::<Vec<_>>(),
+            true,
         );
     }
     let rollback = action == "rollback"
@@ -122,7 +165,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
     if !publish && !rollback && !recover {
         return Err(Box::new(Usage));
     }
-    let store = Store::open()?;
+    let store = Store::open(&allowed)?;
     let pending = store.root.join("journal.json").exists();
     if rollback && args[1] == "--all" && pending {
         store.rollback_pending()?;
@@ -151,7 +194,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
 }
 
 impl Store {
-    fn paths() -> Result<Self> {
+    fn paths(allowed: &[PathBuf], create: bool) -> Result<Self> {
         let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is required")?);
         if !home.is_absolute() {
             return Err("HOME must be absolute".into());
@@ -165,7 +208,9 @@ impl Store {
         if !root.is_absolute() || !state.is_absolute() {
             return Err("XDG data/state paths must be absolute".into());
         }
+        let public_dirs = PublicDirs::open(&home, allowed, create)?;
         Ok(Self {
+            public_dirs,
             root,
             home,
             state,
@@ -173,8 +218,8 @@ impl Store {
         })
     }
 
-    fn open() -> Result<Self> {
-        let mut store = Self::paths()?;
+    fn open(allowed: &[PathBuf]) -> Result<Self> {
+        let mut store = Self::paths(allowed, true)?;
         fs::create_dir_all(store.root.join("generations"))?;
         fs::create_dir_all(store.root.join("selections"))?;
         fs::create_dir_all(&store.state)?;
@@ -193,6 +238,16 @@ impl Store {
         lock.lock()?;
         self._lock = Some(lock);
         Ok(())
+    }
+
+    fn receipt_proof(&self, public: &Path, id: &Value, receipt: &Value) -> Option<Ownership> {
+        receipt_proof(public, id, receipt).or_else(|| {
+            // Legacy receipts used the logical HOME spelling. That alias refers
+            // to this pinned directory only after the physical-path validation.
+            self.public_dirs
+                .logical_path(public)
+                .and_then(|logical| receipt_proof(&logical, id, receipt))
+        })
     }
 
     fn ownership(
@@ -218,7 +273,7 @@ impl Store {
                 return Ownership::new("receipt-hash", &entry.sha256);
             }
         }
-        if let Some(proof) = receipt_proof(&public, id, receipt) {
+        if let Some(proof) = self.receipt_proof(&public, id, receipt) {
             return proof;
         }
         if id["sha256"].is_string()
@@ -226,23 +281,14 @@ impl Store {
         {
             return Ownership::new("exact-bytes", id["sha256"].as_str().unwrap());
         }
-        if regular_executable(&public) && (key == "vega" || key.starts_with("vega-")) {
-            Ownership::new(
-                "self-identification-required",
-                "regular executable; --version has not been run",
-            )
-        } else {
-            let why = if id["target"].is_string() {
+        Ownership::new(
+            "unowned",
+            if id["target"].is_string() {
                 "human or changed symlink; no matching receipt"
-            } else if key.starts_with("shims/") {
-                "forwarding shim cannot self-identify; no matching receipt or new bytes"
-            } else if key == "vega_uber_capture" {
-                "capture hook has no version probe; no matching receipt or new bytes"
             } else {
-                "not a regular executable identifying this vega name"
-            };
-            Ownership::new("unowned", why)
-        }
+                "no matching receipt or new artifact bytes; operator review required"
+            },
+        )
     }
 
     /// Reads only: no lock, directory creation, probe, journal replay or subprocess.
@@ -261,7 +307,7 @@ impl Store {
             .collect();
         let pending = self.root.join("journal.json").exists();
         let mut blocked = 0;
-        let mut unknown = 0;
+        let mut reviewed = Vec::new();
         let mut artifact_errors = 0;
         println!(
             "paths[{}]{{name,path,evidence,detail,action,stop,artifact}}:",
@@ -269,33 +315,29 @@ impl Store {
         );
         for key in &keys {
             let public = self.public(key);
-            let id = identity(&public)?;
+            let id = self.public_dirs.identity(&public)?;
             let decision = self.ownership(key, &id, &receipt, &old, sources.get(key));
             let required = sources.contains_key(key) || old.entries.contains_key(key);
             let retired = RETIRED.contains(&key.as_str()) && !required;
             let stop = if required && decision.evidence == "unowned" {
                 blocked += 1;
+                if attestable_name(key) && self.public_dirs.regular_executable(&public) {
+                    reviewed.push(shell_word(key));
+                }
                 "true"
-            } else if required && decision.evidence == "self-identification-required" {
-                unknown += 1;
-                "undetermined"
             } else {
                 "false"
             };
             let action = if required {
                 if decision.evidence == "unowned" {
                     "preserve; block publication"
-                } else if decision.evidence == "self-identification-required" {
-                    "publish only if self-identification succeeds"
                 } else if key == "vega-post" {
                     "publish regular hard link or verified copy"
                 } else {
                     "publish link through current"
                 }
             } else if retired && id.is_some() {
-                if decision.evidence == "self-identification-required" {
-                    "remove only if self-identification succeeds; otherwise leave and report"
-                } else if decision.evidence == "unowned" {
+                if decision.evidence == "unowned" {
                     "leave and report unproven retired path"
                 } else {
                     "remove proven retired path"
@@ -331,14 +373,20 @@ impl Store {
         }
         let stop = if blocked + artifact_errors > 0 {
             "true"
-        } else if unknown > 0 || pending {
+        } else if pending {
             "undetermined"
         } else {
             "false"
         };
-        println!("publication{{stop,unowned,needs_self_identification,artifact_errors,pending_journal}}:");
-        println!("  {stop},{blocked},{unknown},{artifact_errors},{pending}");
+        println!("publication{{stop,unowned,artifact_errors,pending_journal}}:");
+        println!("  {stop},{blocked},{artifact_errors},{pending}");
         println!("scope: read-only ownership preview; no installed programs executed; staging smoke probes not run");
+        if !reviewed.is_empty() {
+            println!(
+                "help: after operator review, run `{}` then retry",
+                self.attestation_command(&reviewed)?
+            );
+        }
         if pending {
             println!(
                 "pending: journal left untouched; recovery must validate it before publication"
@@ -347,8 +395,17 @@ impl Store {
         Ok(())
     }
 
+    fn attestation_command(&self, names: &[String]) -> Result<String> {
+        let administrator = shell_word(&env::current_exe()?.to_string_lossy());
+        Ok(format!(
+            "{administrator} install attest --reviewed {}{}",
+            names.join(" "),
+            self.public_dirs.consent_flags()
+        ))
+    }
+
     /// Explicit operator ownership assertion. Never infers trust from a build name.
-    fn attest(&self, names: &[&str]) -> Result<()> {
+    fn attest(&self, names: &[&str], yes: bool) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let path = self.state.join("install-receipt.json");
         let mut receipt = read_receipt(&path)?;
@@ -363,11 +420,19 @@ impl Store {
         // Preflight every named file without following links, before writing evidence.
         for name in names {
             let public = self.public(name);
-            let mut file = regular_file(&public).map_err(|e| format!("cannot attest {}: {e}; only reviewed regular executables are accepted, never symlinks", public.display()))?;
+            let mut file = self.public_dirs.regular_file(&public).map_err(|e| format!("cannot attest {}: {e}; only reviewed regular executables are accepted, never symlinks", public.display()))?;
             if file.metadata()?.permissions().mode() & 0o111 == 0 {
                 return Err(format!("cannot attest {}: not executable", public.display()).into());
             }
             reviewed.insert(public, file_digest(&mut file)?);
+        }
+        println!("reviewed[{}]{{path,sha256}}:", reviewed.len());
+        for (public, hash) in &reviewed {
+            println!("  {},{}", json!(public), hash);
+        }
+        if !yes {
+            println!("help: review these regular files, then repeat with --yes to record their hashes; symlinks and special files are excluded");
+            return Ok(());
         }
         for (public, hash) in &reviewed {
             records.retain(|r| r["path"].as_str() != public.to_str());
@@ -406,6 +471,11 @@ impl Store {
         if selection.prefix != self.home.join(".local") {
             return Err("selection belongs to a different install prefix; use its original HOME and XDG directories".into());
         }
+        if !selection.public_directories.is_empty()
+            && selection.public_directories != self.public_dirs.locations()
+        {
+            return Err("selection public directories differ from the validated physical paths; preserve the receipt and inspect the directory layout".into());
+        }
         for (key, entry) in selection
             .entries
             .iter()
@@ -426,16 +496,15 @@ impl Store {
         Ok(selection)
     }
     fn public(&self, key: &str) -> PathBuf {
-        if let Some(name) = key.strip_prefix("shims/") {
-            self.home.join(".local/share/vega/shims/bin").join(name)
-        } else {
-            self.home.join(".local/bin").join(key)
-        }
+        self.public_dirs.path(key)
     }
+
     fn indirection(&self, key: &str) -> PathBuf {
         self.root.join("current").join(key)
     }
     fn save_selection(&self, selection: &Selection) -> Result<PathBuf> {
+        let mut selection = selection.clone();
+        selection.public_directories = self.public_dirs.locations();
         let path = self.root.join("selections").join(unique());
         fs::create_dir(&path)?;
         for (key, entry) in &selection.entries {
@@ -446,7 +515,7 @@ impl Store {
             sync_dir(dest.parent().unwrap())?;
         }
         sync_dir(path.parent().unwrap())?;
-        atomic_json(&path.join("receipt.json"), selection)?;
+        atomic_json(&path.join("receipt.json"), &selection)?;
         Ok(path)
     }
     fn recover(&self) -> Result<()> {
@@ -471,25 +540,29 @@ impl Store {
                 .find(|k| self.public(k) == *public)
                 .ok_or("journal has an unknown public path")?;
             let post_ready = key == "vega-post"
-                && identity(public)?
+                && self
+                    .public_dirs
+                    .identity(public)?
                     .is_some_and(|id| id["sha256"] == selection.entries[key].sha256);
             if !post_ready
-                && fs::read_link(public).ok().as_ref() != Some(&self.indirection(key))
-                && identity(public)? != *expected
+                && self.public_dirs.read_link(public).ok().as_ref() != Some(&self.indirection(key))
+                && self.public_dirs.identity(public)? != *expected
             {
                 return Err(format!("unowned or changed path {}; leave it in place and resolve ownership before retrying", public.display()).into());
             }
         }
         for (public, expected) in &journal.retire {
-            if public.parent() != Some(self.home.join(".local/bin").as_path())
-                && public.parent() != Some(self.home.join(".local/share/vega/shims/bin").as_path())
-            {
+            if !self.public_dirs.contains(public) {
                 return Err(
                     "journal retirement path is outside the installation's public directories"
                         .into(),
                 );
             }
-            if identity(public)?.is_some_and(|id| id != *expected) {
+            if self
+                .public_dirs
+                .identity(public)?
+                .is_some_and(|id| id != *expected)
+            {
                 return Err(format!(
                     "retired path {} changed; leave it in place and resolve ownership",
                     public.display()
@@ -504,12 +577,17 @@ impl Store {
                 .find(|k| self.public(k) == *public)
                 .unwrap();
             if key != "vega-post" {
-                atomic_link(&self.indirection(key), public)?;
+                self.public_dirs
+                    .atomic_link(&self.indirection(key), public)?;
             }
         }
         atomic_link(&journal.after, &self.root.join("current"))?;
         if journal.links.contains_key(&self.public("vega-post")) {
-            atomic_executable(&selection.entries["vega-post"], &self.public("vega-post"))?;
+            self.public_dirs.atomic_executable(
+                &selection.entries["vega-post"],
+                &self.public("vega-post"),
+                false,
+            )?;
         }
         if !selection.record.is_null() {
             atomic_json(&self.state.join("install.json"), &selection.record)?;
@@ -518,9 +596,8 @@ impl Store {
             sync_dir(&self.state)?;
         }
         for public in journal.retire.keys() {
-            if fs::symlink_metadata(public).is_ok() {
-                fs::remove_file(public)?;
-                sync_dir(public.parent().unwrap())?;
+            if self.public_dirs.identity(public)?.is_some() {
+                self.public_dirs.remove(public)?;
             }
         }
         fs::remove_file(path)?;
@@ -574,7 +651,7 @@ impl Store {
                 .keys()
                 .find(|k| self.public(k) == *public)
                 .ok_or("journal has an unknown public path")?;
-            let id = identity(public)?;
+            let id = self.public_dirs.identity(public)?;
             let post_ready = key == "vega-post"
                 && id
                     .as_ref()
@@ -582,7 +659,7 @@ impl Store {
             if id.is_some()
                 && id != *expected
                 && !post_ready
-                && fs::read_link(public).ok().as_ref() != Some(&self.indirection(key))
+                && self.public_dirs.read_link(public).ok().as_ref() != Some(&self.indirection(key))
             {
                 return Err(format!(
                     "unowned or changed path {}; preserve it and resolve ownership before rollback",
@@ -626,12 +703,9 @@ impl Store {
             .collect::<BTreeSet<_>>()
         {
             let public = self.public(key);
-            let id = identity(&public)?;
+            let id = self.public_dirs.identity(&public)?;
             let decision = self.ownership(key, &id, &receipt, &old, sources.get(key));
-            if decision.evidence == "unowned"
-                || (decision.evidence == "self-identification-required"
-                    && !identifies_as_vega(&public).unwrap_or(false))
-            {
+            if decision.evidence == "unowned" {
                 blocked.push((key.as_str(), public.clone(), decision.detail));
             }
             expected.insert(public, id);
@@ -644,14 +718,15 @@ impl Store {
                 .join(", ");
             let names = blocked
                 .iter()
-                .filter(|(key, p, _)| attestable_name(key) && regular_executable(p))
+                .filter(|(key, p, _)| {
+                    attestable_name(key) && self.public_dirs.regular_executable(p)
+                })
                 .map(|(key, _, _)| shell_word(key))
                 .collect::<Vec<_>>();
             let resolution = if names.is_empty() {
                 "Human symlinks and special paths cannot be attested; preserve them and move them aside only after operator review.".into()
             } else {
-                let administrator = shell_word(&env::current_exe()?.to_string_lossy());
-                format!("After reviewing these regular files as yours, record their present hashes with `{administrator} install attest --reviewed {}` then retry. Symlinks and special paths cannot be attested.", names.join(" "))
+                format!("After reviewing these regular files as yours, record their present hashes with `{}` then retry. Symlinks and special paths cannot be attested.", self.attestation_command(&names)?)
             };
             return Err(format!(
                 "unowned or changed path {paths}; publication stopped before staging. {resolution}"
@@ -693,9 +768,11 @@ impl Store {
             sync_dir(legacy.parent().unwrap())?;
             for key in sources.keys() {
                 let public = self.public(key);
-                if identity(&public)?.is_some() {
-                    old.entries
-                        .insert(key.clone(), stage_file(&public, &legacy.join(key))?);
+                if self.public_dirs.identity(&public)?.is_some() {
+                    old.entries.insert(
+                        key.clone(),
+                        self.public_dirs.stage(&public, &legacy.join(key))?,
+                    );
                 }
             }
             old.record = fs::read(self.state.join("install.json"))
@@ -739,13 +816,13 @@ impl Store {
                 continue;
             }
             let public = self.public(key);
-            let id = identity(&public)?;
+            let id = self.public_dirs.identity(&public)?;
             if let Some(value) = id.as_ref() {
-                if owned(&public, &id, &receipt, &self.home) {
+                if self.receipt_proof(&public, value, &receipt).is_some() {
                     retire.insert(public, value.clone());
                 } else {
                     eprintln!(
-                        "install: leaving retired path {}: no matching receipt or regular executable identifying itself as this vega name",
+                        "install: leaving retired path {}: no matching receipt; operator review required",
                         public.display()
                     );
                 }
@@ -801,15 +878,20 @@ impl Store {
         for key in next.entries.keys() {
             let public = self.public(key);
             let post_owned = key == "vega-post"
-                && identity(&public)?.is_none_or(|v| v["sha256"] == old.entries[key].sha256);
-            if !post_owned && fs::read_link(&public).ok().as_ref() != Some(&self.indirection(key)) {
+                && self
+                    .public_dirs
+                    .identity(&public)?
+                    .is_none_or(|v| v["sha256"] == old.entries[key].sha256);
+            if !post_owned
+                && self.public_dirs.read_link(&public).ok().as_ref() != Some(&self.indirection(key))
+            {
                 return Err(format!(
                     "changed public path {}; restore the managed link before rollback",
                     public.display()
                 )
                 .into());
             }
-            expected.insert(public.clone(), identity(&public)?);
+            expected.insert(public.clone(), self.public_dirs.identity(&public)?);
         }
         self.activate(&next, expected, BTreeMap::new())?;
         eprintln!("install: rollback selected; a running vegad hands off at its next quiet point");
@@ -1003,109 +1085,6 @@ fn shell_word(s: &str) -> String {
     }
 }
 
-fn owned(path: &Path, id: &Option<Value>, receipt: &Value, home: &Path) -> bool {
-    if id
-        .as_ref()
-        .is_some_and(|v| receipt_proof(path, v, receipt).is_some())
-    {
-        return true;
-    }
-    path.parent() == Some(home.join(".local/bin").as_path())
-        && id.as_ref().is_some_and(|v| v["sha256"].is_string())
-        && identifies_as_vega(path).unwrap_or(false)
-}
-/// One cheap --version probe, at most one second and 4 KiB of stdout.
-/// Open without following links and probe a private snapshot: a concurrent
-/// replacement cannot make us execute a human symlink or a special file.
-fn identifies_as_vega(path: &Path) -> Result<bool> {
-    use std::io::{Read, Write};
-    use std::os::fd::OwnedFd;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::os::unix::net::UnixStream;
-    use std::process::{Command, Stdio};
-    use std::time::Instant;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if name != "vega" && !name.starts_with("vega-") {
-        return Ok(false);
-    }
-    let mut source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = source.metadata()?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-        return Ok(false);
-    }
-    let scratch = tempfile::tempdir()?;
-    let exe = scratch.path().join(name);
-    let mut snapshot = File::create(&exe)?;
-    std::io::copy(&mut source, &mut snapshot)?;
-    snapshot.flush()?;
-    drop(snapshot);
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
-    let (mut output, writer) = UnixStream::pair()?;
-    output.set_nonblocking(true)?;
-    let mut child = Command::new(&exe)
-        .arg("--version")
-        .current_dir(scratch.path())
-        .env_clear()
-        .env("HOME", scratch.path())
-        .env("XDG_CONFIG_HOME", scratch.path().join("config"))
-        .env("XDG_DATA_HOME", scratch.path().join("data"))
-        .env("XDG_STATE_HOME", scratch.path().join("state"))
-        .env("XDG_CACHE_HOME", scratch.path().join("cache"))
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(OwnedFd::from(writer)))
-        .stderr(Stdio::null())
-        .spawn()?;
-    let until = Instant::now() + Duration::from_secs(1);
-    let mut bytes = Vec::new();
-    let status = loop {
-        let mut buffer = [0; 4097];
-        match output.read(&mut buffer) {
-            Ok(n) => bytes.extend_from_slice(&buffer[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
-            Err(_) => break None,
-        }
-        if bytes.len() > 4096 || Instant::now() >= until {
-            break None;
-        }
-        if let Some(status) = child.try_wait()? {
-            // Drain the bounded output already queued by the exited process.
-            let _ = output
-                .take((4097 - bytes.len()) as u64)
-                .read_to_end(&mut bytes);
-            break Some(status);
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    if status.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let text = std::str::from_utf8(&bytes).unwrap_or_default().trim();
-    let version = text.strip_prefix(name).and_then(|s| s.strip_prefix(' '));
-    Ok(status.is_some_and(|s| s.success())
-        && bytes.len() <= 4096
-        && version.is_some_and(|s| {
-            // The common vega version stamp; no substring/name-only match.
-            let mut parts = s.split('.');
-            parts
-                .next()
-                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                && parts
-                    .next()
-                    .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                && parts
-                    .next()
-                    .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()))
-                && !s.contains(['\n', '\r'])
-        }))
-}
 fn identity(path: &Path) -> Result<Option<Value>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Ok(Some(json!({"target": fs::read_link(path)?}))),
@@ -1183,33 +1162,6 @@ fn atomic_link(target: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(parent)?;
     let pending = parent.join(format!(".vega-link-{}", unique()));
     std::os::unix::fs::symlink(target, &pending)?;
-    fs::rename(&pending, dest)?;
-    sync_dir(parent)
-}
-/// Keep the public inode path for pre-generation daemons' current_exe watcher.
-/// The public name is never absent; cross-device installs copy to a new inode.
-fn atomic_executable(entry: &Entry, dest: &Path) -> Result<()> {
-    atomic_executable_using(entry, dest, |source, target| fs::hard_link(source, target))
-}
-fn atomic_executable_using(
-    entry: &Entry,
-    dest: &Path,
-    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Result<()> {
-    if crate::resolver::same_file(dest, &entry.artifact) {
-        return Ok(());
-    }
-    let parent = dest.parent().ok_or("path has no parent")?;
-    fs::create_dir_all(parent)?;
-    let pending = parent.join(format!(".vega-post-{}", unique()));
-    if link(&entry.artifact, &pending).is_err() {
-        let copied = stage_file(&entry.artifact, &pending)?;
-        if copied.sha256 != entry.sha256 {
-            return Err(
-                "post image changed while copying; restore the generation and recover".into(),
-            );
-        }
-    }
     fs::rename(&pending, dest)?;
     sync_dir(parent)
 }
@@ -1302,45 +1254,12 @@ fn artifact_sources(artifacts: &Path) -> Result<BTreeMap<String, PathBuf>> {
 mod tests {
     use super::*;
     #[test]
-    fn ownership_probe_is_bounded_and_never_follows_links_or_special_files() {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let temp = tempfile::tempdir().unwrap();
-        let exe = temp.path().join("vega-mux");
-        for (body, expected) in [
-            ("echo 'vega-mux 0.1.0-dev (debug build)'", true),
-            ("echo 'other 0.1.0'", false),
-            ("echo 'vega-mux personal'", false),
-            (
-                "while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done",
-                false,
-            ),
-            ("exec /bin/sleep 5", false),
-        ] {
-            fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(identifies_as_vega(&exe).unwrap(), expected);
-        }
-        let target = temp.path().join("personal");
-        fs::rename(&exe, &target).unwrap();
-        symlink(&target, &exe).unwrap();
-        assert!(identifies_as_vega(&exe).is_err());
-        fs::remove_file(&exe).unwrap();
-        fs::create_dir(&exe).unwrap();
-        assert!(!identifies_as_vega(&exe).unwrap());
-        fs::remove_dir(&exe).unwrap();
-        let name = std::ffi::CString::new(exe.as_os_str().as_bytes()).unwrap();
-        // SAFETY: name is a valid, terminated scratch path.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o700) }, 0);
-        assert!(!identifies_as_vega(&exe).unwrap());
-    }
-
-    #[test]
     fn post_copy_fallback_preserves_the_public_file_and_verifies_bytes() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        let public = temp.path().join("vega-post");
+        let physical = temp.path().canonicalize().unwrap();
+        let source = physical.join("source");
+        let public = physical.join("vega-post");
         fs::write(&source, "new image").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
         let entry = Entry {
@@ -1349,10 +1268,8 @@ mod tests {
             revision: None,
         };
         fs::write(&public, "old image").unwrap();
-        atomic_executable_using(&entry, &public, |_, _| {
-            Err(std::io::Error::other("cross-device link"))
-        })
-        .unwrap();
+        let dirs = PublicDirs::for_test(&physical).unwrap();
+        dirs.atomic_executable(&entry, &public, true).unwrap();
         assert_eq!(fs::read_to_string(&public).unwrap(), "new image");
         assert!(!public.is_symlink());
         assert!(!crate::resolver::same_file(&source, &public));
@@ -1360,5 +1277,10 @@ mod tests {
             public.metadata().unwrap().permissions().mode() & 0o777,
             0o755
         );
+        dirs.atomic_executable(&entry, &public, false).unwrap();
+        assert!(crate::resolver::same_file(&source, &public));
+        let count = fs::read_dir(&physical).unwrap().count();
+        dirs.atomic_executable(&entry, &public, false).unwrap();
+        assert_eq!(fs::read_dir(&physical).unwrap().count(), count);
     }
 }

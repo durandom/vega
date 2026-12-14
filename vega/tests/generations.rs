@@ -18,10 +18,11 @@ impl Host {
             .prefix("vega generations space ")
             .tempdir()
             .unwrap();
-        let home = temp.path().join("home");
-        let data = temp.path().join("data");
-        let state = temp.path().join("state");
-        let artifacts = temp.path().join("artifacts");
+        let physical = temp.path().canonicalize().unwrap();
+        let home = physical.join("home");
+        let data = physical.join("data");
+        let state = physical.join("state");
+        let artifacts = physical.join("artifacts");
         for path in [&home, &data, &state, &artifacts] {
             fs::create_dir(path).unwrap();
         }
@@ -189,7 +190,8 @@ fn flat_cargo_install_without_receipt_is_seeded_and_restorable() {
     let foreign = host.bin("vega-foreign");
     fs::write(&foreign, "host owned").unwrap();
     host.build("new");
-    // Forwarding shims cannot self-identify; stale Cargo names are insufficient.
+    // Every changed regular file requires a receipt or operator review.
+    // Historical Cargo names are insufficient.
     let out = host.install();
     assert!(!out.status.success());
     assert!(!host.root().join("current").exists());
@@ -200,6 +202,15 @@ fn flat_cargo_install_without_receipt_is_seeded_and_restorable() {
         host.artifacts.join("vega_uber_capture"),
     )
     .unwrap();
+    ok(host.run(&[
+        "install",
+        "attest",
+        "--reviewed",
+        "vega-post",
+        "vega-config",
+        "vega-lanista",
+        "vega-mux",
+    ]));
     ok(host.install());
     host.expect_name("vega-post", "new");
     assert!(!host.bin("vega-post").is_symlink());
@@ -802,7 +813,7 @@ fn plan_is_byte_identical_runs_no_installed_program_and_never_takes_the_lock() {
     let before = tree_bytes(host._temp.path());
     let out = plan(&host);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("false,0,0,0,false"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("false,0,0,false"));
     assert_eq!(before, tree_bytes(host._temp.path()));
     assert!(!host.home.join(".local").exists());
     fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
@@ -843,8 +854,8 @@ fn plan_is_byte_identical_runs_no_installed_program_and_never_takes_the_lock() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("self-identification-required"));
-    assert!(text.contains("undetermined,0,1,0,false"));
+    assert!(text.contains("\"unowned\""));
+    assert!(text.contains("true,1,0,false"));
     assert!(!host.home.join("must-not-run").exists());
     assert_eq!(before, tree_bytes(host._temp.path()));
 }
@@ -892,11 +903,11 @@ fn pre_receipt_forwarding_shims_and_capture_need_explicit_regular_file_attestati
     let out = plan(&host);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success());
-    assert!(text.contains("true,6,0,0,false"));
+    assert!(text.contains("true,6,0,false"));
     for key in names {
         assert!(text.contains(key));
     }
-    assert!(text.contains("capture hook has no version probe"));
+    assert!(text.contains("operator review required"));
     assert_eq!(before, tree_bytes(host._temp.path()));
     let out = host.install();
     assert!(!out.status.success());
@@ -916,7 +927,7 @@ fn pre_receipt_forwarding_shims_and_capture_need_explicit_regular_file_attestati
     );
     let out = plan(&host);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("false,0,0,0,false"));
+    assert!(text.contains("false,0,0,false"));
     assert_eq!(text.matches("\"receipt-hash\"").count(), 6);
     ok(host.install());
 }
@@ -970,7 +981,7 @@ fn plan_explains_exact_bytes_receipt_links_and_pending_journal_without_replaying
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("\"receipt-target\""));
     assert!(text.contains("\"receipt-hash\""));
-    assert!(text.contains("undetermined,0,0,0,true"));
+    assert!(text.contains("undetermined,0,0,true"));
     assert_eq!(before, tree_bytes(host._temp.path()));
 }
 
@@ -999,4 +1010,221 @@ fn attestation_preserves_unrelated_receipt_entries_and_existing_executable_bytes
         .unwrap()
         .iter()
         .any(|r| r["path"] == json!(host.bin("vega-mux")) && r["attested_by"] == "operator"));
+}
+
+#[test]
+fn printable_vega_identity_never_executes_adopts_or_deletes_foreign_files() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    let marker = host.home.join("foreign-was-run");
+    for name in ["vega-mux", "vega-board"] {
+        fs::write(
+            host.bin(name),
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho '{name} 0.1.0'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(host.bin(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let before = tree_bytes(&host.home.join(".local/bin"));
+    let preview = plan(&host);
+    assert!(preview.status.success());
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("true,1,0,false"));
+    let out = host.install();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("install attest --reviewed vega-mux"));
+    assert_eq!(before, tree_bytes(&host.home.join(".local/bin")));
+    assert!(!marker.exists());
+    assert!(!host.root().join("current").exists());
+    // Remove the required collision; the spoofed retired command still stays.
+    fs::remove_file(host.bin("vega-mux")).unwrap();
+    let retired = fs::read(host.bin("vega-board")).unwrap();
+    let out = host.install();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("leaving retired path"));
+    assert_eq!(fs::read(host.bin("vega-board")).unwrap(), retired);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn reviewed_all_lists_and_records_artifact_names_only_and_never_symlinks() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega").parent().unwrap()).unwrap();
+    for name in [
+        "vega",
+        "vega-mux",
+        "vega-config",
+        "vega-lanista",
+        "vega_uber_capture",
+    ] {
+        fs::copy(host.artifacts.join(name), host.bin(name)).unwrap();
+    }
+    // Exercise all 33 artifact names without passing a long reviewed-name list.
+    let mut artifacts = fs::read_to_string(host.artifacts.join("list")).unwrap();
+    for i in 0..26 {
+        let name = format!("vega-reviewed-{i}");
+        let source = host.artifacts.join(&name);
+        fs::copy(host.artifacts.join("vega-mux"), &source).unwrap();
+        fs::copy(&source, host.bin(&name)).unwrap();
+        artifacts.push_str(&format!(
+            "path+file:///repo/plugins/fake#0.1.0 {}\n",
+            source.display()
+        ));
+    }
+    fs::write(host.artifacts.join("list"), artifacts).unwrap();
+    symlink(host.artifacts.join("vega-post"), host.bin("vega-post")).unwrap();
+    fs::write(host.bin("vega-board"), "not in artifact set").unwrap();
+    let list = host.artifacts.join("list");
+    let args = [
+        "install",
+        "attest",
+        "--reviewed-all",
+        "--artifacts",
+        list.to_str().unwrap(),
+    ];
+    let before = tree_bytes(host._temp.path());
+    let out = host.run(&args);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("reviewed[31]"), "{text}");
+    assert!(text.contains("repeat with --yes"));
+    assert_eq!(before, tree_bytes(host._temp.path()));
+    let mut yes = args.to_vec();
+    yes.push("--yes");
+    ok(host.run(&yes));
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(host.state.join("vega/install-receipt.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipt["files"].as_array().unwrap().len(), 31);
+    assert!(!receipt["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["path"] == json!(host.bin("vega-post"))
+            || r["path"] == json!(host.bin("vega-board"))));
+    assert!(host.bin("vega-post").is_symlink());
+    // One reviewed command can cover a whole flat artifact set, including shims.
+    fs::remove_file(host.bin("vega-post")).unwrap();
+    fs::copy(host.artifacts.join("vega-post"), host.bin("vega-post")).unwrap();
+    let shim = host.home.join(".local/share/vega/shims/bin/git");
+    fs::create_dir_all(shim.parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("git"), shim).unwrap();
+    ok(host.run(&yes));
+    host.build("new");
+    ok(host.install());
+    ok(host.run(&["install", "rollback", "--all"]));
+    host.expect_name("vega-mux", "first");
+}
+
+#[test]
+fn ancestor_links_require_the_exact_physical_destination_for_attest_and_publish() {
+    for relative in [".local/bin", ".local/share/vega/shims/bin", ".local"] {
+        let host = Host::new();
+        let outside = host.home.parent().unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let logical = host.home.join(relative);
+        fs::create_dir_all(logical.parent().unwrap()).unwrap();
+        symlink(&outside, &logical).unwrap();
+        let public = host.bin("vega-mux");
+        fs::create_dir_all(public.parent().unwrap()).unwrap();
+        fs::write(&public, "#!/bin/sh\necho personal\n").unwrap();
+        fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+        let physical_bin = host.home.join(".local/bin").canonicalize().unwrap();
+        let physical_shims = if relative == ".local" {
+            outside.join("share/vega/shims/bin")
+        } else if relative.contains("shims") {
+            outside.clone()
+        } else {
+            host.home.join(".local/share/vega/shims/bin")
+        };
+        let before = tree_bytes(host._temp.path());
+        let out = host.run(&["install", "attest", "--reviewed", "vega-mux"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("--allow-physical"));
+        assert!(!host.install().status.success());
+        assert_eq!(before, tree_bytes(host._temp.path()));
+        let wrong = host.run(&[
+            "install",
+            "attest",
+            "--reviewed",
+            "vega-mux",
+            "--allow-physical",
+            host.home.to_str().unwrap(),
+        ]);
+        assert!(!wrong.status.success());
+        let mut flags = Vec::new();
+        if relative == ".local/bin" || relative == ".local" {
+            flags.extend(["--allow-physical", physical_bin.to_str().unwrap()]);
+        }
+        if relative.contains("shims") || relative == ".local" {
+            flags.extend(["--allow-physical", physical_shims.to_str().unwrap()]);
+        }
+        let mut attest = vec!["install", "attest", "--reviewed", "vega-mux"];
+        attest.extend(&flags);
+        ok(host.run(&attest));
+        let receipt: Value = serde_json::from_slice(
+            &fs::read(host.state.join("vega/install-receipt.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            receipt["files"][0]["path"],
+            json!(physical_bin.join("vega-mux"))
+        );
+        // Attestation does not permanently waive physical-path consent.
+        assert!(!host.install().status.success());
+        let list = host.artifacts.join("list");
+        let mut publish = vec![
+            "install",
+            "publish",
+            "--artifacts",
+            list.to_str().unwrap(),
+            "--checkout",
+            env!("CARGO_MANIFEST_DIR"),
+        ];
+        publish.extend(&flags);
+        ok(host.run(&publish));
+        assert!(logical.is_symlink());
+        assert!(public.is_symlink());
+        assert!(fs::read_link(public).unwrap().ends_with("current/vega-mux"));
+    }
+}
+
+#[test]
+fn logical_home_receipts_remain_evidence_after_physical_directory_validation() {
+    use sha2::{Digest, Sha256};
+    let mut host = Host::new();
+    let alias = host.home.parent().unwrap().join("home-alias");
+    symlink(&host.home, &alias).unwrap();
+    host.home = alias;
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("vega-mux"), host.bin("vega-mux")).unwrap();
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(fs::read(host.bin("vega-mux")).unwrap())
+    );
+    fs::create_dir_all(host.state.join("vega")).unwrap();
+    fs::write(host.state.join("vega/install-receipt.json"), json!({"prefix":host.home.join(".local"),"files":[{"path":host.bin("vega-mux"), "sha256":hash}]}).to_string()).unwrap();
+    host.build("new");
+    let out = plan(&host);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"receipt-hash\""));
+    ok(host.run(&["install", "attest", "--reviewed", "vega-mux"]));
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(host.state.join("vega/install-receipt.json")).unwrap())
+            .unwrap();
+    assert!(receipt["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |r| r["path"] == json!(host.bin("vega-mux").canonicalize().unwrap())
+                && r["attested_by"] == "operator"
+        ));
+    ok(host.install());
 }
