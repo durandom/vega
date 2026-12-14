@@ -308,6 +308,10 @@ fn scratch_dismiss_fixture() {
         let parked = state::state_file_on("parked", None, pane).unwrap();
         std::fs::create_dir_all(parked.parent().unwrap()).unwrap();
         std::fs::write(&parked, "preserve park").unwrap();
+        // owes() compares the brief's wall-clock stamp with the mtime of the
+        // reply record. Linux stamps files from a coarse clock that can lag the
+        // wall clock by some ms, so a reply in the same instant looks older.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         let action = Dismissal {
             key: ("org/project".into(), "".into(), pane.into()),
             generation: 1,
