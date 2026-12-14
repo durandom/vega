@@ -650,6 +650,40 @@ host are unchanged after install, then check health after the next planned login
 
 The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
 
+## Terminal UI proof of concept (vega-105f.20)
+
+`plugins/tui` adds `vega tui`, a Unix-only UI with one `vega-api::Client`
+connection. It uses snapshot-first `inventory.watch`, `attention.watch` and
+`notes.watch`, `machines.get`, `health`, `ui.register`, `ui.event` and `ui.focus`.
+It displays local inventory terminal IDs, agent kind/name/status and attention
+waiting state, plus attention, notes and machines views. Notes are read-only.
+Filtering and selection are local. It never reads a projection or state file,
+starts vegad, or calls hc, Rex or another vega CLI.
+
+It registers only `toast`; it cannot honour incoming focus or placement.
+The focus key requests `ui.focus` from another capable UI and displays
+`ui_unavailable` when none exists. Every own key input reports `ui.event human`
+with its original timestamp. Toasts appear in the status line and receive a
+`done` receipt only after drawing; an undersized terminal sends a failed
+receipt. Receipts and focus commands carry local connection generations so
+queued work cannot acknowledge or act on a different connection after reconnect.
+
+Watches are never polled. Health refreshes at most once per 5 s and machines
+once per 60 s; failed initial watch setup retries once per 5 s. Heartbeats cause
+no redraw. Disconnect clears stale views, shows `vegad not reachable` and
+reconnects with 100 ms to 5 s backoff. Exit and panic restore the terminal.
+Ratatui 0.29 and Crossterm 0.28 provide one backend and a render test backend,
+without an async runtime. The first cache-assisted release build after building
+vega-api took 6.37 s on proteus; the added stripped binary is about 1.0 MiB.
+`plugins/tui/README.md` records measurement conditions and test coverage.
+The client adds a bounded readability wait, preserving queued and partial
+frames so the socket owner can service input without another connection.
+
+Gaps found: no terminal attachment (vega-105f.38); no machine or health watches
+(vega-105f.39); no canonical local host identity in hello (vega-105f.40).
+Until identity is exposed, `--host` supplies the UI's registry label and defaults
+to `local`; it does not select a remote endpoint. No file or CLI fallback is used.
+
 ## Notify UI channel (vega-105f.13)
 
 Notify's `ui` channel and `mux next` toasts use the same registry client. Connect, hello and the toast

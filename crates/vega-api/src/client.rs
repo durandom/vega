@@ -99,6 +99,36 @@ impl Client {
         Ok(serde_json::from_slice(&self.line()?)?)
     }
 
+    /// Waits for queued frames or socket readability without consuming a frame.
+    /// Lets synchronous UIs service input between events. A ready socket may
+    /// contain a partial frame; `event` still applies the normal frame deadline.
+    pub fn wait_event(&self, timeout: Duration) -> io::Result<bool> {
+        if !self.events.is_empty() || !self.stream.buffer().is_empty() {
+            return Ok(true);
+        }
+        match self
+            .stream
+            .get_ref()
+            .set_read_timeout(Some(remaining(limit(self.deadline, timeout))?))
+        {
+            Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {}
+            other => other?,
+        }
+        let mut byte = [std::mem::MaybeUninit::uninit(); 1];
+        match socket2::SockRef::from(self.stream.get_ref()).peek(&mut byte) {
+            Ok(_) => Ok(true), // EOF is readable too; event() reports the disconnect.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn line(&mut self) -> io::Result<Vec<u8>> {
         self.line_until(limit(self.deadline, Duration::from_secs(7)))
     }
@@ -155,6 +185,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn readiness_wait_does_not_consume_partial_frames_or_busy_wait() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let mut client = Client {
+            stream: BufReader::new(stream),
+            next_id: 0,
+            events: Default::default(),
+            deadline: None,
+        };
+        assert!(!client.wait_event(Duration::from_millis(1)).unwrap());
+        peer.write_all(b"{\"event\":").unwrap();
+        assert!(client.wait_event(Duration::from_millis(1)).unwrap());
+        peer.write_all(b"\"heartbeat\",\"sub\":0,\"data\":{}}\n")
+            .unwrap();
+        assert_eq!(client.event().unwrap().event, "heartbeat");
+        assert!(!client.wait_event(Duration::from_millis(1)).unwrap());
+        client.events.push_back(Event {
+            event: "queued".into(),
+            sub: 0,
+            data: empty_params(),
+        });
+        assert!(client.wait_event(Duration::from_millis(1)).unwrap());
+        assert_eq!(client.event().unwrap().event, "queued");
+    }
+
+    #[test]
     fn reads_complete_frames_after_the_peer_closes() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         stream
@@ -168,6 +223,7 @@ mod tests {
         };
         peer.write_all(b"first\nsecond\n").unwrap();
         drop(peer);
+        assert!(client.wait_event(Duration::from_millis(1)).unwrap());
         assert_eq!(client.line().unwrap(), b"first\n");
         assert_eq!(client.line().unwrap(), b"second\n");
         assert_eq!(

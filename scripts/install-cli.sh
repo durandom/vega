@@ -25,7 +25,7 @@ shims="$HOME/.local/share/vega/shims/bin"
 pkgs="vega vega-service vega-mux vega-post vega-history vega-notify vega-deploy vega-skills
 vega-orchestration vega-uac vega-ci vega-theme vega-uber vega-config vega-onboard
 vega-lanista vega-capacity vega-janitor vega-review vega-gate vega-bd vega-secrets-cli
-vega-browser agent-browser-shim
+vega-browser vega-tui agent-browser-shim
 gh-shim tea-shim git-shim bd-shim ${VEGA_INSTALL_EXTRA:-}"
 args=""
 for p in $pkgs; do args="$args -p $p"; done
