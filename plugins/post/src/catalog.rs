@@ -30,6 +30,16 @@ const EVERY: Duration = Duration::from_secs(60);
 /// `lanista fetch` downloads eight sources; a hung one is killed.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+const BROKER_ROUND_LIMIT: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    // Only the isolated denial-test child shortens broker rounds. This is
+    // absent from production and cannot change a live daemon's deadlines.
+    pub(crate) static TEST_BROKER_ROUND_LIMIT: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(BROKER_ROUND_LIMIT) };
+}
+
 pub fn spawn() {
     thread::spawn(|| {
         let mut said = String::new();
@@ -175,15 +185,18 @@ fn receive(st: &mut State, index: &Path, now: i64) -> String {
 /// One broker round of the catalog thread, bounded: a broker that goes away
 /// mid-download must not stop the thread (vega-lhc.205).
 fn block_on<T>(f: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
-    const LIMIT: Duration = Duration::from_secs(120);
+    #[cfg(not(test))]
+    let limit = BROKER_ROUND_LIMIT;
+    #[cfg(test)]
+    let limit = TEST_BROKER_ROUND_LIMIT.get();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
         .block_on(async {
-            tokio::time::timeout(LIMIT, f)
+            tokio::time::timeout(limit, f)
                 .await
-                .unwrap_or_else(|_| Err(format!("broker: no answer within {} s", LIMIT.as_secs())))
+                .unwrap_or_else(|_| Err(format!("broker: no answer within {} s", limit.as_secs())))
         })
 }
 

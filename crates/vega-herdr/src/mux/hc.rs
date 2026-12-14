@@ -191,6 +191,40 @@ fn call(method: &str, mut p: Value) -> Result<Value, Failure> {
     )
 }
 
+// Inject the transport so tests can inspect its deadline without waiting
+// through the production launch budget. No runtime override is exposed.
+fn spawn_with_rpc(
+    spec: &Spawn,
+    rpc: impl FnOnce(&str, Value, Duration) -> Result<Value, Failure>,
+) -> Result<Terminal, Failure> {
+    let parent = spec.parent.as_ref().map(address).transpose()?;
+    let mut p = json!({"argv":spec.argv,"env":spec.env,"cwd":spec.cwd,"name":spec.name,
+        "on":spec.machine,"labels":spec.meta,"no_parent":spec.parent.is_none(),
+        "parent":parent,
+        "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
+    caller(&mut p);
+    // hc resolves an explicit parent in the destination's namespace. For
+    // a local parent of a remote child, let hc forward the caller link
+    // across machines instead (the same path as `hc run --on`).
+    if let Some(parent) = spec
+        .parent
+        .as_ref()
+        .filter(|p| spec.machine.is_some() && p.machine.is_none())
+    {
+        p.as_object_mut().expect("run params").remove("parent");
+        p["caller"] = parent.address().into();
+    }
+    let launch_budget = Duration::from_secs(30);
+    let timeout = if spec.wait {
+        let wait = Duration::from_secs(180);
+        p["timeout"] = wait.as_secs_f64().into();
+        wait + launch_budget
+    } else {
+        launch_budget
+    };
+    terminal(&rpc("terminal.run", p, timeout)?)
+}
+
 impl Mux for Hc {
     fn backend(&self) -> Backend {
         Backend::Hc
@@ -293,32 +327,7 @@ impl Mux for Hc {
         terminal(&call("terminal.get", json!({"terminal":target}))?)
     }
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure> {
-        let parent = spec.parent.as_ref().map(address).transpose()?;
-        let mut p = json!({"argv":spec.argv,"env":spec.env,"cwd":spec.cwd,"name":spec.name,
-            "on":spec.machine,"labels":spec.meta,"no_parent":spec.parent.is_none(),
-            "parent":parent,
-            "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
-        caller(&mut p);
-        // hc resolves an explicit parent in the destination's namespace. For
-        // a local parent of a remote child, let hc forward the caller link
-        // across machines instead (the same path as `hc run --on`).
-        if let Some(parent) = spec
-            .parent
-            .as_ref()
-            .filter(|p| spec.machine.is_some() && p.machine.is_none())
-        {
-            p.as_object_mut().expect("run params").remove("parent");
-            p["caller"] = parent.address().into();
-        }
-        let launch_budget = Duration::from_secs(30);
-        let timeout = if spec.wait {
-            let wait = Duration::from_secs(180);
-            p["timeout"] = wait.as_secs_f64().into();
-            wait + launch_budget
-        } else {
-            launch_budget
-        };
-        terminal(&crate::hc::rpc("terminal.run", p, timeout)?)
+        spawn_with_rpc(spec, crate::hc::rpc)
     }
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {
         let mut p = json!({"terminal":address(id)?,"text":text});
@@ -446,6 +455,33 @@ impl Mux for Hc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_transport_covers_the_first_turn() {
+        for wait in [false, true] {
+            let spec = Spawn {
+                argv: vec!["codex".into()],
+                wait,
+                ..Default::default()
+            };
+            let mut called = false;
+            let result = spawn_with_rpc(&spec, |method, params, timeout| {
+                called = true;
+                assert_eq!(method, "terminal.run");
+                assert_eq!(params["wait"], wait);
+                if wait {
+                    assert_eq!(params["timeout"], 180.0);
+                    assert_eq!(timeout, Duration::from_secs(210));
+                } else {
+                    assert!(params.get("timeout").is_none());
+                    assert_eq!(timeout, Duration::from_secs(30));
+                }
+                Err(Failure::new("transport_checked", "", ""))
+            });
+            assert!(called);
+            assert_eq!(result.unwrap_err().code, "transport_checked");
+        }
+    }
 
     #[test]
     fn retired_terminal_ids_are_absent_before_transport() {

@@ -191,6 +191,9 @@ fn denied_catalog_child() {
     let dir = std::path::PathBuf::from(std::env::var("CATALOG_CHILD_DIR").unwrap());
     let (state, index) = (dir.join("lanista.json"), dir.join("model_index.json"));
     crate::enter_daemon();
+    // Denied publishes have no reply. Exercise all three real rounds without
+    // waiting out the client's 60-second timeout for each one.
+    catalog::TEST_BROKER_ROUND_LIMIT.set(std::time::Duration::from_secs(2));
     let now = vega_bd_sync::unix_now();
 
     // Receiver: twice, the check clock apart.

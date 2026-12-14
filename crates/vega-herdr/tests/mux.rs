@@ -139,7 +139,9 @@ fn contract() {
     };
     assert_spawn(mux, &spec, &id);
     spec.wait = true;
-    // The fake keeps a first turn running beyond the old 30-second RPC cap.
+    // The fake checks the first-turn timeout on the wire. The unit test
+    // spawn_transport_covers_the_first_turn checks the transport's longer
+    // deadline directly, without sleeping past the old 30-second cap here.
     assert_eq!(mux.spawn(&spec).unwrap().id, id);
     assert_input(mux, &id, "screen\n");
     assert_close(mux, &id);
@@ -279,7 +281,7 @@ elif m=='terminal.run':
  assert p['on']=='io' and p['cwd']=='/repo' and p['labels']=={'vega.role':'sentinel'}
  assert 'parent' not in p and p['caller']=='t2' and p['no_parent']==False and p['outlive_parent'] and p['keep']
  if p['wait']:
-  assert p['timeout']==180;time.sleep(30.2)
+  assert p['timeout']==180
  else:assert 'timeout' not in p
  reply(dict(t,first_message={'sent':False}))
 elif m=='terminal.get':
