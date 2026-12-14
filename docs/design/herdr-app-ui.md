@@ -86,16 +86,20 @@ leave successfully created terminals available for the next invocation.
 and `ctrl-s ;` the last pane in the current tab. Press again to return (A → B → A).
 
 `ctrl-s l` (`vega-sidebar.switch-agent`) opens the agent switcher: a dialog with
-the last ten live agents in focus order (current first, with when each was last
-focused), the previous one selected. Rows use the sidebar's symbols: u▲c plus the project
+all live agents in focus order (current first, with when each was last
+focused), the previous one selected. Ten rows fit in the scrolling viewport;
+arrows and Tab traverse the full list and keep the selection in view. Rows use the sidebar's symbols: u▲c plus the project
 name for a UAC (its detail line, like other rows' name, prefers a tab name the Slayer gave over the agent's title), the harness glyph, the hc terminal name (`t1j`, as `vega mux` and `vega post` address it; searchable), and the coloured host label from theme.toml. Enter goes there, so `ctrl-s l` Enter is the
-old toggle; arrows, Tab, j/k or l move; a digit jumps to that row (1 = previous);
+old toggle; arrows, Tab, j/k or l move; a digit jumps to one of the first ten rows (1 = previous);
 Esc closes. `d` shows only done agents; `/` searches all live agents
 fuzzily like fzf (space-separated terms in any order, each a subsequence of name,
 project, space, host, tab or address; best score first; Backspace edits and leaves an empty search, ctrl-u clears; Esc closes the dialog,
 since Herdr handles it before the mod). The main sidebar copy keeps the agent history and its focus times in
 its localStorage, so the switcher survives a restart; the dialog gets the rows as
-props, since overlays do not share module state.
+props, since overlays do not share module state. The switcher and sidebar use
+the same inventory adapter (`vega-sidebar/agent-model.js`), including hc-only
+and unknown-status agents. A selection focuses its native pane, or peeks the
+terminal when it has no pane, like a sidebar agent row.
 Pane history includes mod panes; agent history includes qualified remote addresses
 and ignores shells. Closed targets are skipped; without a previous live target the
 command does nothing. The keys deliver `vega-sidebar.last-agent`,
@@ -858,13 +862,19 @@ the ring cap.
 
 ### Unspaced cross-machine children (vega-nic.25)
 
-The sidebar merges live core agents from `terminals()` into the native `agents()`
-rows during cached model derivation. Remote hc spawns intentionally have no
+The sidebar and switcher share `agentInventory()` in `agent-model.js`, before
+view and activity filtering. `terminals()` (vegad's shared inventory) determines
+membership and status in both `vega.read-model` modes; native `agents()` only
+decorates placement and focus. Live rows with agent program, harness, report or
+agent-role evidence qualify even when status is unknown. Window terminals and
+worktree placeholders stay out. Remote hc spawns intentionally have no
 `herdr.space`: source-host space IDs cannot identify destination-host spaces.
-Core status plus harness/program/report evidence supplies an agent row without
-adopting a pane. Native rows win on address; existing project labels, group
+Core evidence supplies an agent row without adopting a pane. Native placement
+wins on address; existing project labels, group
 claims and ancestor project/space resolution decide placement. The same view,
 Active and pin filters apply, and input changes invalidate the render cache.
+The adapter is the compatibility boundary to replace with daemon UI agent rows
+in vega-105f.28; the current `ui/state.json` projection has no agent collection.
 
 ## Terminals panel for machines without the vega layout (vega-c8oj)
 

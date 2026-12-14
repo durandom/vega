@@ -1,9 +1,10 @@
+import { agentInventory } from "./agent-model.js";
 import { readModelEnabled, startReadModel, projectOverview } from "./read-model.js";
 import { agents, terminals, panes, startTerminals, terminalsSignature } from "./terminals.js";
 // Manually ordered projects and spaces; project preferences belong to vega.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { openProjectWindow, resizeProjectWindow, projectWindowStep, projectWindowSizes } from "./project-window.js";
@@ -287,7 +288,8 @@ function duration(ms) {
 const navigation = { agents: [], spaces: [], panes: new Map(), commands: new Map(), sampled: null, polled: 0,
   // When each agent was last focused (ms); the main copy keeps both in localStorage across restarts.
   seen: new Map(), dirty: false, viewed: new Set() };
-const SWITCHER_ROWS = 10;
+const SWITCHER_VISIBLE_ROWS = 10;
+const AGENT_HISTORY_LIMIT = 30;
 function restoreAgentHistory() {
   if (navigation.agents.length) return;
   try {
@@ -299,7 +301,7 @@ function restoreAgentHistory() {
 function saveAgentHistory() {
   if (!navigation.dirty) return;
   navigation.dirty = false;
-  const kept = navigation.agents.slice(0, 3 * SWITCHER_ROWS);
+  const kept = navigation.agents.slice(0, AGENT_HISTORY_LIMIT);
   try { localStorage.setItem("agent-history", JSON.stringify(kept.map(a => [a, navigation.seen.get(a) ?? 0]))); } catch (_) {}
 }
 function visit(history, id) {
@@ -319,7 +321,7 @@ function sampleFocus() {
   // The frequent path only reads focused(); copy agent inventory on transitions.
   if (f.terminal !== navigation.sampled) {
     navigation.sampled = f.terminal;
-    if (agents().some(a => a.address === f.terminal)) {
+    if (agentInventory().some(a => a.address === f.terminal)) {
       visit(navigation.agents, f.terminal);
       navigation.seen.set(f.terminal, Date.now());
       navigation.dirty = true;
@@ -353,7 +355,7 @@ function fuzzyScore(term, text) {
 }
 // The agent switcher: the last agents in focus order in a dialog, the previous one selected.
 function openSwitcher(f) {
-  const all = agents();
+  const all = agentInventory();
   const live = new Set(all.map(a => a.address));
   // Focus history first, then every other live agent, most recently active first: a fresh history
   // (first start, mod reload) still fills the list, and `d` and `/` search all agents.
@@ -362,7 +364,7 @@ function openSwitcher(f) {
   for (const a of [...all].sort((x, y) => y.seq - x.seq)) if (!list.includes(a.address)) list.push(a.address);
   if (!list.length || (list.length === 1 && list[0] === f.terminal)) return;
   const rows = list.map(address => ({ address, at: navigation.seen.get(address) ?? 0 }));
-  openOverlay({ mod: "vega-sidebar", kind: "dialog", width: 560, height: 48 + 48 * Math.min(SWITCHER_ROWS, rows.length),
+  openOverlay({ mod: "vega-sidebar", kind: "dialog", width: 560, height: 48 + 48 * Math.min(SWITCHER_VISIBLE_ROWS, rows.length),
     props: { switcher: { rows, index: list[0] === f.terminal ? 1 : 0, current: f.terminal } } });
 }
 function lastFocus(command) {
@@ -379,7 +381,7 @@ function lastFocus(command) {
     history = navigation.spaces; live = new Set(spaces().map(s => s.id));
     current = f.space; action = "space.select"; argument = "id";
   } else if (command === "switch-agent") {
-    navigation.agents.splice(0, navigation.agents.length, ...navigation.agents.filter(id => agents().some(a => a.address === id)));
+    navigation.agents.splice(0, navigation.agents.length, ...navigation.agents.filter(id => agentInventory().some(a => a.address === id)));
     return openSwitcher(f);
   } else if (command === "last-pane") {
     history = navigation.panes.get(f.tab) ?? [];
@@ -410,6 +412,7 @@ export default class Agents extends View {
     this.dismissBusy = new Set(); this.dismissResults = new Map();
     if (props()?.switcher) {
       this.switcherIndex = props().switcher.index ?? 0;
+      this.switcherScroll = ScrollHandle.new();
       this.focusHandle = cx.focus_handle?.();
       this.focusHandle?.focus();
       // The sidebar's symbol colours (harness glyphs, u▲c, host labels).
@@ -1663,7 +1666,7 @@ export default class Agents extends View {
   // Esc before the mod sees it, so Esc always closes; Backspace on an empty query leaves the search.
   switcher(t) {
     const { rows: all, current } = props().switcher;
-    const byAddress = new Map(agents().map(a => [a.address, a]));
+    const byAddress = new Map(agentInventory().map(a => [a.address, a]));
     const labels = new Map(terminals().map(x => [x.address, x.meta ?? {}]));
     // A tab name the Slayer gave wins over the agent's own title, as in the sidebar.
     const named = new Map(spaces().flatMap(s => s.tabs).filter(tab => tab.named).map(tab => [tab.id, tab.name]));
@@ -1700,18 +1703,21 @@ export default class Agents extends View {
         return { ...r, score, order };
       })
       .filter(Boolean)
-      .sort((x, y) => terms.length ? y.score - x.score || x.order - y.order : x.order - y.order)
-      .slice(0, SWITCHER_ROWS);
+      .sort((x, y) => terms.length ? y.score - x.score || x.order - y.order : x.order - y.order);
     const index = Math.max(0, Math.min(this.switcherIndex ?? 0, rows.length - 1));
     const go = i => {
       const r = rows[i];
       if (!r) return;
       close();
-      if (r.address !== current) run("agent.focus", { terminal: r.address });
+      if (r.address !== current) r.a.pane ? run("pane.focus", { pane: r.a.pane }) : this.peek(r.address);
     };
-    const move = step => { if (rows.length) this.switcherIndex = (index + step + rows.length) % rows.length; };
+    const move = step => {
+      if (!rows.length) return;
+      this.switcherIndex = (index + step + rows.length) % rows.length;
+      this.switcherScroll.scroll_to_item(this.switcherIndex);
+    };
     // A new filter selects its first row.
-    const refilter = () => { this.switcherIndex = 0; };
+    const refilter = () => { this.switcherIndex = 0; this.switcherScroll.scroll_to_item(0); };
     const C = this.colors();
     // Harness glyphs as in the sidebar rows (projectTree kindOf).
     const kindOf = r => {
@@ -1723,11 +1729,11 @@ export default class Agents extends View {
       const when = r.address === current ? "now" : r.at ? duration(now - r.at) : "";
       const [glyph, color] = kindOf(r);
       // Number, dot, age and host sit on the name's line; the detail line is indented under the name.
-      return v_flex().id(`switch-${i}`).h(46).px(10).gap(1).justify_center().rounded(7).cursor_pointer()
+      return v_flex().id(`switch-${i}`).h(48).flex_none().px(10).gap(1).justify_center().rounded(7).cursor_pointer()
         .when(i === index, el => el.bg(t.selected)).hover(el => el.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); go(i); })
         .child(h_flex().gap(8).items_center()
-          .child(div().w(14).flex_none().text_color(t.dim).text_size(11).child(query === undefined || query === null ? String(i) : ""))
+          .child(div().w(14).flex_none().text_color(t.dim).text_size(11).child((query === undefined || query === null) && i < 10 ? String(i) : ""))
           .child(div().w(8).h(8).flex_none().rounded(4).bg(t[r.a.status] ?? t.dim))
           .when(r.uac, el => el.child(div().flex_none().font_semibold().text_color(C.uac).child(r.l["vega.uac"] || "u▲c")))
           .child(div().flex_none().text_color(color).child(glyph))
@@ -1769,7 +1775,9 @@ export default class Agents extends View {
       })
       .child(div().px(10).pb(4).when(!searching, el => el.text_size(11)).text_color(searching ? t.foreground : t.dim).child(head))
       .when(!rows.length, el => el.child(div().px(10).py(8).text_color(t.dim).child("No matching agents.")))
-      .children(rows.map(row));
+      .child(v_flex().id("switcher-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.switcherScroll)
+        .on_size_change((_size, cx) => { this.switcherScroll.scroll_to_item(index); cx.notify(); })
+        .children(rows.map(row)));
   }
 
   openAgentMenu(address, cx, project = null) {
@@ -2405,16 +2413,8 @@ export default class Agents extends View {
   // sorts per frame ("This view could not be re-rendered ... interrupted").
   buildModel(sig, badges, now) {
     const model = { sig };
-    const windowAddresses = new Set(terminals().filter(t => Object.hasOwn(t.meta ?? {}, "vega.window")).map(t => t.address));
-    let list = agents().filter(a => !windowAddresses.has(a.address));
     const all = model.all = visibleTerminals();
-    // agents() covers native spaces; remote hc children may have no herdr.space.
-    // Derive their rows from core status, once per data change, without adopting panes.
-    const nativeAddresses = new Set(list.map(a => a.address));
-    list = [...list, ...all.filter(a => a.state === "live" && !nativeAddresses.has(a.address)
-      && (a.program?.agent || a.meta?.["vega.harness"] || a.report?.app)
-      && ["working", "blocked", "idle", "done"].includes(a.status))
-      .map(a => ({ ...a, space: this.spaceOfTerminal(a) }))];
+    let list = agentInventory();
     this.listed = model.listed = new Map(list.map((a) => [a.address, a.status]));
     this.vegaTerminals = model.vegaTerminals = new Map(all.map(t => [t.address, t]));
     const membership = this.projectGroups(all);

@@ -39,6 +39,7 @@ pub const DEFAULTS: [(&str, &str); 69] = [
     default!("herdr-app/mods/vega/mod.json"),
     default!("herdr-app/mods/vega/lock.svg"),
     default!("herdr-app/mods/vega-sidebar/main.js"),
+    default!("herdr-app/mods/vega-sidebar/agent-model.js"),
     default!("herdr-app/mods/vega-sidebar/link.js"),
     default!("herdr-app/mods/vega-sidebar/project-window.js"),
     default!("herdr-app/mods/vega-sidebar/mod.json"),

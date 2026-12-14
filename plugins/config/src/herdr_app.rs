@@ -205,6 +205,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
     } else if name == "vega-sidebar" {
         &[
             "main.js",
+            "agent-model.js",
             "terminals.js",
             "read-model.js",
             "link.js",
