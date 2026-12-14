@@ -62,7 +62,7 @@ serves the old and the new number for one release.
 
 | Group | Methods | Replaces |
 |---|---|---|
-| Session | `hello`, `health` | `relay status --json`, the status files |
+| Session | `hello`, `health`, `delivery.probe` | `relay status --json`, the status files |
 | Inventory | `inventory.get`, `inventory.watch` (one snapshot, then changes with `rev`) | `inventory.json`, `inventory.rev`, `vega mux ls --json` in the mods |
 | Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
@@ -229,6 +229,52 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   socket, a symlink or a regular file is never replaced. Reconnecting watches receive a fresh snapshot.
 - Windows has no endpoint yet; `vega api` returns `unsupported`. Named pipes and native inventory/health
   integration are follow-up vega-105f.30. Existing native relay behavior is unchanged.
+
+## Delivery health probe (vega-105f.31)
+
+`relay check` adds a sixth named check, `delivery`. It negotiates `hello` before
+calling `delivery.probe {}` on the existing local API. A missing/refused endpoint
+or a hello without that method reports "not supported", without publishing. This
+keeps old vegads safe. Local/quiesced delivery and inbox-only hosts also report
+"not supported". These skips appear in `omitted` and do not fail the report.
+A supported probe that fails or times out fails the delivery check.
+
+The API uses the active relay's broker connection to publish exactly one core
+message to `vega.inbox.<host>._vega_probe_<nonce>.<host>`. This has the same broker,
+connection, host ACL and subject shape as real mail. The real inbox subscription
+handles it at the start of its delivery dispatch, before logging, supervision,
+notifications, recipient lookup or terminal work. Only an exact pending nonce,
+subject, payload and marker can complete the waiter. The API replies with
+`{supported, detail}`; the observing daemon confirms receipt in memory rather
+than publishing a reply. This checks broker ingress and the live inbox
+subscription/dispatch. It does **not** check JetStream persistence, durable
+consumer fetch/ack, history, recipient resolution, pointer scheduling, terminal
+typing or UI delivery. Terminal typing is never exercised.
+
+The publication sets `Nats-Expected-Stream: *`. Stream names cannot contain `*`,
+so every matching JetStream stream rejects storage before committing a message
+([broker implementation](https://github.com/nats-io/nats-server/blob/main/server/stream.go)).
+Core subscribers still receive it. It bypasses the history publisher and has no
+reply subject. There is no inbox/archive entry, temporary stream, consumer,
+notification or terminal input, including after timeout or caller cancellation.
+No delete or purge permission is needed, and cleanup cannot depend on a broker
+round trip. Scratch-broker tests assert that inbox and history message counts,
+last sequences and consumer counts remain zero after pass, timeout and cancel.
+
+The reserved recipient prefix is rejected by shared mail subject parsing. Expired
+or malformed probes are discarded before mail handling. Other hosts' vegads,
+including old ones, subscribe only to their own host's inbox; they cannot receive
+this loopback. A same-host old daemon cannot receive a probe because capability
+negotiation precedes publication and the relay lock admits only one daemon.
+Archive readers see no probe because it is never stored. No broker configuration
+or permission change is needed for mail-capable hosts.
+
+At most sixteen waiters exist. A four-second API deadline includes publishing
+and receipt; an RAII guard removes the waiter on every outcome and cancellation.
+The relay holds the probe context only while serving its inbox subscription.
+Health reads and this API client run concurrently. API connect, hello and probe
+share the existing five-second probe budget; the report retains its six-second
+budget. No daemon is started or restarted. The install health hook is unchanged.
 
 ## Step 3 implementation (vega-105f.24)
 

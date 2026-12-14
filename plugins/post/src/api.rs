@@ -358,6 +358,14 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
+                    "delivery.probe" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
+                        } else {
+                            requests.spawn(async move { (id, crate::delivery_probe::run().await) });
+                        }
+                        continue;
+                    }
                     "health" => {
                         let p = state.shared.read();
                         let (broker, last_loop_at_ms, last_loop_ms) = (state.health)();

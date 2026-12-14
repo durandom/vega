@@ -173,12 +173,15 @@ fn pane_filter(host: &str, pane: &str) -> String {
     )
 }
 
+const DELIVERY_PROBE_PANE_PREFIX: &str = "_vega_probe_";
+
 /// `(to-pane, from-host)` from an inbox subject. The from-host is enforced
 /// by the sender's publish permission, unlike the `Vega-From-*` headers.
 fn parse_subject(subject: &str) -> Option<(&str, &str)> {
     let mut t = subject.strip_prefix("vega.inbox.")?.split('.');
     let (_to_host, pane, from) = (t.next()?, t.next()?, t.next()?);
-    t.next().is_none().then_some((terminals::bare(pane), from))
+    (t.next().is_none() && !pane.starts_with(DELIVERY_PROBE_PANE_PREFIX))
+        .then_some((terminals::bare(pane), from))
 }
 
 /// Reply-subject prefix of this host's connections.

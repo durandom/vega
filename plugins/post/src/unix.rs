@@ -34,6 +34,7 @@ mod catalog_broker_test;
 mod ci;
 mod cmd;
 mod delivery;
+mod delivery_probe;
 mod gather;
 mod gitsync;
 mod hc_agents;
@@ -2020,6 +2021,7 @@ async fn serve(
             }
             Err(f) => return Err(f),
         };
+        let delivery_probe = delivery_probe::attach(client.clone(), &host, !st::is_inbox_only(&host));
         let subscribe = |subject: String| {
             let c = client.clone();
             async move {
@@ -2403,6 +2405,7 @@ async fn serve(
             tokio::select! {
                 msg = sub.next() => {
                     let Some(msg) = msg else { break };
+                    if delivery_probe.seen(&msg) { continue; }
                     let Some(pane) = parse_subject(&msg.subject).map(|(p, _)| p.to_string()) else { continue };
                     let hv = |k: &str| msg.headers.as_ref().and_then(|hs| hs.get(k)).map(|v| v.as_str().to_string());
                     let latency = hv(h::SENT_MS)

@@ -39,7 +39,9 @@ Unset: `broker_unreachable`; completed identity migration permits local mode, ot
 Inbox-only: local send/done via hc; --uac uses local v2 claims. Remote replies
 become quarantine notes unless operator pair grants allow peer mail. Sender panes aren't approval.
 Setup: `vega post keygen`, `vega post relay install`; admin: `auth-config`, `provision`.
-Health after a landing: `vega post relay check` (`--json` for tools). Five named
-read-only checks, at most six seconds overall, exit 1 on failure. Known local broker mode
-passes; delivery is omitted until the ephemeral probe exists (vega-105f.31).
+Health after a landing: `vega post relay check` (`--json` for tools). Six named
+checks, at most six seconds overall, exit 1 on failure. Delivery uses a non-storing
+broker loopback to vegad's inbox subscription; no terminal input or notification.
+Old vegads, local/quiesced mode and inbox-only hosts report delivery "not supported"
+in omitted, without failing. It does not check archive storage or terminal delivery.
 Cutover/rekey: `vega post identity --help`.

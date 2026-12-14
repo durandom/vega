@@ -8,6 +8,7 @@ pub const MAX_LINE: usize = 1024 * 1024;
 pub const METHODS: &[&str] = &[
     "hello",
     "health",
+    "delivery.probe",
     "inventory.get",
     "inventory.watch",
     "attention.get",

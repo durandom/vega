@@ -110,10 +110,9 @@ impl Fixture {
         change(&mut v);
         self.write("post-relay-testhost.json", &v);
     }
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, exe: &Path) -> Command {
         let h = self.home.path();
-        let start = Instant::now();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vega-post"));
+        let mut cmd = Command::new(exe);
         cmd.env_clear()
             .env("HOME", h)
             .env("XDG_STATE_HOME", h.join("state"))
@@ -123,8 +122,13 @@ impl Fixture {
             .env("HC_SESSION", h.join("scratch-core"))
             .env("VEGA_POST_HOST", "testhost")
             .env("PATH", format!("{}:/usr/bin:/bin", h.join("bin").display()))
-            .args(["relay", "check"])
-            .args(args);
+            .current_dir(h);
+        cmd
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let start = Instant::now();
+        let mut cmd = self.command(Path::new(env!("CARGO_BIN_EXE_vega-post")));
+        cmd.args(["relay", "check"]).args(args);
         let out = vega_herdr::output_within(&mut cmd, Duration::from_secs(12))
             .unwrap()
             .expect("health check must terminate");
@@ -152,8 +156,15 @@ impl Fixture {
             .map(|c| c["name"].as_str().unwrap())
             .collect();
         assert_eq!(failed, failures, "{v}");
-        assert_eq!(checks.len(), 5);
-        assert!(v["omitted"][0].as_str().unwrap().contains("delivery"));
+        assert_eq!(checks.len(), 6);
+        let delivery = checks.iter().find(|c| c["name"] == "delivery").unwrap();
+        assert_eq!(
+            v["omitted"].as_array().unwrap().is_empty(),
+            !delivery["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("not supported:")
+        );
         assert!(
             out.stderr.is_empty(),
             "{}",
@@ -168,6 +179,218 @@ impl Fixture {
     }
 }
 
+/// Full CLI and daemon integration in private HOME/XDG/HC_SESSION directories.
+/// The fake mux rejects every operation except terminal.list.
+#[test]
+fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
+    use std::net::TcpListener;
+    use std::process::{Child, Stdio};
+    struct Proc(Child);
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut f = Fixture::new();
+    drop(f.held.take());
+    let h = f.home.path();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _broker = Proc(
+        Command::new("nats-server")
+            .args(["-js", "-a", "127.0.0.1", "-p", &port.to_string(), "-sd"])
+            .arg(h.join("js"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let url = format!("nats://127.0.0.1:{port}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let js = rt.block_on(async {
+        let mut client = None;
+        for _ in 0..100 {
+            if let Ok(c) = async_nats::connect(&url).await {
+                client = Some(c);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let js = async_nats::jetstream::new(client.expect("scratch broker starts"));
+        js.create_key_value(async_nats::jetstream::kv::Config {
+            bucket: vega_registry::BUCKET.into(),
+            history: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        js.create_stream(async_nats::jetstream::stream::Config {
+            name: "VEGA_HISTORY".into(),
+            subjects: vec!["vega.history.>".into()],
+            max_bytes: 10 << 30,
+            discard: async_nats::jetstream::stream::DiscardPolicy::New,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        js
+    });
+    let cutover = h.join("state/vega/identity-cutover");
+    fs::create_dir_all(&cutover).unwrap();
+    let plan = json!({"schema":2,"host":"testhost","inbox_only":false,"mappings":[],"original":{},"writes":{},"remove":[],"registry":{"host":"testhost","backup":{},"projection":{}},"registry_reads":[],"owned":{}});
+    fs::write(cutover.join("journal.json"), plan.to_string()).unwrap();
+    fs::write(
+        cutover.join("approved.json"),
+        json!({"schema":2,"hosts":[plan],"grants":{}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        cutover.join("complete.json"),
+        json!({"schema":2,"host":"testhost"}).to_string(),
+    )
+    .unwrap();
+    let installed = h.join(".local/bin/vega-post");
+    fs::copy(env!("CARGO_BIN_EXE_vega-post"), &installed).unwrap();
+    let log_path = h.join("relay.log");
+    let _relay = Proc(
+        f.command(&installed)
+            .arg("relay")
+            .env("VEGA_NATS_URL", &url)
+            .stdout(File::create(&log_path).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(30);
+    while !fs::read_to_string(&log_path)
+        .unwrap_or_default()
+        .contains("relay: testhost watching")
+    {
+        assert!(
+            Instant::now() < until,
+            "{}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = f.run(&["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{report}");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["omitted"], json!([]));
+    assert!(report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "delivery"
+            && c["detail"].as_str().unwrap().contains("observed loopback")));
+    rt.block_on(async {
+        for name in ["VEGA_INBOX_testhost", "VEGA_HISTORY"] {
+            let mut stream = js.get_stream(name).await.unwrap();
+            let state = &stream.info().await.unwrap().state;
+            assert_eq!(state.messages, 0, "{name}");
+            assert_eq!(state.last_sequence, 0, "{name}");
+            // Vegad owns a permanent uber consumer; the probe adds none.
+            assert!(state.consumer_count <= usize::from(name == "VEGA_INBOX_testhost"));
+        }
+    });
+    assert!(!fs::read_to_string(log_path).unwrap().contains("seen:"));
+    let calls = fs::read_to_string(h.join("mux-reads")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .all(|method| matches!(method, "terminal.list" | "doc.get" | "events.subscribe")),
+        "{calls}"
+    );
+}
+
+/// Old endpoint: the capability handshake must prevent any delivery request.
+#[test]
+fn old_vegad_is_not_supported_and_never_asked_to_publish() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let f = Fixture::new();
+    let root = f.home.path().join("runtime/vega");
+    fs::create_dir_all(&root).unwrap();
+    let listener = UnixListener::bind(root.join("vegad.sock")).unwrap();
+    let api = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut io = BufReader::new(stream);
+        let mut requests = Vec::new();
+        loop {
+            let mut line = String::new();
+            if io.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            requests.push(request["method"].as_str().unwrap().to_string());
+            let result = json!({"version":"old","schema":1,"methods":["hello","health"]});
+            writeln!(
+                io.get_mut(),
+                "{}",
+                json!({"id":request["id"],"result":result})
+            )
+            .unwrap();
+        }
+        requests
+    });
+    let report = f.check(&[]);
+    assert!(report["omitted"][0]
+        .as_str()
+        .unwrap()
+        .contains("not supported"));
+    assert_eq!(api.join().unwrap(), ["hello", "hello"]);
+}
+
+#[test]
+fn delivery_endpoint_stall_shares_the_five_second_probe_budget() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let f = Fixture::new();
+    let root = f.home.path().join("runtime/vega");
+    fs::create_dir_all(&root).unwrap();
+    let listener = UnixListener::bind(root.join("vegad.sock")).unwrap();
+    let api = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut io = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            if io.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["method"] == "delivery.probe" {
+                // Wait for the client's deadline to close the connection.
+                line.clear();
+                assert_eq!(io.read_line(&mut line).unwrap(), 0);
+                break;
+            }
+            let result = json!({"version":"test","schema":1,"methods":["hello","delivery.probe"]});
+            writeln!(
+                io.get_mut(),
+                "{}",
+                json!({"id":request["id"],"result":result})
+            )
+            .unwrap();
+        }
+    });
+    f.check(&["delivery"]);
+    api.join().unwrap();
+}
+
 #[test]
 fn healthy_and_known_local_mode_pass() {
     let f = Fixture::new();
@@ -177,9 +400,9 @@ fn healthy_and_known_local_mode_pass() {
     let out = f.run(&[]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("checks[5]{name,ok,detail}:"));
+    assert!(text.contains("checks[6]{name,ok,detail}:"));
     assert!(text.contains("login_service:"));
-    for name in ["vegad", "version", "broker", "mux", "inventory"] {
+    for name in ["vegad", "version", "broker", "mux", "inventory", "delivery"] {
         assert!(text.contains(&format!("  {name},true,")), "{text}");
     }
     assert!(text.contains("\"local (no broker configured:"));

@@ -1,18 +1,23 @@
-Read-only checks in parallel: five-second subprocess deadlines, six seconds
+Health checks in parallel: five-second probe deadlines, six seconds
 overall (including blocked files and subprocess cleanup):
 vegad holds its lock; its recorded version equals ~/.local/bin/vega-post and
 its binary is current; broker state is connected or a known local mode;
-the mux answers terminal.list; inventory.rev has a heartbeat younger than 15 s.
+the mux answers terminal.list; inventory.rev has a heartbeat younger than 15 s;
+a broker loopback reaches vegad's live inbox subscription.
 A known local broker state passes. It does not prove broker connectivity.
 
-Exit 0 only when all five checks pass; exit 1 names every failed check.
+Exit 0 when all supported checks pass; exit 1 names every failed check.
 --json emits one object with ok, checks [{name, ok, detail}], and omitted.
 No services are started or restarted. No terminal receives input.
-Delivery is omitted until vegad has an ephemeral probe (vega-105f.31).
+Delivery reports "not supported" for old vegads, local/quiesced mode or inbox-only
+hosts. Those skips appear in omitted and do not fail the check.
 
 The login_service information reports provisioning and loaded starter state.
 It does not affect the health verdict; installation takes effect at next login.
-Current mail delivery would leave archive entries or type terminal pointers.
+The loopback uses a reserved scratch recipient and never stores mail, creates a
+consumer or stream, sends a notification or types input. It proves broker ingress
+and the live delivery subscription, not archive storage, consumer fetch/ack,
+recipient lookup or terminal delivery. Its API deadline is four seconds.
 
 Examples:
   vega post relay check

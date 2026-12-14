@@ -1,4 +1,4 @@
-//! Read-only, bounded health checks using today's file projections. No API socket.
+//! Bounded health reads plus a non-storing broker loopback through vegad's API.
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -14,8 +14,6 @@ const BUDGET: Duration = Duration::from_secs(5);
 // Let subprocess runners finish their deadline cleanup before main exits.
 const REPORT_BUDGET: Duration = Duration::from_secs(6);
 const FRESH: Duration = Duration::from_secs(15);
-const DELIVERY: &str =
-    "delivery probe omitted: no ephemeral vegad delivery path yet (vega-105f.31)";
 type Probe<T> = Result<T, String>;
 
 #[derive(Serialize)]
@@ -39,7 +37,7 @@ impl Check {
 struct Report {
     ok: bool,
     checks: Vec<Check>,
-    omitted: [&'static str; 1],
+    omitted: Vec<String>,
     login_service: Value,
 }
 
@@ -123,11 +121,58 @@ fn inventory_age() -> Probe<String> {
     Ok(format!("heartbeat {age} ms old"))
 }
 
+fn delivery() -> Probe<String> {
+    let deadline = Instant::now() + BUDGET;
+    let path = vega_api::endpoint().map_err(|_| "delivery API path unavailable".to_string())?;
+    let mut client = match vega_api::Client::connect_until(&path, deadline) {
+        Ok(client) => client,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok("not supported: vegad has no delivery probe endpoint".into());
+        }
+        Err(_) => return Err("delivery API unavailable or timed out after 5 s".into()),
+    };
+    let hello = client
+        .call("hello", serde_json::json!({}))
+        .map_err(|_| "delivery capability read failed or timed out after 5 s".to_string())?;
+    if !hello["methods"]
+        .as_array()
+        .is_some_and(|methods| methods.iter().any(|m| m == "delivery.probe"))
+    {
+        return Ok("not supported: vegad does not advertise delivery.probe".into());
+    }
+    let result = client
+        .call("delivery.probe", serde_json::json!({}))
+        .map_err(|e| {
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                "delivery probe timed out after 5 s".into()
+            } else {
+                format!("delivery probe failed ({e})")
+            }
+        })?;
+    match (result["supported"].as_bool(), result["detail"].as_str()) {
+        (Some(true), Some(detail)) => Ok(detail.into()),
+        (Some(false), Some(detail)) => Ok(format!(
+            "not supported: {}",
+            detail.strip_prefix("not supported: ").unwrap_or(detail)
+        )),
+        _ => Err("invalid delivery probe reply".into()),
+    }
+}
+
 fn report() -> Report {
     let deadline = Instant::now() + REPORT_BUDGET;
     let status = spawn(status);
     let version = spawn(installed_version);
     let inventory = spawn(inventory_age);
+    let delivery = spawn(delivery);
     let mux = spawn(|| {
         vega_herdr::mux::current()
             .and_then(|m| m.list_within(BUDGET))
@@ -164,17 +209,25 @@ fn report() -> Report {
             Err("broker state unknown".into())
         }
     });
+    let delivery = receive(delivery, deadline);
+    let omitted = delivery
+        .as_ref()
+        .ok()
+        .filter(|detail| detail.starts_with("not supported:"))
+        .map(|detail| vec![format!("delivery: {detail}")])
+        .unwrap_or_default();
     let checks = vec![
         Check::new("vegad", running),
         Check::new("version", version),
         Check::new("broker", broker),
         Check::new("mux", receive(mux, deadline)),
         Check::new("inventory", receive(inventory, deadline)),
+        Check::new("delivery", delivery),
     ];
     Report {
         ok: checks.iter().all(|c| c.ok),
         checks,
-        omitted: [DELIVERY],
+        omitted,
         login_service: status
             .as_ref()
             .map(|v| v["login_service"].clone())
@@ -200,7 +253,7 @@ pub fn run(json: bool) -> ExitCode {
         }
         println!(
             "omitted: {}",
-            serde_json::to_string(DELIVERY).expect("omission JSON")
+            serde_json::to_string(&report.omitted).expect("omission JSON")
         );
         if !report.ok {
             println!("help: inspect `vega post relay status --json` and `vega mux ls --json`; retry `vega post relay check`");
