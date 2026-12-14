@@ -92,9 +92,17 @@ impl Client {
     fn line_until(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
         loop {
-            self.stream
+            let timeout = self
+                .stream
                 .get_ref()
-                .set_read_timeout(Some(remaining(deadline)?))?;
+                .set_read_timeout(Some(remaining(deadline)?));
+            // Darwin rejects SO_RCVTIMEO on a disconnected Unix socket, even
+            // with a complete reply still queued. Read it before reporting EOF.
+            // A disconnected socket cannot block, so the old timeout is safe.
+            match timeout {
+                Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {}
+                other => other?,
+            }
             let buf = self.stream.fill_buf()?;
             if buf.is_empty() {
                 return Err(io::Error::new(
@@ -121,4 +129,30 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "vegad API deadline exceeded"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_complete_frames_after_the_peer_closes() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(7)))
+            .unwrap();
+        let mut client = Client {
+            stream: BufReader::new(stream),
+            next_id: 0,
+            events: Default::default(),
+        };
+        peer.write_all(b"first\nsecond\n").unwrap();
+        drop(peer);
+        assert_eq!(client.line().unwrap(), b"first\n");
+        assert_eq!(client.line().unwrap(), b"second\n");
+        assert_eq!(
+            client.line().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
 }

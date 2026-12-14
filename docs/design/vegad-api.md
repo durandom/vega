@@ -137,6 +137,15 @@ looks the same to the UI as a host on hc.
   with backoff and gets a snapshot.
 - vegad not running: a UI shows "vegad not running" and nothing else. It does not start vegad; the login
   service does (vega-105f.14).
+- Socket path existence is not a readiness signal. During startup and rebind a connection can fail or
+  time out; `vega api call` reports `api_unavailable`. Clients may reconnect with bounded backoff and
+  negotiate `hello` again. Retry read-only calls after reconnecting; do not replay a mutation whose
+  reply was lost. After `hello`, inventory can still return `inventory_unavailable` until publication;
+  `health` is available without an inventory. Established watches reconnect as described below;
+  initial watch failures remain visible to the caller.
+- A peer may close immediately after its final frame. Clients consume complete queued frames before
+  reporting EOF. On macOS, changing a disconnected Unix socket's read timeout can return `EINVAL`;
+  this must not discard a queued reply or subscription snapshot.
 - `health` reports: version, uptime, broker state, mux state, age of the last inventory, last delivery, last
   loop time. A check command reads it after every landing.
 

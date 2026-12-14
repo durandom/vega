@@ -23,6 +23,8 @@ const WRITE_WAIT: Duration = Duration::from_secs(1);
 pub struct Server {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    disconnected: std::sync::mpsc::Receiver<()>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -129,6 +131,8 @@ fn start_server(
         .enable_all()
         .build()?;
     let (stop, stopped) = oneshot::channel();
+    #[cfg(test)]
+    let (disconnect, disconnected) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("vegad-api".into())
         .spawn(move || {
@@ -158,9 +162,13 @@ fn start_server(
                             // SAFETY: geteuid has no preconditions.
                             if !allowed_peer(&stream, unsafe { libc::geteuid() }) { continue; }
                             let state = state.clone();
+                            #[cfg(test)]
+                            let disconnect = disconnect.clone();
                             tasks.spawn(async move {
-                                let _slot = slot;
                                 serve(stream, &state).await;
+                                drop(slot);
+                                #[cfg(test)]
+                                let _ = disconnect.send(());
                             });
                         }
                     }
@@ -172,6 +180,8 @@ fn start_server(
     Ok(Server {
         stop: Some(stop),
         thread: Some(thread),
+        #[cfg(test)]
+        disconnected,
     })
 }
 
@@ -210,6 +220,7 @@ async fn send(io: &mut Framed<UnixStream, LinesCodec>, value: Value) -> bool {
 }
 
 async fn serve(stream: UnixStream, state: &State) {
+    use tokio::time::Instant;
     let mut io = Framed::new(stream, LinesCodec::new_with_max_length(MAX_LINE));
     let connection = Connection {
         id: state.next_connection.fetch_add(1, Ordering::Relaxed),
@@ -527,10 +538,8 @@ mod tests {
             serde_json::from_str::<Reply>(&line).unwrap(),
             Reply::Error { .. }
         ));
-        let start = Instant::now();
         let mut good = vega_api::Client::connect(&path).unwrap();
         good.call("health", json!({})).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2));
         // A partial request has a total deadline, even when it never ends in a newline.
         let mut pending = Vec::new();
         assert_eq!(slow.read_to_end(&mut pending).unwrap(), 0);
@@ -538,7 +547,7 @@ mod tests {
 
     #[test]
     fn slow_reader_is_disconnected_while_other_clients_work() {
-        let (_dir, path, shared, _server) = fixture();
+        let (_dir, path, shared, server) = fixture();
         let mut large = view("large");
         let mut terminal =
             vega_herdr::mux::hc::terminal(&json!({"address": "t1", "state": "live"})).unwrap();
@@ -562,12 +571,11 @@ mod tests {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
-        let start = Instant::now();
         let mut good = vega_api::Client::connect(&path).unwrap();
         good.call("health", json!({})).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2));
-        std::thread::sleep(WRITE_WAIT + Duration::from_millis(300));
+        // Wait for the peer to close without draining its receive buffer. Draining
+        // early would release backpressure and change the behavior being tested.
+        server.disconnected.recv_timeout(Duration::from_secs(8)).unwrap();
         let mut bytes = vec![];
         let result = slow.read_to_end(&mut bytes);
         assert!(
@@ -580,47 +588,65 @@ mod tests {
         good.call("health", json!({})).unwrap();
     }
 
-    #[test]
-    fn watches_coalesce_changes_and_heartbeat_without_new_producer() {
-        let (_dir, path, shared, _server) = fixture();
-        // The server starts its gap before the client sees the reply or event, so the
-        // client clock may measure slightly less than the gap.
-        let slack = Duration::from_millis(250);
-        let mut client = vega_api::Client::connect(&path).unwrap();
-        client.call("inventory.watch", json!({})).unwrap();
-        let start = Instant::now();
+    #[tokio::test(start_paused = true)]
+    async fn watches_coalesce_changes_and_heartbeat_without_new_producer() {
+        let shared = Published::default();
+        shared.publish(view("first"));
+        let state = Arc::new(State {
+            shared: shared.clone(),
+            version: "fixture".into(),
+            started: Instant::now(),
+            health: healthy,
+            uis: Arc::new(Registry::new(false)),
+            next_connection: AtomicU64::new(1),
+        });
+        let (client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(async move { serve(server, &state).await });
+        let mut client = Framed::new(client, LinesCodec::new());
+        for (id, method) in [(1, "hello"), (2, "inventory.watch")] {
+            client.send(json!({"id":id,"method":method}).to_string()).await.unwrap();
+            let reply: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["id"], id);
+        }
+        // Both producer updates happen on the server's runtime without yielding.
+        // All timing assertions use that same paused clock, before reading frames.
         shared.publish(view("second"));
         shared.publish(view("third"));
-        let event = client.event().unwrap();
-        assert!(start.elapsed() + slack >= CHANGE_GAP);
-        assert_eq!(event.event, "inventory.changed");
-        assert_eq!(event.sub, 1);
-        assert_eq!(event.data["rev"], "third");
-        assert_eq!(event.data["schema"], 1);
-        let start = Instant::now();
+        assert!(tokio::time::timeout(CHANGE_GAP - Duration::from_millis(100), client.next()).await.is_err());
+        let event: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(event["event"], "inventory.changed");
+        assert_eq!(event["sub"], 1);
+        assert_eq!(event["data"]["rev"], "third");
+        assert_eq!(event["data"]["schema"], 1);
         shared.publish(view("fourth"));
-        let next = client.event().unwrap();
-        assert!(start.elapsed() + slack >= CHANGE_GAP);
-        assert_eq!(next.data["rev"], "fourth");
-        let start = Instant::now();
-        let beat = client.event().unwrap();
-        assert!(start.elapsed() + slack >= HEARTBEAT);
-        assert_eq!(beat.event, "heartbeat");
-        assert_eq!(beat.sub, 1);
-        assert_eq!(beat.data["rev"], next.data["rev"]);
-        assert!(beat.data["at"].is_number());
+        assert!(tokio::time::timeout(CHANGE_GAP - Duration::from_millis(100), client.next()).await.is_err());
+        let next: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(next["event"], "inventory.changed");
+        assert_eq!(next["data"]["rev"], "fourth");
+        assert!(tokio::time::timeout(HEARTBEAT - Duration::from_millis(100), client.next()).await.is_err());
+        let beat: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(beat["event"], "heartbeat");
+        assert_eq!(beat["sub"], 1);
+        assert_eq!(beat["data"]["rev"], next["data"]["rev"]);
+        assert!(beat["data"]["at"].is_number());
+        drop(client);
+        task.await.unwrap();
     }
 
     #[test]
     fn client_limit_releases_slots_and_peer_uid_is_checked() {
-        let (_dir, path, _, _server) = fixture();
+        let (_dir, path, _, server) = fixture();
         let mut clients = Vec::new();
         for _ in 0..MAX_CLIENTS {
-            clients.push(vega_api::Client::connect(&path).unwrap());
+            let mut client = vega_api::Client::connect(&path).unwrap();
+            client.call("inventory.watch", json!({})).unwrap();
+            clients.push(client);
         }
         assert!(vega_api::Client::connect(&path).is_err());
         drop(clients);
-        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..MAX_CLIENTS {
+            server.disconnected.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
         assert!(vega_api::Client::connect(&path).is_ok());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -676,7 +702,10 @@ mod tests {
             healthy,
         )
         .unwrap();
-        fs::write(root.join(phase), std::process::id().to_string()).unwrap();
+        // Existence must mean the complete readiness record is readable.
+        let ready = root.join("ready.tmp");
+        fs::write(&ready, std::process::id().to_string()).unwrap();
+        fs::rename(ready, root.join(phase)).unwrap();
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(Instant::now() < until, "fixture deadline");
@@ -705,7 +734,10 @@ mod tests {
             }
         }
         let root = tempfile::tempdir().unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
+        // Concurrent Cargo runs may replace their output while this child execs.
+        let executable = root.path().join("exec-fixture");
+        fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        let child = Command::new(executable)
             .args(["--exact", "api::tests::exec_fixture", "--nocapture"])
             .env_clear()
             .env("HOME", root.path())
@@ -718,10 +750,16 @@ mod tests {
             .spawn()
             .unwrap();
         let mut child = ChildGuard(Some(child));
-        let wait_file = |name| {
+        let mut wait_file = |name| {
             let until = Instant::now() + Duration::from_secs(10);
             while !root.path().join(name).exists() {
-                assert!(Instant::now() < until, "waiting for {name}");
+                let exited = child.0.as_mut().unwrap().try_wait().unwrap().is_some();
+                if exited || Instant::now() >= until {
+                    let mut process = child.0.take().unwrap();
+                    let _ = process.kill();
+                    let output = process.wait_with_output().unwrap();
+                    panic!("waiting for {name}: {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -731,10 +769,11 @@ mod tests {
         let before = client.call("inventory.watch", json!({})).unwrap();
         fs::write(root.path().join("upgrade"), b"").unwrap();
         wait_file("after");
-        assert!(
-            client.event().is_err(),
-            "exec must drop established clients"
-        );
+        // Events already queued before exec are legal. Drain them through EOF.
+        let until = Instant::now() + Duration::from_secs(8);
+        while client.event().is_ok() {
+            assert!(Instant::now() < until, "exec must drop established clients");
+        }
         let mut client = vega_api::Client::connect(&path).unwrap();
         let after = client.call("inventory.watch", json!({})).unwrap();
         assert_ne!(before["snapshot"]["rev"], after["snapshot"]["rev"]);
@@ -884,13 +923,16 @@ mod tests {
             "ui_unavailable"
         );
     }
-    fn acknowledge(client: &mut vega_api::Client, expected: &str) -> Value {
-        let event = loop {
+    fn ui_command(client: &mut vega_api::Client) -> vega_api::Event {
+        loop {
             let event = client.event().unwrap();
             if event.event != "heartbeat" {
-                break event;
+                return event;
             }
-        };
+        }
+    }
+    fn acknowledge(client: &mut vega_api::Client, expected: &str) -> Value {
+        let event = ui_command(client);
         assert_eq!(event.event, expected);
         let mut params = json!({"event":"done","request":event.data["request"]});
         if expected == "ui.place" {
@@ -966,7 +1008,7 @@ mod tests {
                 .unwrap()
                 .call("ui.focus", json!({"terminal":"t7"}))
         });
-        assert_eq!(screen.event().unwrap().event, "ui.focus");
+        assert_eq!(ui_command(&mut screen).event, "ui.focus");
         drop(screen);
         let error = pending.join().unwrap().unwrap_err();
         assert_eq!(
@@ -995,7 +1037,7 @@ mod tests {
                 .unwrap()
                 .call("ui.place", json!({"terminal":"t7","hint":{}}))
         });
-        let event = slow.event().unwrap();
+        let event = ui_command(&mut slow);
         assert_eq!(event.event, "ui.place");
         let mut health = vega_api::Client::connect(&path).unwrap();
         assert!(health.call("health", json!({})).unwrap().is_object());

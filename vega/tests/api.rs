@@ -73,7 +73,11 @@ fn calls_negotiate_hello_forward_params_and_return_api_errors() {
         .args(["api", "call", "health", r#"{"detail":true}"#])
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["uptime_ms"], 42);
     let output = command(root.path())
@@ -82,7 +86,7 @@ fn calls_negotiate_hello_forward_params_and_return_api_errors() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["error"]["code"], "not_ready");
+    assert_eq!(value["error"]["code"], "not_ready", "{value}");
     server.join().unwrap();
 }
 
@@ -170,7 +174,15 @@ fn watch_reconnects_and_prints_a_new_snapshot() {
     });
     let values: Vec<serde_json::Value> = (0..3)
         .map(|_| {
-            serde_json::from_str(&receive.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap()
+            let line = receive
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "watch output ended: {e}; child status: {:?}",
+                        watch.0.try_wait().unwrap()
+                    )
+                });
+            serde_json::from_str(&line).unwrap()
         })
         .collect();
     assert_eq!(values[0]["result"]["snapshot"]["rev"], 1);

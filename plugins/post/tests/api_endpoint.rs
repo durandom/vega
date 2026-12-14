@@ -53,8 +53,11 @@ fn real_relay_serves_the_same_snapshot_it_writes_without_a_broker() {
     )
     .unwrap();
     let log = fs::File::create(home.join("relay.log")).unwrap();
+    // Keep an unrelated Cargo build from triggering the relay's upgrade watcher.
+    let executable = bin.join("vega-post");
+    fs::copy(env!("CARGO_BIN_EXE_vega-post"), &executable).unwrap();
     let mut relay = Relay(
-        Command::new(env!("CARGO_BIN_EXE_vega-post"))
+        Command::new(executable)
             .arg("relay")
             .env_clear()
             .env("HOME", home)

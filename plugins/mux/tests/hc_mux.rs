@@ -180,7 +180,7 @@ fn api_ui_no_screen_still_spawns_and_down_vegad_falls_back() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(success(output).contains("pane: t8"));
-    assert!(stderr.contains("ui_unavailable"));
+    assert!(stderr.contains("ui_unavailable"), "{stderr}");
     assert_eq!(server.join().unwrap()["method"], "ui.place");
     assert!(!f.root().join("app-calls").exists());
     let state = f.root().join("state/vega");
