@@ -21,12 +21,10 @@ for result in 0 1 2; do
     fi
 done
 # Keep the check last on workstation installs, and include remote CLI installs.
-python3 - "$script" <<'PY'
-import pathlib, sys, tomllib
-root = pathlib.Path(sys.argv[1]).resolve().parent.parent
-config = tomllib.loads((root / 'mise.toml').read_text())
-assert config['tasks']['install']['run'][-1] == 'sh scripts/vegad-health.sh'
-assert 'sh scripts/vegad-health.test.sh' in config['tasks']['check']['run']
-assert (root / 'scripts/install-cli.sh').read_text().rstrip().endswith('sh "$root/scripts/vegad-health.sh" "$HOME/.local/bin/vega-post"')
-PY
+# Plain shell: hosts may only have python3 < 3.11 (no tomllib).
+root=$(cd "$(dirname "$0")/.." && pwd)
+# The last command of [tasks.install] run is the health check.
+awk '/^\[tasks\.install\]/{f=1;next} /^\[/{f=0} f && /^  "/{last=$0} END{exit !(last ~ /"sh scripts\/vegad-health.sh",?$/)}' "$root/mise.toml"
+grep -q '"sh scripts/vegad-health.test.sh"' "$root/mise.toml"
+test "$(grep -v '^[[:space:]]*$' "$root/scripts/install-cli.sh" | tail -n 1)" = 'sh "$root/scripts/vegad-health.sh" "$HOME/.local/bin/vega-post"'
 echo 'vegad-health.test: ok'
