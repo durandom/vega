@@ -123,15 +123,17 @@ fn list_options(args: &[String]) -> Result<(), Failure> {
             .is_none_or(|p| n.project.as_ref() == Some(p))
     });
     if json {
+        let delivery = delivery_outcomes()?;
         println!(
             "{}",
-            json!({"schema":1,"asks":notes.iter().map(|n| json!({"id":format!("{}={}", n.host,n.id),"host":n.host,"level":n.level,"project":n.project,"pane":n.pane,"line":n.title,"bead":n.bead,"cmd":n.cmd,"acknowledged":n.acked})).collect::<Vec<_>>(),"registry_error":registry_error})
+            json!({"schema":1,"asks":notes.iter().map(|n| json!({"id":format!("{}={}", n.host,n.id),"host":n.host,"level":n.level,"project":n.project,"pane":n.pane,"line":n.title,"bead":n.bead,"cmd":n.cmd,"acknowledged":n.acked,"delivery":delivery.outcomes.get(&format!("{}={}",n.host,n.id))})).collect::<Vec<_>>(),"registry_error":registry_error})
         );
     } else {
         if let Some(e) = registry_error {
             println!("registry: off ({})", cell(&e));
         }
         print_list(&notes, notes::now_ms());
+        print_delivery(&notes)?;
         notifier_health();
     }
     Ok(())
@@ -236,7 +238,8 @@ fn parse(args: &[String]) -> Result<Cmd, Failure> {
         "ack" if args.len() == 2 => Ok(Cmd::Ack(selector_id(&args[1])?)),
         "test"
             if args.len() == 2
-                && ["toast", "macos", "ntfy", "pushover", "moshi"].contains(&args[1].as_str()) =>
+                && ["ui", "toast", "macos", "ntfy", "pushover", "moshi"]
+                    .contains(&args[1].as_str()) =>
         {
             Ok(Cmd::Test(args[1].clone()))
         }
@@ -366,7 +369,9 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             Ok(())
         }
         Cmd::List => {
-            print_list(&gather(&store, &host), now_ms);
+            let notes = gather(&store, &host);
+            print_list(&notes, now_ms);
+            print_delivery(&notes)?;
             notifier_health();
             Ok(())
         }
@@ -584,6 +589,26 @@ fn remote_update() -> Result<(), Failure> {
     );
     Ok(())
 }
+fn delivery_outcomes() -> Result<vega_notify::Sent, Failure> {
+    match vega_notify::Sent::path() {
+        Some(path) => vega_notify::Sent::load(&path)
+            .map_err(|e| Failure::new("state_failed", e, "check notify/sent.json")),
+        None => Ok(vega_notify::Sent::default()),
+    }
+}
+fn print_delivery(notes: &[Note]) -> Result<(), Failure> {
+    let sent = delivery_outcomes()?;
+    for note in notes {
+        let id = format!("{}={}", note.host, note.id);
+        if let Some(outcome) = sent.outcomes.get(&id) {
+            if outcome.level == note.level.as_deref().unwrap_or("info") {
+                println!("delivery: {} {}", cell(&id), cell(&outcome.message));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

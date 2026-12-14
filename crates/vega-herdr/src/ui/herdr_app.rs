@@ -441,9 +441,6 @@ impl Ui for HerdrApp {
         }
         app(&["do", "agent.focus", "--terminal", &id.address()]).map(|_| ())
     }
-    fn toast(&self, note: &Note) -> Result<(), Failure> {
-        crate::notes::toast(&note.title, &note.body)
-    }
 }
 
 pub fn apply_spaces(agents: &mut [Value], doc: &Value) {

@@ -8,7 +8,6 @@ use std::{
 };
 use vega_herdr::{
     mux::{hc::Hc, Spawn, TerminalId},
-    notes::Note,
     ui::{self, Place, Placed, Ui, UiKind},
 };
 
@@ -107,17 +106,6 @@ fn ui_detection_and_placement_keep_the_app_contract() {
             ui.placed(&t, &placed).unwrap();
             ui.focus(&t.id).unwrap();
         }
-        let note = Note {
-            title: "title".into(),
-            body: "body".into(),
-            ..Default::default()
-        };
-        let f = ui.toast(&note).unwrap_err();
-        let old = vega_herdr::notes::toast("title", "body").unwrap_err();
-        assert_eq!(
-            (f.code, f.message, f.hint),
-            (old.code, old.message, old.hint)
-        );
         return;
     }
     let d = tempfile::tempdir().unwrap();

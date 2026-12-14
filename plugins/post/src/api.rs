@@ -412,6 +412,10 @@ fn start_at(
 }
 
 #[cfg(test)]
+#[path = "notify_ui_tests.rs"]
+mod notify_ui_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;

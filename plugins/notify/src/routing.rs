@@ -5,6 +5,7 @@ use toml_edit::{DocumentMut, Item};
 pub struct Level {
     pub channels: Vec<String>,
     pub escalate: Vec<String>,
+    pub fallback: Vec<String>,
     pub after: i64,
     pub remind: Option<i64>,
 }
@@ -96,15 +97,28 @@ impl Config {
             quiet: Some((1350, 450)),
             ..Self::default()
         };
-        for (name, initial, escalate, remind) in [
-            ("info", vec!["toast"], vec![], None),
-            ("action", vec!["toast", "macos"], vec!["ntfy"], Some(3600)),
-            ("urgent", vec!["toast", "macos", "ntfy"], vec![], Some(900)),
+        for (name, initial, fallback, escalate, remind) in [
+            ("info", vec!["ui"], vec!["ntfy"], vec![], None),
+            (
+                "action",
+                vec!["ui", "macos"],
+                vec!["ntfy"],
+                vec!["ntfy"],
+                Some(3600),
+            ),
+            (
+                "urgent",
+                vec!["ui", "macos", "ntfy"],
+                vec![],
+                vec![],
+                Some(900),
+            ),
         ] {
             config.levels.insert(
                 name.into(),
                 Level {
                     channels: initial.into_iter().map(String::from).collect(),
+                    fallback: fallback.into_iter().map(String::from).collect(),
                     escalate: escalate.into_iter().map(String::from).collect(),
                     after: 900,
                     remind,
@@ -149,7 +163,8 @@ impl Config {
                 let t = item.as_table_like().ok_or("level must be a table")?;
                 for (key, v) in t.iter() {
                     match key {
-                        "channels" => level.channels = strings(v)?,
+                        "channels" => level.channels = channel_names(v)?,
+                        "fallback" => level.fallback = channel_names(v)?,
                         "remind" => {
                             level.remind =
                                 Some(duration(v.as_str().ok_or("remind must be a duration")?)?)
@@ -161,8 +176,9 @@ impl Config {
                                     .and_then(Item::as_str)
                                     .ok_or("escalate.after must be a duration")?,
                             )?;
-                            level.escalate =
-                                strings(e.get("channels").ok_or("escalate.channels required")?)?;
+                            level.escalate = channel_names(
+                                e.get("channels").ok_or("escalate.channels required")?,
+                            )?;
                         }
                         _ => return Err(format!("unknown level setting {key}")),
                     }
@@ -188,7 +204,7 @@ impl Config {
                     .collect::<Result<_, String>>()?;
                 config
                     .channels
-                    .insert(name.into(), ChannelConfig { settings, projects });
+                    .insert(canonical(name).into(), ChannelConfig { settings, projects });
             }
         }
         if let Some(projects) = doc.get("projects") {
@@ -211,11 +227,18 @@ impl Config {
         let names: std::collections::BTreeSet<_> = self
             .levels
             .values()
-            .flat_map(|l| l.channels.iter().chain(l.escalate.iter()))
+            .flat_map(|l| {
+                l.channels
+                    .iter()
+                    .chain(l.fallback.iter())
+                    .chain(l.escalate.iter())
+            })
             .collect();
         names
             .into_iter()
-            .filter(|n| !matches!(n.as_str(), "toast" | "macos") && !self.channels.contains_key(*n))
+            .filter(|n| {
+                !matches!(n.as_str(), "ui" | "toast" | "macos") && !self.channels.contains_key(*n)
+            })
             .map(|n| {
                 format!("channel {n} is named in levels but has no [channels.{n}] configuration")
             })
@@ -223,14 +246,16 @@ impl Config {
     }
     pub fn level(&self, level: &str) -> Level {
         self.levels.get(level).cloned().unwrap_or(Level {
-            channels: vec!["toast".into()],
+            channels: vec!["ui".into()],
+            fallback: vec!["ntfy".into()],
             escalate: vec![],
             after: 900,
             remind: None,
         })
     }
     pub fn allowed(&self, name: &str, project: Option<&str>) -> bool {
-        if matches!(name, "toast" | "macos" | "uber") {
+        let name = canonical(name);
+        if matches!(name, "ui" | "toast" | "macos" | "uber") {
             return true;
         }
         self.channels.get(name).is_some_and(|c| {
@@ -262,4 +287,16 @@ fn local_minute(now: i64) -> Option<u16> {
     }
     let tm = unsafe { tm.assume_init() };
     Some((tm.tm_hour * 60 + tm.tm_min) as u16)
+}
+
+/// Keep existing notify.toml files and receipt names readable.
+pub(crate) fn canonical(name: &str) -> &str {
+    if name == "toast" {
+        "ui"
+    } else {
+        name
+    }
+}
+fn channel_names(item: &Item) -> Result<Vec<String>, String> {
+    Ok(strings(item)?.iter().map(|n| canonical(n).into()).collect())
 }

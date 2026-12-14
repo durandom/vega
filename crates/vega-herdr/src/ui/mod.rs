@@ -1,7 +1,6 @@
 //! Screen placement and attention, independent of Mux. See `docs/design/mux-decoupling.md`.
 use crate::{
     mux::{Mux, Spawn, Terminal, TerminalId},
-    notes::Note,
     Failure,
 };
 
@@ -57,7 +56,6 @@ pub trait Ui {
     fn place(&self, spec: &mut Spawn, place: &Place, mux: &dyn Mux) -> Result<Placed, Failure>;
     fn placed(&self, t: &Terminal, placed: &Placed) -> Result<(), Failure>;
     fn focus(&self, id: &TerminalId) -> Result<(), Failure>;
-    fn toast(&self, note: &Note) -> Result<(), Failure>;
 }
 
 /// Detect placement for this target: a local app, or a reachable app on a saved

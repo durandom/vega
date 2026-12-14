@@ -9,7 +9,7 @@ vega notify test <channel>          Probe local macos delivery
 
 Defaults: pane = caller, project = checkout, key = <project>/<pane>.
 One sentence, at most 120 characters. Never include secrets.
-notify.toml controls levels, channels, reminders and quiet hours. No config uses toast only (unavailable under hc: notes stay in the inbox).
+notify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome.
 Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.
 
 Examples:
