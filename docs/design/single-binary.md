@@ -214,7 +214,9 @@ Each numbered item is a proposed title and one change. Land and release each ind
 
 The own-CLI steps can land as their API capabilities become available. They need no bulk conversion. A pre-API release keeps its working adapter. Windows entries move with the corresponding package only when the native subset and replacement tests pass.
 
-## Decisions for the Slayer
+## Decisions
+
+The Slayer approved every recommendation below on 2026-12-14. The migration starts after the vegad API exists.
 
 | Question | Recommendation |
 |---|---|
@@ -225,4 +227,4 @@ The own-CLI steps can land as their API capabilities become available. They need
 | Should an own CLI lose its shared library at the same time? | Keep small domain APIs for pins, theme sync, capacity and secrets. Move live hub access behind the vegad API incrementally. This avoids turning a direct read into a CLI exec. |
 | Fold the tool shims and capture hook into the core too? | Keep their separate install paths and binaries. This preserves current activation, capture permissions and the independent browser release. |
 
-**Verification limits.** The inventory, call sites, platform branches and installers were checked against this checkout. Only the current macOS release build and repository check were run. The proposed dispatcher, API adapters, target times/sizes, Windows replacement, live daemon handoff and hooks outside this repository have not been verified. This is a design pending Slayer approval.
+**Verification limits.** The inventory, call sites, platform branches and installers were checked against this checkout. Only the current macOS release build and repository check were run. The proposed dispatcher, API adapters, target times/sizes, Windows replacement, live daemon handoff and hooks outside this repository have not been verified. 

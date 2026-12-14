@@ -1,7 +1,7 @@
 # Decoupling vega from the terminal multiplexer
 
 The Slayer approved the hc interface on 2026-12-09 ([vega-105f.2](vega-bead:vega-105f.2)).
-The per-machine design below follows the Slayer's direction of 2026-12-14 and awaits approval
+The Slayer approved the per-machine design below on 2026-12-14
 ([vega-105f.18](vega-bead:vega-105f.18)). See also [hc migration](hc-migration.md).
 
 ## Goal
@@ -426,7 +426,9 @@ The contract tests above are planned work.
 Steps 3–6 are proposed slices of the existing implementation bead. The release check is
 `nice -n 10 mise run check` with exit code zero.
 
-### Open questions for the Slayer
+### Decisions (were open questions)
+
+The Slayer approved the recommendation in each item on 2026-12-14.
 
 - **When should the implicit hc default end?** Keep it for existing installs until every
   agent machine publishes an explicit declaration. Require declarations at new onboarding.

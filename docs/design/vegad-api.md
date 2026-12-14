@@ -1,6 +1,6 @@
 # vegad API: one hub for many UIs and foreign plugins
 
-Status: draft for the Slayer (vega-105f.16). Nothing here is built.
+Status: approved by the Slayer on 2026-12-14 (vega-105f.16). Nothing here is built yet.
 
 ## Goal
 
@@ -181,17 +181,16 @@ The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
   tried.
 - The cost of `project.overview` inside vegad: today each part is a separate command with its own cache.
 
-## Questions for the Slayer
+## Decisions
 
-1. **Framing.** JSON lines on a local socket (recommended: smallest, easy for a TUI and for a mod through
-   `vega api`), or HTTP on the socket from the start (web-ready, `curl` works, more code now)?
-2. **The CLI without vegad.** Terminal primitives keep working directly against the mux (recommended), or
-   everything goes through vegad?
-3. **Projection files for herdr-app.** Keep them as an adapter if mods cannot hold a connection
-   (recommended), or require herdr-app to get a socket client first?
-4. **Other hosts.** A UI reads and acts on other hosts only through its own vegad and NATS (recommended), or
-   may it keep `hc exec` for actions?
-5. **First version scope.** The method table above, with board, models, windows, services and browsers left
-   as CLI calls (recommended), or all of them now?
-6. **Focus and place with several UIs.** The UI with the latest human input wins (recommended), or a fixed
-   primary UI per host?
+The Slayer approved these on 2026-12-14.
+
+1. Framing: JSON lines on a local socket. HTTP and WebSocket come with the web UI, as a gateway in vegad.
+2. The CLI without vegad: terminal primitives keep working directly against the mux.
+3. Projection files stay as an adapter for herdr-app if its mods cannot hold a connection.
+4. Other hosts: a UI reads and acts on them only through its own vegad and NATS, not through `hc exec`.
+5. First version: the method table above. Board, models, windows, services and browsers stay CLI calls.
+6. Focus and place with several UIs: the UI with the latest human input wins.
+7. The health check is the first step, before any switch.
+8. Order of the epic: health check, vegad login service (vega-105f.14) and this API, then Rex, then the
+   single binary.
