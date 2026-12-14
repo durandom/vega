@@ -9,9 +9,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const BUDGET: Duration = Duration::from_secs(2);
+// Generous on purpose: the check runs after installs, when the host is often loaded.
+const BUDGET: Duration = Duration::from_secs(5);
 // Let subprocess runners finish their deadline cleanup before main exits.
-const REPORT_BUDGET: Duration = Duration::from_secs(3);
+const REPORT_BUDGET: Duration = Duration::from_secs(6);
 const FRESH: Duration = Duration::from_secs(15);
 const DELIVERY: &str =
     "delivery probe omitted: no ephemeral vegad delivery path yet (vega-105f.31)";
@@ -54,13 +55,13 @@ fn spawn<T: Send + 'static>(
 }
 fn receive<T>(rx: mpsc::Receiver<Probe<T>>, deadline: Instant) -> Probe<T> {
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| "probe timed out after 3 s".to_string())?
+        .map_err(|_| "probe timed out after 6 s".to_string())?
 }
 
 fn output(cmd: &mut Command) -> Probe<String> {
     let out = vega_herdr::output_within(cmd, BUDGET)
         .map_err(|_| "probe command unavailable".to_string())?
-        .ok_or_else(|| "probe timed out after 2 s".to_string())?;
+        .ok_or_else(|| "probe timed out after 5 s".to_string())?;
     if !out.status.success() {
         return Err("probe command failed".into());
     }

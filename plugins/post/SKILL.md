@@ -40,6 +40,6 @@ Inbox-only: local send/done via hc; --uac uses local v2 claims. Remote replies
 become quarantine notes unless operator pair grants allow peer mail. Sender panes aren't approval.
 Setup: `vega post keygen`, `vega post relay install`; admin: `auth-config`, `provision`.
 Health after a landing: `vega post relay check` (`--json` for tools). Five named
-read-only checks, at most three seconds overall, exit 1 on failure. Known local broker mode
+read-only checks, at most six seconds overall, exit 1 on failure. Known local broker mode
 passes; delivery is omitted until the ephemeral probe exists (vega-105f.31).
 Cutover/rekey: `vega post identity --help`.

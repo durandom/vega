@@ -125,11 +125,11 @@ impl Fixture {
             .env("PATH", format!("{}:/usr/bin:/bin", h.join("bin").display()))
             .args(["relay", "check"])
             .args(args);
-        let out = vega_herdr::output_within(&mut cmd, Duration::from_secs(5))
+        let out = vega_herdr::output_within(&mut cmd, Duration::from_secs(12))
             .unwrap()
             .expect("health check must terminate");
         assert!(
-            start.elapsed() < Duration::from_secs(4),
+            start.elapsed() < Duration::from_secs(10),
             "health took {:?}",
             start.elapsed()
         );

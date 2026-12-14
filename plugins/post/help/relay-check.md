@@ -1,4 +1,4 @@
-Read-only checks in parallel: two-second subprocess deadlines, three seconds
+Read-only checks in parallel: five-second subprocess deadlines, six seconds
 overall (including blocked files and subprocess cleanup):
 vegad holds its lock; its recorded version equals ~/.local/bin/vega-post and
 its binary is current; broker state is connected or a known local mode;
