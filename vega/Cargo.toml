@@ -22,3 +22,6 @@ tempfile = "3"
 
 [build-dependencies]
 vega-build = { path = "../crates/vega-build" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

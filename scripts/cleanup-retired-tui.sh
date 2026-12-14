@@ -1,11 +1,12 @@
 #!/bin/sh
-# Remove retired command binaries after a successful CLI build/install.
-# Existing herdr configuration and registrations remain host-owned.
+# Compatibility entry for older callers. Name alone never proves ownership.
+# Generation publication verifies receipts or regular executable identity.
 set -eu
-for plugin in board open; do
+for name in vega-board vega-open herdr; do
     for dir in "$HOME/.local/bin" "$HOME/.local/share/vega/shims/bin"; do
-        rm -f "$dir/vega-$plugin"
+        path=$dir/$name
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            echo "install: leaving $path: ownership not verified; use generation publication" >&2
+        fi
     done
 done
-# The herdr passthrough shim left the workspace with the TUI backend.
-rm -f "$HOME/.local/share/vega/shims/bin/herdr"

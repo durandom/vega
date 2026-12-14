@@ -55,7 +55,7 @@ impl Host {
         ] {
             let path = self.artifacts.join(name);
             if name != "vega" {
-                fs::write(&path, format!("#!/bin/sh\necho '{name} {version}'\n")).unwrap();
+                fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{name} 0.1.0-dev ({version})'; else echo '{name} {version}'; fi\n")).unwrap();
             }
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             let package = if name == "git" {
@@ -189,6 +189,12 @@ fn flat_cargo_install_without_receipt_is_seeded_and_restorable() {
     let foreign = host.bin("vega-foreign");
     fs::write(&foreign, "host owned").unwrap();
     host.build("new");
+    // Forwarding shims cannot self-identify; stale Cargo names are insufficient.
+    let out = host.install();
+    assert!(!out.status.success());
+    assert!(!host.root().join("current").exists());
+    // An exact new-artifact match is sufficient even without a receipt.
+    fs::copy(host.artifacts.join("git"), shim_root.join("bin/git")).unwrap();
     ok(host.install());
     host.expect_name("vega-post", "new");
     assert!(!host.bin("vega-post").is_symlink());
@@ -306,7 +312,7 @@ fn generations_keep_three_recent_and_running_image_even_after_more_installs() {
     fs::create_dir_all(host.state.join("vega")).unwrap();
     fs::write(
         host.state.join("vega/post-relay-test.json"),
-        json!({"exe": host.bin("vega-post"), "image": image}).to_string(),
+        json!({"exe": host.bin("vega-post"), "image": image, "image_certain": true}).to_string(),
     )
     .unwrap();
     for version in ["2", "3", "4", "5"] {
@@ -329,7 +335,27 @@ fn generations_keep_three_recent_and_running_image_even_after_more_installs() {
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i as u64))
             .unwrap();
     }
+    fs::write(host.state.join("vega/post-relay-test.json"),
+        json!({"exe": host.bin("vega-post"), "image": host.receipt()["entries"]["vega-post"]["artifact"], "image_certain": false}).to_string()).unwrap();
     host.build("6");
+    ok(host.install());
+    assert!(
+        image.exists(),
+        "uncertain evidence must keep both old and selected candidates"
+    );
+    fs::remove_file(host.state.join("vega/post-relay-test.json")).unwrap();
+    let mut aged: Vec<_> = fs::read_dir(host.root().join("generations"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .collect();
+    aged.sort_by_key(|e| e.metadata().unwrap().modified().unwrap());
+    for (i, entry) in aged.iter().enumerate() {
+        fs::File::open(entry.path())
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i as u64))
+            .unwrap();
+    }
+    host.build("7");
     ok(host.install());
     assert!(!image.exists());
     assert_eq!(
@@ -631,4 +657,91 @@ fn retry_after_legacy_snapshot_uses_its_receipt_to_prove_remaining_flat_paths() 
     host.expect_name("vega-mux", "second");
     ok(host.run(&["install", "rollback", "--all"]));
     host.expect_name("vega-mux", "first");
+}
+
+#[test]
+fn stale_cargo_metadata_never_owns_a_human_public_symlink() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("vega-mux"), host.bin("vega-mux")).unwrap();
+    fs::write(
+        host.home.join(".local/.crates.toml"),
+        "[v1]\n\"vega-mux 0.1.0 (path+file:///repo)\" = [\"vega-mux\"]\n",
+    )
+    .unwrap();
+    fs::remove_file(host.bin("vega-mux")).unwrap();
+    let personal = host.home.join("personal");
+    // Even a target with matching artifact bytes is not an owned human link.
+    fs::copy(host.artifacts.join("vega-mux"), &personal).unwrap();
+    symlink(&personal, host.bin("vega-mux")).unwrap();
+    let out = host.install();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("unowned or changed path"));
+    assert_eq!(fs::read_link(host.bin("vega-mux")).unwrap(), personal);
+    assert!(!host.root().join("current").exists());
+    assert_eq!(
+        fs::read_dir(host.root().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(!host.bin("vega").exists());
+    // A symlink in an artifact list is not an exact regular-file byte match.
+    fs::remove_file(host.artifacts.join("vega-mux")).unwrap();
+    symlink(&personal, host.artifacts.join("vega-mux")).unwrap();
+    let out = host.install();
+    assert!(!out.status.success());
+    assert_eq!(fs::read_link(host.bin("vega-mux")).unwrap(), personal);
+    assert!(!host.root().join("current").exists());
+}
+
+#[test]
+fn stale_cargo_metadata_preserves_personal_retired_file_and_link() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-board").parent().unwrap()).unwrap();
+    fs::write(host.home.join(".local/.crates.toml"),
+        "[v1]\n\"vega-board 0.1.0 (path+file:///repo)\" = [\"vega-board\"]\n\"vega-open 0.1.0 (path+file:///repo)\" = [\"vega-open\"]\n").unwrap();
+    fs::write(host.bin("vega-board"), "#!/bin/sh\necho personal-command\n").unwrap();
+    fs::set_permissions(host.bin("vega-board"), fs::Permissions::from_mode(0o755)).unwrap();
+    let personal = host.home.join("personal");
+    fs::write(&personal, "personal target").unwrap();
+    symlink(&personal, host.bin("vega-open")).unwrap();
+    let out = host.install();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    for name in ["vega-board", "vega-open"] {
+        assert!(warnings.contains(host.bin(name).to_str().unwrap()));
+    }
+    assert!(warnings.contains("no matching receipt"));
+    assert!(fs::read_to_string(host.bin("vega-board"))
+        .unwrap()
+        .contains("personal-command"));
+    assert_eq!(fs::read_link(host.bin("vega-open")).unwrap(), personal);
+    assert_eq!(fs::read_to_string(&personal).unwrap(), "personal target");
+}
+
+#[test]
+fn invalid_xdg_install_roots_fall_back_to_absolute_home() {
+    let host = Host::new();
+    for value in ["", "relative"] {
+        let out = host
+            .command(Path::new(env!("CARGO_BIN_EXE_vega")))
+            .current_dir(host._temp.path())
+            .env("XDG_DATA_HOME", value)
+            .env("XDG_STATE_HOME", value)
+            .args(["install", "recover"])
+            .output()
+            .unwrap();
+        ok(out);
+    }
+    assert!(host
+        .home
+        .join(".local/share/vega/install/generations")
+        .is_dir());
+    assert!(host.home.join(".local/state/vega").is_dir());
+    assert!(!host._temp.path().join("relative").exists());
 }

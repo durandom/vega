@@ -130,12 +130,10 @@ impl Store {
         if !home.is_absolute() {
             return Err("HOME must be absolute".into());
         }
-        let root = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
+        let root = crate::resolver::absolute_env("XDG_DATA_HOME")
             .unwrap_or_else(|| home.join(".local/share"))
             .join("vega/install");
-        let state = env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
+        let state = crate::resolver::absolute_env("XDG_STATE_HOME")
             .unwrap_or_else(|| home.join(".local/state"))
             .join("vega");
         if !root.is_absolute() || !state.is_absolute() {
@@ -426,10 +424,11 @@ impl Store {
                     .entries
                     .get(key)
                     .is_some_and(|e| id.as_ref().is_some_and(|v| v["sha256"] == e.sha256))
-                && !owned(&public, &id, &receipt, &self.home)?
-                && !sources
-                    .get(key)
-                    .is_some_and(|p| identity(p).ok().flatten() == id)
+                && !owned(&public, &id, &receipt, &self.home)
+                && !(id.as_ref().is_some_and(|v| v["sha256"].is_string())
+                    && sources
+                        .get(key)
+                        .is_some_and(|p| identity(p).ok().flatten() == id))
             {
                 return Err(format!("unowned or changed path {}; preserve it and resolve ownership before installing", public.display()).into());
             }
@@ -522,11 +521,11 @@ impl Store {
             let public = self.public(key);
             let id = identity(&public)?;
             if let Some(value) = id.as_ref() {
-                if owned(&public, &id, &receipt, &self.home)? {
+                if owned(&public, &id, &receipt, &self.home) {
                     retire.insert(public, value.clone());
                 } else {
                     eprintln!(
-                        "install: leaving unproven retired path {}",
+                        "install: leaving retired path {}: no matching receipt or regular executable identifying itself as this vega name",
                         public.display()
                     );
                 }
@@ -626,6 +625,9 @@ impl Store {
                     Some(v) => v,
                     None => return Ok(()),
                 };
+                if evidence["image_certain"] != true {
+                    return Ok(());
+                }
                 if let Some(exe) = evidence["exe"].as_str() {
                     let resolved = PathBuf::from(evidence["image"].as_str().unwrap_or(exe));
                     let generations = self.root.join("generations");
@@ -667,68 +669,125 @@ impl Store {
     }
 }
 
-fn owned(path: &Path, id: &Option<Value>, receipt: &Value, home: &Path) -> Result<bool> {
+fn owned(path: &Path, id: &Option<Value>, receipt: &Value, home: &Path) -> bool {
     if let Some(files) = receipt["files"].as_array() {
-        for record in files {
-            if record["path"].as_str() == path.to_str() {
-                let matches = match id {
-                    Some(v) if v.get("target").is_some() => record["target"] == v["target"],
-                    Some(v) => record["sha256"] == v["sha256"],
-                    None => false,
-                };
-                return Ok(matches);
-            }
+        if files.iter().any(|record| {
+            record["path"].as_str() == path.to_str()
+                && id.as_ref().is_some_and(|v| {
+                    v["target"].as_str().is_some_and(|t| record["target"] == t)
+                        || v["sha256"].as_str().is_some_and(|h| record["sha256"] == h)
+                })
+        }) {
+            return true;
         }
     }
-    // Cargo's exact installed-bin list is the pre-receipt ownership evidence.
-    let shims = home.join(".local/share/vega/shims");
-    let prefix = if path.parent() == Some(shims.join("bin").as_path()) {
-        shims
-    } else {
-        home.join(".local")
+    // Historical Cargo package/bin names say nothing about the present file.
+    // Shims forward --version to other tools, so cannot prove their identity.
+    if path.parent() != Some(home.join(".local/bin").as_path())
+        || !id.as_ref().is_some_and(|v| v["sha256"].is_string())
+    {
+        return false;
+    }
+    identifies_as_vega(path).unwrap_or(false)
+}
+
+/// One cheap --version probe, at most one second and 4 KiB of stdout.
+/// Open without following links and probe a private snapshot: a concurrent
+/// replacement cannot make us execute a human symlink or a special file.
+fn identifies_as_vega(path: &Path) -> Result<bool> {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name != "vega" && !name.starts_with("vega-") && name != "vega_uber_capture" {
+        return Ok(false);
+    }
+    let mut source = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = source.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Ok(false);
+    }
+    let scratch = tempfile::tempdir()?;
+    let exe = scratch.path().join(name);
+    let mut snapshot = File::create(&exe)?;
+    std::io::copy(&mut source, &mut snapshot)?;
+    snapshot.flush()?;
+    drop(snapshot);
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+    let (mut output, writer) = UnixStream::pair()?;
+    output.set_nonblocking(true)?;
+    let mut child = Command::new(&exe)
+        .arg("--version")
+        .current_dir(scratch.path())
+        .env_clear()
+        .env("HOME", scratch.path())
+        .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+        .env("XDG_DATA_HOME", scratch.path().join("data"))
+        .env("XDG_STATE_HOME", scratch.path().join("state"))
+        .env("XDG_CACHE_HOME", scratch.path().join("cache"))
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut bytes = Vec::new();
+    let status = loop {
+        let mut buffer = [0; 4097];
+        match output.read(&mut buffer) {
+            Ok(n) => bytes.extend_from_slice(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+            Err(_) => break None,
+        }
+        if bytes.len() > 4096 || Instant::now() >= until {
+            break None;
+        }
+        if let Some(status) = child.try_wait()? {
+            // Drain the bounded output already queued by the exited process.
+            let _ = output
+                .take((4097 - bytes.len()) as u64)
+                .read_to_end(&mut bytes);
+            break Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     };
-    let cargo = prefix.join(".crates.toml");
-    if let Ok(text) = fs::read_to_string(cargo) {
-        let value: serde_json::Value = toml_edit::de::from_str(&text)?;
-        if path.parent() == Some(prefix.join("bin").as_path()) {
-            if let Some(table) = value.get("v1").and_then(|v| v.as_object()) {
-                for (package, names) in table {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_default();
-                    let owner = match name {
-                        "git" => "git-shim",
-                        "bd" => "bd-shim",
-                        "gh" => "gh-shim",
-                        "tea" => "tea-shim",
-                        "agent-browser" => "agent-browser-shim",
-                        "herdr" => "herdr-shim",
-                        "vega_uber_capture" => "vega-uber",
-                        "vega-project" | "vega-window" => "vega-config",
-                        "vega-upgrade" => "vega-onboard",
-                        "vega-secrets" => "vega-secrets-cli",
-                        other => other,
-                    };
-                    if package.starts_with(&format!("{owner} "))
-                        && names.as_array().is_some_and(|ns| {
-                            ns.iter()
-                                .any(|n| n.as_str() == path.file_name().and_then(|n| n.to_str()))
-                        })
-                    {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    Ok(false)
+    let text = std::str::from_utf8(&bytes).unwrap_or_default().trim();
+    let version = text.strip_prefix(name).and_then(|s| s.strip_prefix(' '));
+    Ok(status.is_some_and(|s| s.success())
+        && bytes.len() <= 4096
+        && version.is_some_and(|s| {
+            // The common vega version stamp; no substring/name-only match.
+            let mut parts = s.split('.');
+            parts
+                .next()
+                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                && parts
+                    .next()
+                    .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                && parts
+                    .next()
+                    .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()))
+                && !s.contains(['\n', '\r'])
+        }))
 }
 fn identity(path: &Path) -> Result<Option<Value>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Ok(Some(json!({"target": fs::read_link(path)?}))),
         Ok(m) if m.is_file() => Ok(Some(json!({"sha256": digest(path)?}))),
-        Ok(_) => Err(format!("{} is not an executable file or link", path.display()).into()),
+        Ok(_) => Ok(Some(json!({"kind": "non-regular"}))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -880,6 +939,40 @@ fn smoke(exe: &Path, program: &str, flag: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ownership_probe_is_bounded_and_never_follows_links_or_special_files() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("vega-mux");
+        for (body, expected) in [
+            ("echo 'vega-mux 0.1.0-dev (debug build)'", true),
+            ("echo 'other 0.1.0'", false),
+            ("echo 'vega-mux personal'", false),
+            (
+                "while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done",
+                false,
+            ),
+            ("exec /bin/sleep 5", false),
+        ] {
+            fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(identifies_as_vega(&exe).unwrap(), expected);
+        }
+        let target = temp.path().join("personal");
+        fs::rename(&exe, &target).unwrap();
+        symlink(&target, &exe).unwrap();
+        assert!(identifies_as_vega(&exe).is_err());
+        fs::remove_file(&exe).unwrap();
+        fs::create_dir(&exe).unwrap();
+        assert!(!identifies_as_vega(&exe).unwrap());
+        fs::remove_dir(&exe).unwrap();
+        let name = std::ffi::CString::new(exe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a valid, terminated scratch path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o700) }, 0);
+        assert!(!identifies_as_vega(&exe).unwrap());
+    }
+
     #[test]
     fn post_copy_fallback_preserves_the_public_file_and_verifies_bytes() {
         use std::os::unix::fs::PermissionsExt;

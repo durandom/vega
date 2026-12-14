@@ -27,8 +27,15 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     home = Path(os.environ["HOME"])
-    config = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
-    state = Path(os.environ.get("XDG_STATE_HOME", home / ".local/state")) / "vega"
+    if not home.is_absolute():
+        parser.error("HOME must be absolute")
+
+    def xdg(name, default):
+        value = Path(os.environ.get(name, ""))
+        return value if value.is_absolute() else default
+
+    config = xdg("XDG_CONFIG_HOME", home / ".config")
+    state = xdg("XDG_STATE_HOME", home / ".local/state") / "vega"
     commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     receipt = state / "install-receipt.json"
     records = {}

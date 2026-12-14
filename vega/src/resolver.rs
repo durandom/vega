@@ -26,6 +26,13 @@ pub struct Resolver<'a> {
     image: PathBuf,
 }
 
+/// XDG base directories and HOME must never resolve relative to a checkout.
+pub(crate) fn absolute_env(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
 pub fn same_file(a: &Path, b: &Path) -> bool {
     same_file::is_same_file(a, b).unwrap_or(false)
 }
@@ -123,12 +130,11 @@ impl<'a> Resolver<'a> {
     /// Release selection is separate from developer overrides. A worktree image
     /// uses its compiled registry; installed images honor mixed-generation pins.
     fn installed_target(&self, program: &str) -> Result<Option<PathBuf>, String> {
-        let Some(home) = env::var_os("HOME") else {
+        let Some(home) = absolute_env("HOME") else {
             return Ok(None);
         };
-        let root = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(home).join(".local/share"))
+        let root = absolute_env("XDG_DATA_HOME")
+            .unwrap_or_else(|| home.join(".local/share"))
             .join("vega/install");
         let physical = root.canonicalize().unwrap_or_else(|_| root.clone());
         if !self.image.starts_with(root.join("generations"))
@@ -159,18 +165,16 @@ impl<'a> Resolver<'a> {
     }
 
     fn config_override(&self, name: &str) -> Result<Option<PathBuf>, String> {
-        let config = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                #[cfg(windows)]
-                {
-                    env::var_os("APPDATA").map(PathBuf::from)
-                }
-                #[cfg(not(windows))]
-                {
-                    env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
-                }
-            });
+        let config = absolute_env("XDG_CONFIG_HOME").or_else(|| {
+            #[cfg(windows)]
+            {
+                absolute_env("APPDATA")
+            }
+            #[cfg(not(windows))]
+            {
+                absolute_env("HOME").map(|h| h.join(".config"))
+            }
+        });
         let Some(config) = config else {
             return Ok(None);
         };

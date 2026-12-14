@@ -63,16 +63,19 @@ const LOG_MAX: u64 = 10 * 1024 * 1024;
 /// A handoff older than this is from an earlier vegad: ignored.
 const HANDOFF_MAX_AGE_MS: u64 = 60_000;
 
+fn absolute_env(name: &str) -> Option<PathBuf> {
+    env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
 fn home() -> Result<PathBuf, Failure> {
-    env::var("HOME")
-        .map(PathBuf::from)
-        .map_err(|_| Failure::new("no_home", "HOME is not set", "run from a login shell"))
+    absolute_env("HOME")
+        .ok_or_else(|| Failure::new("no_home", "HOME must be an absolute path", "run from a login shell"))
 }
 
 pub fn state_dir() -> Result<PathBuf, Failure> {
     Ok(
-        match env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()) {
-            Some(s) => PathBuf::from(s),
+        match absolute_env("XDG_STATE_HOME") {
+            Some(s) => s,
             None => home()?.join(".local/state"),
         }
         .join("vega"),
@@ -288,12 +291,10 @@ fn state_path() -> Result<PathBuf, Failure> {
 /// Generation images are immutable. Watch the public compatibility entry instead.
 /// Flat installs retain precisely the historical current_exe path.
 fn installed_exe(image: &Path) -> PathBuf {
-    let Some(home) = env::var_os("HOME") else {
+    let Some(home) = absolute_env("HOME") else {
         return image.into();
     };
-    let home = PathBuf::from(home);
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
+    let data = absolute_env("XDG_DATA_HOME")
         .unwrap_or_else(|| home.join(".local/share"));
     stable_generation_exe(
         image,
@@ -329,18 +330,17 @@ fn stable_generation_exe(image: &Path, root: &Path, public: &Path) -> PathBuf {
 
 /// Preserve the immutable image separately from the legacy public watch path.
 fn installed_image(image: &Path, running: &Option<ExeId>) -> PathBuf {
-    let Some(home) = env::var_os("HOME") else {
+    let Some(home) = absolute_env("HOME") else {
         return image.into();
     };
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(home).join(".local/share"));
+    let data = absolute_env("XDG_DATA_HOME")
+        .unwrap_or_else(|| home.join(".local/share"));
     let selected = data.join("vega/install/current/vega-post");
-    if running.is_some() && *running == exe_id(&selected) {
-        selected.canonicalize().unwrap_or_else(|_| image.into())
-    } else {
-        image.into()
-    }
+    // Resolve first, then compare the immutable candidate's inode. Checking
+    // current before resolving it could pair A's identity with B's path.
+    selected.canonicalize().ok()
+        .filter(|candidate| running.is_some() && *running == exe_id(candidate))
+        .unwrap_or_else(|| image.into())
 }
 
 /// A replaced binary must stay unchanged this long before vegad execs it:
@@ -352,6 +352,7 @@ const SETTLE: Duration = Duration::from_secs(1);
 pub struct Upgrade {
     exe: PathBuf,
     image: PathBuf,
+    image_certain: bool,
     running: Option<ExeId>,
     seen: Option<ExeId>,
     seen_at: Instant,
@@ -359,20 +360,38 @@ pub struct Upgrade {
     tried: Option<ExeId>,
 }
 
-impl Upgrade {
-    /// The path is taken now: on Linux `current_exe` of a replaced binary
-    /// reads "<path> (deleted)".
-    pub fn new() -> Self {
+/// Capture before parsing commands or waiting for the daemon lock. On Linux
+/// /proc names the mapped inode. Other platforms only supply pathname evidence:
+/// retain its startup baseline for watching, but never let it authorize GC.
+pub struct RunningImage {
+    exe: PathBuf,
+    image: PathBuf,
+    running: Option<ExeId>,
+    certain: bool,
+}
+
+impl RunningImage {
+    pub fn capture() -> Self {
         let image = env::current_exe().unwrap_or_default();
         #[cfg(target_os = "linux")]
         let running = exe_id(Path::new("/proc/self/exe"));
         #[cfg(not(target_os = "linux"))]
         let running = exe_id(&image);
-        let captured = installed_image(&image, &running);
-        let exe = installed_exe(&image);
-        let mut upgrade = Self::at(exe, SETTLE);
-        upgrade.image = captured;
-        upgrade.running = running;
+        Self {
+            exe: installed_exe(&image),
+            image: installed_image(&image, &running),
+            certain: cfg!(target_os = "linux") && running.is_some(),
+            running,
+        }
+    }
+}
+
+impl Upgrade {
+    pub fn new(started: RunningImage) -> Self {
+        let mut upgrade = Self::at(started.exe, SETTLE);
+        upgrade.image = started.image;
+        upgrade.image_certain = started.certain;
+        upgrade.running = started.running;
         upgrade
     }
 
@@ -380,6 +399,7 @@ impl Upgrade {
         let running = exe_id(&exe);
         Upgrade {
             image: exe.clone(),
+            image_certain: false,
             seen: running.clone(),
             seen_at: Instant::now(),
             settle,
@@ -419,6 +439,7 @@ impl Upgrade {
             "version": env!("VEGA_VERSION"),
             "exe": self.exe.display().to_string(),
             "image": self.image.display().to_string(),
+            "image_certain": self.image_certain,
             "exe_id": self.running.as_ref().map(|i| i.0.clone()),
             "started_ms": now_ms(),
         });
@@ -764,8 +785,8 @@ fn unit_path(m: Manager) -> Result<PathBuf, Failure> {
     Ok(match m {
         Manager::Launchd => home()?.join(format!("Library/LaunchAgents/{LABEL}.plist")),
         Manager::Systemd => {
-            let config = match env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()) {
-                Some(c) => PathBuf::from(c),
+            let config = match absolute_env("XDG_CONFIG_HOME") {
+                Some(c) => c,
                 None => home()?.join(".config"),
             };
             config.join("systemd/user").join(UNIT)
@@ -924,13 +945,10 @@ fn login_argv(p: &Plan) -> Result<Vec<String>, Failure> {
         ("XDG_STATE_HOME", home.join(".local/state")),
         ("XDG_CACHE_HOME", home.join(".cache")),
     ] {
-        let value = env::var(key)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| fallback.display().to_string());
+        let value = absolute_env(key).unwrap_or(fallback).display().to_string();
         argv.push(format!("{key}={value}"));
     }
-    let runtime = env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty());
+    let runtime = absolute_env("XDG_RUNTIME_DIR").map(|p| p.display().to_string());
     if let Some(runtime) = runtime {
         argv.push(format!("XDG_RUNTIME_DIR={runtime}"));
     }
@@ -1706,7 +1724,7 @@ mod tests {
             return;
         }
         let lock = lock(false).unwrap();
-        let captured = Upgrade::new();
+        let captured = Upgrade::new(RunningImage::capture());
         assert_eq!(captured.exe, home().unwrap().join(".local/bin/vega-post"));
         assert!(captured.image.starts_with(
             home()
@@ -1765,6 +1783,68 @@ mod tests {
         )
         .unwrap();
         panic!("reexec returned: {}", reexec(&lock, upgrade.exe()));
+    }
+
+    #[test]
+    fn lock_wait_keeps_startup_image_and_notices_publication() {
+        const TEST: &str = "VEGA_WAITING_IMAGE_TEST";
+        if env::var_os(TEST).is_none() {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("data/vega/install");
+            let first = root.join("generations/first/vega-post");
+            let second = root.join("generations/second/vega-post");
+            for path in [&first, &second] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::copy(env::current_exe().unwrap(), path).unwrap();
+            }
+            let public = temp.path().join(".local/bin/vega-post");
+            fs::create_dir_all(public.parent().unwrap()).unwrap();
+            fs::hard_link(&first, &public).unwrap();
+            std::os::unix::fs::symlink(first.parent().unwrap(), root.join("current")).unwrap();
+            let state = temp.path().join("state/vega");
+            fs::create_dir_all(&state).unwrap();
+            let holder = File::create(state.join("post-relay-fixture-host.lock")).unwrap();
+            holder.lock().unwrap();
+            let log = temp.path().join("waiting.log");
+            let mut child = Command::new(&public)
+                .args(["--exact", "service::tests::lock_wait_keeps_startup_image_and_notices_publication", "--nocapture"])
+                .env_clear().env(TEST, "1").env("HOME", temp.path())
+                .env("XDG_DATA_HOME", temp.path().join("data"))
+                .env("XDG_STATE_HOME", temp.path().join("state"))
+                .env("VEGA_POST_HOST", "fixture-host")
+                .stdout(File::create(&log).unwrap()).stderr(Stdio::piped()).spawn().unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !fs::read_to_string(&log).unwrap().contains("waiting for the lock") {
+                if Instant::now() >= until {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("child did not wait: {}", fs::read_to_string(&log).unwrap());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Publish B while the process mapped from A is blocked on the lock.
+            std::os::unix::fs::symlink(second.parent().unwrap(), root.join("pending")).unwrap();
+            fs::rename(root.join("pending"), root.join("current")).unwrap();
+            fs::hard_link(&second, public.with_extension("pending")).unwrap();
+            fs::rename(public.with_extension("pending"), &public).unwrap();
+            drop(holder);
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), fs::read_to_string(&log).unwrap());
+            let recorded: Value = serde_json::from_slice(&fs::read(state.join("post-relay-fixture-host.json")).unwrap()).unwrap();
+            assert_eq!(Path::new(recorded["image"].as_str().unwrap()), first.canonicalize().unwrap());
+            assert_ne!(recorded["exe_id"].as_str(), exe_id(&public).as_ref().map(|id| id.0.as_str()));
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(recorded["image_certain"], false);
+            return;
+        }
+        // Same order as main -> relay: capture first, then wait, then construct.
+        let started = RunningImage::capture();
+        let _lock = lock(true).unwrap();
+        let mut upgrade = Upgrade::new(started);
+        upgrade.settle = Duration::ZERO;
+        upgrade.write_state();
+        assert_eq!(upgrade.exe(), home().unwrap().join(".local/bin/vega-post"));
+        assert!(upgrade.due(), "replacement published during lock wait must be noticed");
     }
 
     #[test]
