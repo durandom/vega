@@ -305,6 +305,7 @@ truncation. Remote execution needs an authorized owner route and is refused here
   without a known reporter gives “agent status unavailable on Rex” for a status wait.
   A known reporter that does not reach the requested state times out.
   Kill acts on one block, including a detached block.
+  Transcript accepts an owner-qualified local target and reads its local session files; other owners and explicit `--machine` remain unsupported.
 - **Agent status.** Map the five known OSC 7501 states and update time of the current
   agent's root report. Match its owner to the current process where available. Treat
   missing, stale-owner or unrecognized reports as Unknown. A plain shell has no agent.

@@ -6,6 +6,20 @@ use vega_herdr::mux::{self, *};
 #[path = "mux/rex_contract.rs"]
 mod rex_contract;
 
+#[test]
+fn cli_targets_keep_hc_prose_parsing_without_relaxing_stored_identity() {
+    let hc = TerminalId::parse("hc:io/t7").unwrap();
+    for target in ["io/t7.", "`io/t7`", "(`hc:io/t7`).", "ask `io/t7`."] {
+        assert_eq!(TerminalId::parse_target(target), Some(hc.clone()));
+        assert!(TerminalId::parse(target).is_none());
+    }
+    let rex = "rex:block:12345678-1234-1234-1234-123456789abc";
+    assert_eq!(TerminalId::parse_target(rex), TerminalId::parse(rex));
+    for target in [format!("`{rex}`"), format!("{rex}."), "worker".into()] {
+        assert!(TerminalId::parse_target(&target).is_none());
+    }
+}
+
 fn assert_lookup(mux: &dyn Mux, id: &TerminalId) {
     assert_eq!(mux.get(id).unwrap().id, *id);
     assert_eq!(mux.get_within(id, Duration::from_secs(2)).unwrap().id, *id);

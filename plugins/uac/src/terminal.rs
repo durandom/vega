@@ -86,7 +86,7 @@ pub fn agent(target: &str, machine: Option<&str>) -> Result<Value, Failure> {
 
 /// Keep remote identity separate from the local pane key in lineage state.
 pub fn scope(target: &str, machine: Option<&str>) -> Result<(String, Option<String>), Failure> {
-    if let Some(id) = mux::TerminalId::parse(target) {
+    if let Some(id) = mux::TerminalId::parse_target(target) {
         let id = id.with_machine(machine)?;
         let owner = id.machine.clone();
         let mut local = id;
@@ -154,6 +154,18 @@ pub fn add_registry_hc(snapshots: &mut Vec<Snapshot>, view: Option<&vega_registr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scope_keeps_lenient_hc_targets_and_separate_owner() {
+        for target in ["io/t7.", "`io/t7`", "(`hc:io/t7`).", "ask `io/t7`."] {
+            assert_eq!(
+                scope(target, None).unwrap(),
+                ("hc:t7".into(), Some("io".into())),
+                "{target}"
+            );
+            assert_eq!(scope(target, Some("other")).unwrap_err().code, "usage");
+        }
+    }
+
     #[test]
     fn fresh_registry_hc_agents_reach_remote_project_inventory() {
         use serde_json::json;

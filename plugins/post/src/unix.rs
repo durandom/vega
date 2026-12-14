@@ -1601,15 +1601,15 @@ impl Jobs {
 
     fn snapshot(&mut self, panes: HashMap<String, String>, d: &mut Delivery, sup: &mut Supervisor) {
         let now = vega_herdr::notes::now_ms() as i64;
-        let changed = self.waiting.snapshot_where(&panes, now, terminals::is_terminal);
+        let changed = self.waiting.snapshot_where(&panes, now, terminals::is_local_terminal);
         self.waiting_save(changed);
         if let Ok(mut l) = self.live.lock() {
             l.snapshot(panes.keys().cloned());
         }
-        // A successful hc snapshot proves closure, including children that
-        // disappeared while vegad was down. A source error never gets here.
+        // A successful snapshot proves closure only for its backend and owner,
+        // including children that disappeared while vegad was down.
         for c in st::children().into_iter().filter(|c| {
-            c.machine.is_none() && terminals::is_terminal(&c.pane) && !panes.contains_key(&c.pane)
+            c.machine.is_none() && terminals::is_local_terminal(&c.pane) && !panes.contains_key(&c.pane)
         }) {
             sup.gone(&c.pane);
             st::forget(&c.pane);

@@ -62,7 +62,7 @@ fn load(target: &str, session: Option<&str>) -> Result<Loaded, (Failure, Vec<Pat
     let plain = |f| (f, Vec::new());
     if let Some(m) = machine()
         .map(String::from)
-        .or_else(|| vega_herdr::mux::TerminalId::parse(target).and_then(|p| p.machine).filter(|m| m != &vega_herdr::state::post_host()))
+        .or_else(|| vega_herdr::mux::TerminalId::parse_target(target).and_then(|p| p.machine).filter(|m| m != &vega_herdr::state::post_host()))
     {
         return Err(plain(Failure::new(
             "unsupported",

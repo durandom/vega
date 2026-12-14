@@ -482,6 +482,73 @@ fn broken_python_fake_results_fail_the_wire_contract() {
     }
 }
 #[test]
+fn hc_spawn_without_first_message_sent_does_not_claim_a_retained_brief() {
+    let f = Fixture::new();
+    let output = f.run(&[
+        "spawn",
+        "worker",
+        "--kind",
+        "codex",
+        "--no-parent",
+        "--prompt",
+        "task",
+        "--",
+        "-m",
+        "chosen",
+    ]);
+    assert!(output.contains("spawned: worker"), "{output}");
+    assert!(!output.contains("delivery:"), "{output}");
+    assert!(!f
+        .root()
+        .join("state/vega/undelivered/local_hc-7438")
+        .exists());
+    assert!(!f.root().join("config/vega/mux.toml").exists());
+}
+
+#[test]
+fn transcript_owner_qualified_local_target_reads_local_session() {
+    let f = Fixture::new();
+    f.spawn();
+    let log = f.root().join("session.jsonl");
+    fs::write(&log, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"local transcript\"}]}}\n").unwrap();
+    assert!(f
+        .run(&[
+            "transcript",
+            "hc:test/t8",
+            "--session",
+            log.to_str().unwrap(),
+            "--last"
+        ])
+        .contains("local transcript"));
+    assert!(f
+        .calls()
+        .iter()
+        .any(|c| c == &serde_json::json!(["get", "t8"])));
+    for args in [
+        vec!["transcript", "io/t8.", "--last"],
+        vec!["transcript", "`io/t8`", "--last"],
+        vec!["transcript", "hc:test/t8", "--machine", "test", "--last"],
+    ] {
+        let target_reads = || {
+            f.calls()
+                .iter()
+                .filter(|c| *c == &serde_json::json!(["get", "t8"]))
+                .count()
+        };
+        let before = target_reads();
+        let out = f.cmd().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("unsupported"), "{args:?}: {text}");
+        assert_eq!(
+            target_reads(),
+            before,
+            "remote refusal precedes terminal access"
+        );
+    }
+}
+
+#[test]
 fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
     let f = Fixture::new();
     f.spawn();
@@ -1386,6 +1453,8 @@ fn remote_mode_uses_target_local_store_for_reads_and_writes() {
         ),
         (vec!["--machine", "remote", "mode", "t8"], "headless"),
         (vec!["mode", "remote/t8", "headed"], "headed"),
+        (vec!["mode", "remote/t8."], "headed"),
+        (vec!["mode", "`remote/t8`"], "headed"),
     ] {
         let out = success(
             f.cmd()

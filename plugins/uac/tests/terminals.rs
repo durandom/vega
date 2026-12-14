@@ -3,6 +3,32 @@
 
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+#[path = "../../../crates/vega-herdr/tests/fixtures/own-terminal.rs"]
+mod own_terminal;
+
+#[test]
+fn adoption_receiver_keeps_legacy_hc_parent_prose_parsing() {
+    for parent in ["t2.", "`hc:t2`"] {
+        let (dir, mut cmd) = own_terminal::fixture(env!("CARGO_BIN_EXE_vega-uac"));
+        let payload = json!({"schema":1,"target":"hc:t7","name":"child","parent":{"pane":parent,"host":"worker"},"mode":"headed","brief_ms":1});
+        let out = cmd
+            .args(["record-adoption", &payload.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let saved: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.path().join("state/vega/parents/local_hc-7437")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["parent"], parent);
+    }
+}
+
 fn script(dir: &Path, name: &str, body: &str) {
     let p = dir.join(name);
     fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();

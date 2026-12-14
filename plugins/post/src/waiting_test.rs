@@ -29,6 +29,26 @@ fn tick(waiting: &mut Waiting, data: &mut Value, terminal: Terminal) {
 }
 
 #[test]
+fn owner_qualified_hc_focus_dismisses_the_bare_local_waiter() {
+    let owner = vega_herdr::state::post_host();
+    for address in ["t2".to_string(), format!("{owner}/t2")] {
+        for focused in [false, true] {
+            let mut w = Waiting::default();
+            let mut d = data("", "asking");
+            tick(&mut w, &mut d, terminal(&address, 4, Some("4")));
+            if focused {
+                focus(&mut w, &format!("hc:{owner}/t2"));
+            } else {
+                focus(&mut w, &format!("hc:{owner}-other/t2"));
+            }
+            tick(&mut w, &mut d, terminal(&address, 4, Some("4")));
+            tick(&mut w, &mut d, terminal(&address, 5, Some("4")));
+            assert_eq!(w.next().is_some(), focused, "{address}");
+        }
+    }
+}
+
+#[test]
 fn unseen_turns_focus_and_seen_between_samples_follow_the_legacy_rule() {
     for (machine, address) in [("", "t2"), ("peer", "peer/t2")] {
         for focused in [false, true] {

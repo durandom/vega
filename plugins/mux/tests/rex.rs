@@ -24,6 +24,10 @@ fn rex_cli_lifecycle_has_qualified_inventory_and_preserves_pending_brief() {
         ],
     );
     assert!(text.contains(BLOCK), "{text}");
+    assert!(
+        text.contains("delivery: consumption unknown; brief retained"),
+        "{text}"
+    );
     let snapshot: Value =
         serde_json::from_str(&f.run(EXE, &["--backend", "rex", "ls", "--json"])).unwrap();
     let mismatch = f.output(EXE, &["--backend", "hc", "ls", "--json"]);
@@ -57,6 +61,35 @@ fn rex_cli_lifecycle_has_qualified_inventory_and_preserves_pending_brief() {
     f.run(EXE, &["close", BLOCK]);
     assert!(!f.root().join("forbidden").exists());
 }
+#[test]
+fn failed_brief_storage_does_not_claim_retention() {
+    let f = Fixture::new();
+    f.control(json!({"alive":false}));
+    std::fs::create_dir_all(f.root().join("state/vega")).unwrap();
+    std::fs::write(
+        f.root().join("state/vega/undelivered"),
+        "cannot create brief directory",
+    )
+    .unwrap();
+    let text = f.run(
+        EXE,
+        &[
+            "spawn",
+            "worker",
+            "--kind",
+            "codex",
+            "--no-parent",
+            "--prompt",
+            "task",
+            "--",
+            "-m",
+            "chosen",
+        ],
+    );
+    assert!(!text.contains("brief retained"), "{text}");
+    f.assert_no_input();
+}
+
 #[test]
 fn cleanup_retains_unknown_paths_and_refuses_incomplete_or_remote_scans() {
     let f = Fixture::new();
