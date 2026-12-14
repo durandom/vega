@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "CI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-ci\ndescription: Watches CI for PRs and branches on GitHub or Forgejo/Gitea, and GitHub Actions runs triggered by an issue or dispatch. Vegad shares one poller per host and delivers verdicts by mail. Use when waiting for CI, PR checks or issue-triggered workflows instead of polling gh or tea.\n---\n\n# vega ci: wait for CI without polling\n\nVegad shares one poller per host. Never poll gh or tea in a loop.\n\n```\nvega ci watch                # the current branch of this checkout\nvega ci watch 42             # PR or GitHub issue #42 of this checkout's repo\nvega ci watch o/r#42         # any repo; also a PR or issue URL\nvega ci watch --issue 42 -R o/r   # select a GitHub issue directly\n```\n\nVegad mails each new head verdict and PR merge or close. Read it with `vega post inbox`.\nFor a GitHub issue, vegad mails each completed workflow triggered after registration, with its jobs,\nURL and any Fullsend terminal outcome. Runs that did not route an agent are grouped in the next\nverdict mail or sent after 10 min. The issue watch ends at close.\nQueued or approval-waiting GitHub workflows block green. Vegad also mails when a PR needs a rebase\nor a run is stuck with all jobs done. For a dispatched workflow, watch the run directly.\n\n```\nvega ci watch --run 38721967731                # the id ends the run URL gh workflow run prints\nvega ci watch --workflow deploy.yml --ref main # the newest dispatched run, from 10 min before\n```\n\nAn idle sentinel awaiting a verdict shows as `waiting`. After the mail, act and report with\n`vega post done`.\n\n- `vega ci`: cached watches, verdict and bucket counts; GitHub rate limit. No API call.\n- `vega ci show <target>`: the checks of the current head, failed first.\n- `vega ci unwatch [<target>]`: stop early. A watch also ends when your pane closes.\n- After a red mail: one `gh run view <id> --log-failed` for the failed job (GitHub), or the failed\n  check's link in the PR (Forgejo), not a loop.\n- After a red verdict, fix and push at once. If the repository refuses that push while the red run\n  still continues, cancel it (`gh run cancel <id>`), then push; do not wait for it to finish. Wait\n  only behind a `vega ci watch`, never with a polling loop.\n- A Forgejo check that says `Pending approval` waits for a maintainer's `/ok-to-test` comment.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-ci <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',vega ci --help\nCI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,vega ci --help\nCI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "CI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-ci\ndescription: Watches CI for PRs and branches on GitHub or Forgejo/Gitea, and GitHub Actions runs triggered by an issue or dispatch. Vegad shares one poller per host and delivers verdicts by mail. Use when waiting for CI, PR checks or issue-triggered workflows instead of polling gh or tea.\n---\n\n# vega ci: wait for CI without polling\n\nVegad shares one poller per host. Never poll gh or tea in a loop.\n\n```\nvega ci watch                # the current branch of this checkout\nvega ci watch 42             # PR or GitHub issue #42 of this checkout's repo\nvega ci watch o/r#42         # any repo; also a PR or issue URL\nvega ci watch --issue 42 -R o/r   # select a GitHub issue directly\n```\n\nVegad mails each new head verdict and PR merge or close. Read it with `vega post inbox`.\nFor a GitHub issue, vegad mails each completed workflow triggered after registration, with its jobs,\nURL and any Fullsend terminal outcome. Runs that did not route an agent are grouped in the next\nverdict mail or sent after 10 min. The issue watch ends at close.\nQueued or approval-waiting GitHub workflows block green. Vegad also mails when a PR needs a rebase\nor a run is stuck with all jobs done. For a dispatched workflow, watch the run directly.\n\n```\nvega ci watch --run 38721967731                # the id ends the run URL gh workflow run prints\nvega ci watch --workflow deploy.yml --ref main # the newest dispatched run, from 10 min before\n```\n\nAn idle sentinel awaiting a verdict shows as `waiting`. After the mail, act and report with\n`vega post done`.\n\n- `vega ci`: cached watches, verdict and bucket counts; GitHub rate limit. No API call.\n- `vega ci show <target>`: the checks of the current head, failed first.\n- `vega ci unwatch [<target>]`: stop early. A watch also ends when your pane closes.\n- After a red mail: one `gh run view <id> --log-failed` for the failed job (GitHub), or the failed\n  check's link in the PR (Forgejo), not a loop.\n- After a red verdict, fix and push at once. If the repository refuses that push while the red run\n  still continues, cancel it (`gh run cancel <id>`), then push; do not wait for it to finish. Wait\n  only behind a `vega ci watch`, never with a polling loop.\n- A Forgejo check that says `Pending approval` waits for a maintainer's `/ok-to-test` comment.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-ci <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',vega ci --help\nCI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,vega ci --help\nCI watch for GitHub and Forgejo/Gitea: one poller per host (vegad), the verdict arrives as mail\n\nUsage: vega ci [OPTIONS] [COMMAND]\n\nCommands:\n  watch    Register a PR, branch, issue or run; vegad mails you its verdict\n  unwatch  Stop watching a target\n  show     The failed, pending and cancelled checks of a watched target's current head\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json               Emit one schema-versioned JSON object (home view only)\n      --project <PROJECT>  Filter watches by normalized project ID (JSON defaults to cwd project)\n      --skill              Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version            Print the bare version\n  -h, --help               Print help\n\nWithout a command: this host's watches from vegad's cache (no API call) and, for GitHub, the gh rate limit.\n\nExamples:\n  vega ci                      # watches, verdicts, gh limit\n  vega ci watch                # the current branch; the result arrives as mail\n  vega ci watch 42             # PR #42 of this checkout's repo\n  vega ci show o/r#42          # the checks of the current head\n  vega ci unwatch 42\n",
+      "stderr": ""
+    }
+  }
+}

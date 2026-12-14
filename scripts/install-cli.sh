@@ -139,6 +139,9 @@ printf '{"checkout": "%s", "commit": "%s", "by": "%s", "at": %s}\n' \
 	>"$state/install.json.tmp"
 mv "$state/install.json.tmp" "$state/install.json"
 
+# Observational ownership evidence; older installs need no pre-existing receipt.
+python3 "$root/scripts/install-receipt.py" --binaries "$built"
+
 # A running vegad that has not exec'd the new vega-post by itself gets
 # restarted; one that is not running stays stopped.
 "$root/scripts/vegad-refresh.sh" "$HOME/.local/bin/vega-post" ||

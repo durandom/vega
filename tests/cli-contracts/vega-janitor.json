@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Map of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-janitor\ndescription: Keeps a cached map of every git checkout on this machine (clones, worktrees, bare repos under ~/src) plus the other hosts' checkouts, and resolves a repo name to its path, lists dirty, stale or duplicate checkouts and reports cleanup candidates. Use when looking for where a repo is checked out, before cloning a repo that may already exist, or when asked which checkouts can be cleaned up.\n---\n\n# vega janitor: where every checkout lives\n\nRead-only: it never fetches, changes or deletes anything; `report` names the command a human would run.\n\n```\nvega janitor                  # counts and what needs attention\nvega janitor find lanista     # repo name, owner/repo or a fuzzy part -> path(s)\nvega janitor find vega --paths    # bare paths, one per line: cd \"$(… | head -1)\"\nvega janitor list --dirty     # also --stale (with stale_since, last_dirty), --dups; --limit 0 for all\nvega janitor report           # merged/prunable worktrees, merged branches, duplicate and stale clones\nvega janitor skills discord   # which checkouts install or own a skill; --desc also searches descriptions\nvega janitor skills --mine    # counts per skill, most used first, without upstream repos' own skills\nvega janitor search \"map of git checkouts\"   # clones by what their README says\nvega janitor embed            # vectors for meaning search (network, key: vega secret triton-embedding)\nvega janitor history lanista  # appeared, vanished, dirty, clean, branch, commit; vanished ones too\nvega janitor scan             # re-walk the roots after cloning somewhere new\n```\n\n- `find` and `list` also show other hosts' checkouts (`host` column, `other hosts as of`): vegad\n  carries them through the registry; `--paths`, `report` and `skills` stay on this host.\n- Rows show branch (`merged`/`gone` against the default branch), dirty file count, ahead/behind\n  its upstream as of the last fetch, last touched, remote (`owner/repo` for GitHub) and,\n  in `find`, tools installed from it (uv, cargo).\n- `find` takes the best tier of: exact name or `owner/repo`, substring, fuzzy. Clones first. No\n  hit: it re-walks the roots once, then exits 1 with `not_found`.\n- Each call refreshes checkouts whose git state moved; new ones are found daily or by `scan`.\n- `skills` reads the harness skill dirs (`.agents`, `.claude`, `.pi`, `.codex`) and owner sources\n  `skills/<name>/SKILL.md`; `vega janitor skills --help` has the columns and `--mine`.\n- `search` ranks this host's clones by README words (offline), fused with meaning after `embed`;\n  endpoint away: words only, said on stderr.\n- Before cloning a repo, run `vega janitor find <name>`: it may already be checked out.\n- Never delete a checkout an agent works in (check `vega mux`; `pane` is empty) or one that is dirty or ahead.\n\n`embed` requires `VEGA_JANITOR_EMBED_ENDPOINT` or the first line of\n`$XDG_CONFIG_HOME/vega/janitor-embed.url` (normally `~/.config/vega/janitor-embed.url`),\nas well as the `triton-embedding` secret. No endpoint is assumed; unset returns\n`endpoint_unconfigured` before credential access.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-janitor <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nMap of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nMap of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Map of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-janitor\ndescription: Keeps a cached map of every git checkout on this machine (clones, worktrees, bare repos under ~/src) plus the other hosts' checkouts, and resolves a repo name to its path, lists dirty, stale or duplicate checkouts and reports cleanup candidates. Use when looking for where a repo is checked out, before cloning a repo that may already exist, or when asked which checkouts can be cleaned up.\n---\n\n# vega janitor: where every checkout lives\n\nRead-only: it never fetches, changes or deletes anything; `report` names the command a human would run.\n\n```\nvega janitor                  # counts and what needs attention\nvega janitor find lanista     # repo name, owner/repo or a fuzzy part -> path(s)\nvega janitor find vega --paths    # bare paths, one per line: cd \"$(… | head -1)\"\nvega janitor list --dirty     # also --stale (with stale_since, last_dirty), --dups; --limit 0 for all\nvega janitor report           # merged/prunable worktrees, merged branches, duplicate and stale clones\nvega janitor skills discord   # which checkouts install or own a skill; --desc also searches descriptions\nvega janitor skills --mine    # counts per skill, most used first, without upstream repos' own skills\nvega janitor search \"map of git checkouts\"   # clones by what their README says\nvega janitor embed            # vectors for meaning search (network, key: vega secret triton-embedding)\nvega janitor history lanista  # appeared, vanished, dirty, clean, branch, commit; vanished ones too\nvega janitor scan             # re-walk the roots after cloning somewhere new\n```\n\n- `find` and `list` also show other hosts' checkouts (`host` column, `other hosts as of`): vegad\n  carries them through the registry; `--paths`, `report` and `skills` stay on this host.\n- Rows show branch (`merged`/`gone` against the default branch), dirty file count, ahead/behind\n  its upstream as of the last fetch, last touched, remote (`owner/repo` for GitHub) and,\n  in `find`, tools installed from it (uv, cargo).\n- `find` takes the best tier of: exact name or `owner/repo`, substring, fuzzy. Clones first. No\n  hit: it re-walks the roots once, then exits 1 with `not_found`.\n- Each call refreshes checkouts whose git state moved; new ones are found daily or by `scan`.\n- `skills` reads the harness skill dirs (`.agents`, `.claude`, `.pi`, `.codex`) and owner sources\n  `skills/<name>/SKILL.md`; `vega janitor skills --help` has the columns and `--mine`.\n- `search` ranks this host's clones by README words (offline), fused with meaning after `embed`;\n  endpoint away: words only, said on stderr.\n- Before cloning a repo, run `vega janitor find <name>`: it may already be checked out.\n- Never delete a checkout an agent works in (check `vega mux`; `pane` is empty) or one that is dirty or ahead.\n\n`embed` requires `VEGA_JANITOR_EMBED_ENDPOINT` or the first line of\n`$XDG_CONFIG_HOME/vega/janitor-embed.url` (normally `~/.config/vega/janitor-embed.url`),\nas well as the `triton-embedding` secret. No endpoint is assumed; unset returns\n`endpoint_unconfigured` before credential access.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-janitor <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nMap of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nMap of every git checkout on this machine: find by name, overview, cleanup report (read-only)\n\nUsage: vega janitor [OPTIONS] [COMMAND]\n\nCommands:\n  find     Resolve a repo name, owner/repo or fuzzy part to its checkout(s)\n  list     One row per checkout, optionally filtered\n  report   Cleanup candidates, each with the command a human would run\n  skills   Which checkouts install or own a skill; no query: counts per skill\n  search   Find repos by what their README says: words always, meaning after `embed`\n  embed    Embed READMEs that have no vector yet (network: the embedding endpoint)\n  history  What happened to a repo's checkouts on this host, also vanished ones\n  scan     Re-walk the roots and re-query every checkout\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nRoots: VEGA_JANITOR_ROOTS (colon-separated), default ~/src.\nCache: $XDG_STATE_HOME/vega/janitor/janitor.db.\n\nExamples:\n  vega janitor                  # counts and what needs attention\n  vega janitor find lanista     # name -> path(s)\n  vega janitor list --dups\n  vega janitor report\n  vega janitor skills discord\n",
+      "stderr": ""
+    }
+  }
+}

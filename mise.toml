@@ -28,6 +28,7 @@ run = [
   # nextest runs all test binaries in parallel (cargo test: one after another).
   # It skips doc tests; the workspace has none (doc code blocks are TOML).
   "cargo nextest run --workspace --status-level fail --final-status-level slow",
+  "python3 scripts/cli-contracts.py",
   "cd vscode && node --test",
   "sh githooks/wt-guard.test.sh",
   "sh shims/activate.test.sh",
@@ -46,6 +47,7 @@ run = [
   "sh scripts/install-hc-toolbox-shell.test.sh",
   "sh scripts/check-stamp.test.sh",
   "sh scripts/install-cli.test.sh",
+  "python3 scripts/install-receipt.test.py",
   "python3 scripts/target-cache.test.py",
   "python3 scripts/target-profile.test.py",
   # Cargo commands have exited. The sweep also takes Cargo's nonblocking lock.
@@ -53,6 +55,10 @@ run = [
   # Last: `mise run install` skips the check for this clean tree.
   "sh scripts/check-stamp.sh write",
 ]
+
+[tasks.contracts-refresh]
+description = "Refresh reviewed CLI contract fixtures deliberately"
+run = "python3 scripts/cli-contracts.py --refresh"
 
 [tasks.target-sweep]
 description = "Evict seven-day-old local Cargo cache families (bounded; skips live builds)"
@@ -74,6 +80,7 @@ run = [
   "sh scripts/install-vscode-ext.sh",
   # Toolbox hosts: new hc terminals enter the toolbox with HC_* intact. Skips elsewhere.
   "sh scripts/install-hc-toolbox-shell.sh",
+  "python3 scripts/install-receipt.py --workstation",
   # Last: surface failures after all workstation install steps as well.
   "sh scripts/vegad-health.sh",
 ]

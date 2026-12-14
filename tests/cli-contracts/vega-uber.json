@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "The Uber-UAC: the Slayer's one channel to every UAC (estate-wide singleton claim)\n\nUsage: vega uber [OPTIONS] [COMMAND]\n\nCommands:\n  claim    This hc session becomes the Uber-UAC; a live claim elsewhere refuses\n  release  The Uber hands back its claim\n  status   The live claim, superseded and gone claims\n  ask      UAC side: send a slayer-decision bead to the Uber-UAC (uber_absent: decide through the bead)\n  answer   Send the Slayer's answer to an ask, built from one capture (never from model text)\n  audit    One line per event: asks received, answered, sent, applied, refused\n  brief    The Slayer's brief: Decisions, FYI, Blocked from every live UAC, at most 25 lines\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: status.\n\nExamples:\n  vega uber claim     # this session becomes the Uber-UAC\n  vega uber release   # hand the claim back\n  vega uber status    # live, superseded and gone claims\n  vega uber brief     # Decisions, FYI, Blocked of every live UAC (--show: the last one)\n  vega uber ask --bead vega-12 --level L3 --deadline no-rush --option \"yes: ship\" --option \"no: wait\" --recommend 0\n  vega uber answer a7 --capture 12   # the Slayer's answer to #a7 from capture 12\n  vega uber audit --last 20\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-uber\ndescription: Claims, releases and shows the Uber-UAC, the one estate-wide session that relays the Slayer's answers to every project's UAC, sends a UAC's decision to it, and sends the Slayer's answers from their captured input. Use when starting or handing over the Uber-UAC session, checking which session holds it, as a UAC routing a slayer-decision bead to the Slayer's phone, or as the Uber-UAC answering an ask the Slayer decided or reading the Uber audit.\n---\n\n# vega uber: the Uber-UAC\n\n```\nvega uber claim     # this session becomes the Uber-UAC (one per estate, needs the broker)\nvega uber release   # the Uber hands back its claim\nvega uber status    # live claim (engaged or idle), superseded and gone ones (also: vega uber)\nvega uber answer a7 --capture 12   # send the Slayer's answer to #a7, built from capture 12\nvega uber audit [--last 10]        # one line per event: received, answered, sent, applied, refused\nvega uber brief [--show]           # ask the UACs; --show renders\n```\n\n- One claim per host. An unavailable hc inventory fails closed; concurrent writes return `claim_busy`\n  (retry).\n- A live claim elsewhere refuses with `uber_exists`; a gone one is taken over (`took_over:`). Racing claims:\n  newest wins; the loser releases (`uber_conflict`).\n- Engaged for 2 h after the Slayer's last input, until their herdr input elsewhere; idle, asks stay\n  away. On `vega uber: you were idle (...)`: tell the Slayer once, then pull the brief.\n- Never write the Slayer's answer yourself. Only hook captures count: their AskUserQuestion pick\n  showing `#a7` as rendered, or a typed prompt naming `#a7`.\n  Without `--capture`: `no_capture` lists bound captures.\n- L4 approval only from a picked option label; typed text or \"Other\" reaches the UAC as a comment.\n- Refusals: `capture_unbound` (no tag, or older than the ask), `capture_mismatch` (options reworded),\n  `capture_unverified` (not in this session's log),\n  `capture_used`, `not_open` (already sent, applied or withdrawn), `not_uber`, `no_session_log`.\n- A UAC refusal shows in `vega uber audit`; unless final (`answered`, `withdrawn`, `bead_closed`, `no_ask`)\n  the ask reopens; the same capture may be resent.\n\nUAC side: after recording a question as a `slayer-decision` bead, route it to the Uber-UAC:\n\n```\nvega uber ask --bead <id> --level L3|L4 --deadline <rfc3339|no-rush> [--urgent \"<why>\"] \\\n  [--question \"<≤120, default bead title>\"] [--context \"<≤280>\"] \\\n  --option \"<label>: <detail>\" --option ... --recommend <0-based> [--why \"<≤120>\"]\n```\n\n- L3: the Slayer picks an option. L4 (deploy, GitHub settings, broker rights, deletions,\n  irreversible): only the Slayer may approve. L0-L2: decide yourself.\n- `uber_absent` (no live claim, no broker, idle Uber): nothing is stored or sent; decide through the bead\n  as before.\n- Then park the sentinel (`vega uac park`); do not wait in your pane. The answer arrives as a\n  Slayer comment `via uber` on the bead and a mail. Closing the bead withdraws the ask (vegad).\n- Design: docs/design/uber-uac.md.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-uber <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',vega uber --help\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,vega uber --help\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "The Uber-UAC: the Slayer's one channel to every UAC (estate-wide singleton claim)\n\nUsage: vega uber [OPTIONS] [COMMAND]\n\nCommands:\n  claim    This hc session becomes the Uber-UAC; a live claim elsewhere refuses\n  release  The Uber hands back its claim\n  status   The live claim, superseded and gone claims\n  ask      UAC side: send a slayer-decision bead to the Uber-UAC (uber_absent: decide through the bead)\n  answer   Send the Slayer's answer to an ask, built from one capture (never from model text)\n  audit    One line per event: asks received, answered, sent, applied, refused\n  brief    The Slayer's brief: Decisions, FYI, Blocked from every live UAC, at most 25 lines\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: status.\n\nExamples:\n  vega uber claim     # this session becomes the Uber-UAC\n  vega uber release   # hand the claim back\n  vega uber status    # live, superseded and gone claims\n  vega uber brief     # Decisions, FYI, Blocked of every live UAC (--show: the last one)\n  vega uber ask --bead vega-12 --level L3 --deadline no-rush --option \"yes: ship\" --option \"no: wait\" --recommend 0\n  vega uber answer a7 --capture 12   # the Slayer's answer to #a7 from capture 12\n  vega uber audit --last 20\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-uber\ndescription: Claims, releases and shows the Uber-UAC, the one estate-wide session that relays the Slayer's answers to every project's UAC, sends a UAC's decision to it, and sends the Slayer's answers from their captured input. Use when starting or handing over the Uber-UAC session, checking which session holds it, as a UAC routing a slayer-decision bead to the Slayer's phone, or as the Uber-UAC answering an ask the Slayer decided or reading the Uber audit.\n---\n\n# vega uber: the Uber-UAC\n\n```\nvega uber claim     # this session becomes the Uber-UAC (one per estate, needs the broker)\nvega uber release   # the Uber hands back its claim\nvega uber status    # live claim (engaged or idle), superseded and gone ones (also: vega uber)\nvega uber answer a7 --capture 12   # send the Slayer's answer to #a7, built from capture 12\nvega uber audit [--last 10]        # one line per event: received, answered, sent, applied, refused\nvega uber brief [--show]           # ask the UACs; --show renders\n```\n\n- One claim per host. An unavailable hc inventory fails closed; concurrent writes return `claim_busy`\n  (retry).\n- A live claim elsewhere refuses with `uber_exists`; a gone one is taken over (`took_over:`). Racing claims:\n  newest wins; the loser releases (`uber_conflict`).\n- Engaged for 2 h after the Slayer's last input, until their herdr input elsewhere; idle, asks stay\n  away. On `vega uber: you were idle (...)`: tell the Slayer once, then pull the brief.\n- Never write the Slayer's answer yourself. Only hook captures count: their AskUserQuestion pick\n  showing `#a7` as rendered, or a typed prompt naming `#a7`.\n  Without `--capture`: `no_capture` lists bound captures.\n- L4 approval only from a picked option label; typed text or \"Other\" reaches the UAC as a comment.\n- Refusals: `capture_unbound` (no tag, or older than the ask), `capture_mismatch` (options reworded),\n  `capture_unverified` (not in this session's log),\n  `capture_used`, `not_open` (already sent, applied or withdrawn), `not_uber`, `no_session_log`.\n- A UAC refusal shows in `vega uber audit`; unless final (`answered`, `withdrawn`, `bead_closed`, `no_ask`)\n  the ask reopens; the same capture may be resent.\n\nUAC side: after recording a question as a `slayer-decision` bead, route it to the Uber-UAC:\n\n```\nvega uber ask --bead <id> --level L3|L4 --deadline <rfc3339|no-rush> [--urgent \"<why>\"] \\\n  [--question \"<≤120, default bead title>\"] [--context \"<≤280>\"] \\\n  --option \"<label>: <detail>\" --option ... --recommend <0-based> [--why \"<≤120>\"]\n```\n\n- L3: the Slayer picks an option. L4 (deploy, GitHub settings, broker rights, deletions,\n  irreversible): only the Slayer may approve. L0-L2: decide yourself.\n- `uber_absent` (no live claim, no broker, idle Uber): nothing is stored or sent; decide through the bead\n  as before.\n- Then park the sentinel (`vega uac park`); do not wait in your pane. The answer arrives as a\n  Slayer comment `via uber` on the bead and a mail. Closing the bead withdraws the ask (vegad).\n- Design: docs/design/uber-uac.md.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-uber <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',vega uber --help\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,vega uber --help\n",
+      "stderr": ""
+    }
+  }
+}

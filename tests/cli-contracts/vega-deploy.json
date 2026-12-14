@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Build and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-deploy\ndescription: Shows which vega commit each saved SSH machine runs and builds and installs a pushed branch (main by default) on them over SSH. Use when asked to deploy, update or roll out vega to other machines, or to check which version a machine runs.\n---\n\n# vega deploy: install vega on other machines\n\n`vega deploy` reads the fleet from `hc machine ls` and shows SSH machines with their architecture, deployed commit, vega version and vegad (`vega post relay`): `current`, `stale` (runs an older binary) or `stopped`. It changes nothing.\n\nhc `--via` machines appear as unsupported without being contacted. Apply skips\nselected via machines with a stderr warning; an unrelated via machine never blocks\nan SSH target. A selection containing only via machines reports zero deployments.\nCorporate/inbox-only hosts cannot deploy to private hosts. No machines are added automatically.\n\n`vega deploy pause|unpause <machine>`: vega skips a powered-down machine (see `vega deploy pause --help`).\n\n`vega deploy apply <machine>|--all` builds on the target over SSH: fetch and fast-forward of the pushed `main` from GitHub (or the branch selected with `--from-branch`), then `scripts/install-cli.sh`, then it replaces the target's `~/.config/vega/config/` (local config overrides) with this host's (column `overrides`: the file count; a file deleted here is deleted there), then `vega config apply` (column `config`: its summary, e.g. `written 2, unchanged 7, managed 2, skipped 0, rejected 0, failed 0`; units chezmoi still manages stay untouched; never fails the deploy). A running vegad execs the new binary by itself; install-cli restarts one that still runs the old binary after 15 s; a stopped vegad is started (`vega post relay start`). Push first; uncommitted or unpushed code is never deployed. It adds no herdr profile back to this machine: replies from other machines go through `vega post`. A new machine still needs `vega post keygen` and `vega post relay install` once (see `vega skills post`).\n\n`--from-branch <branch>` checks out the selected branch, creating it locally if needed, or clones it on a fresh host. Divergent branches fail before install. The target stays on that branch; deploy again without the flag to return to `main`. While no checkout has main checked out, vegad gitsync skips main's fast-forward (docs/design/git-sync.md). Status always compares with pushed `main`, even after a feature deploy.\n\n`apply` also prints `config_evidence` (machine, unit, redacted event): both install-time\nhooks and final config apply results, with timestamps and changed key operations.\nThe target retains the last 256 unit results in `$XDG_STATE_HOME/vega/config-evidence.json`.\nBefore/after states show presence only, never values; see `vega skills config`.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-deploy <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nBuild and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nBuild and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Build and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-deploy\ndescription: Shows which vega commit each saved SSH machine runs and builds and installs a pushed branch (main by default) on them over SSH. Use when asked to deploy, update or roll out vega to other machines, or to check which version a machine runs.\n---\n\n# vega deploy: install vega on other machines\n\n`vega deploy` reads the fleet from `hc machine ls` and shows SSH machines with their architecture, deployed commit, vega version and vegad (`vega post relay`): `current`, `stale` (runs an older binary) or `stopped`. It changes nothing.\n\nhc `--via` machines appear as unsupported without being contacted. Apply skips\nselected via machines with a stderr warning; an unrelated via machine never blocks\nan SSH target. A selection containing only via machines reports zero deployments.\nCorporate/inbox-only hosts cannot deploy to private hosts. No machines are added automatically.\n\n`vega deploy pause|unpause <machine>`: vega skips a powered-down machine (see `vega deploy pause --help`).\n\n`vega deploy apply <machine>|--all` builds on the target over SSH: fetch and fast-forward of the pushed `main` from GitHub (or the branch selected with `--from-branch`), then `scripts/install-cli.sh`, then it replaces the target's `~/.config/vega/config/` (local config overrides) with this host's (column `overrides`: the file count; a file deleted here is deleted there), then `vega config apply` (column `config`: its summary, e.g. `written 2, unchanged 7, managed 2, skipped 0, rejected 0, failed 0`; units chezmoi still manages stay untouched; never fails the deploy). A running vegad execs the new binary by itself; install-cli restarts one that still runs the old binary after 15 s; a stopped vegad is started (`vega post relay start`). Push first; uncommitted or unpushed code is never deployed. It adds no herdr profile back to this machine: replies from other machines go through `vega post`. A new machine still needs `vega post keygen` and `vega post relay install` once (see `vega skills post`).\n\n`--from-branch <branch>` checks out the selected branch, creating it locally if needed, or clones it on a fresh host. Divergent branches fail before install. The target stays on that branch; deploy again without the flag to return to `main`. While no checkout has main checked out, vegad gitsync skips main's fast-forward (docs/design/git-sync.md). Status always compares with pushed `main`, even after a feature deploy.\n\n`apply` also prints `config_evidence` (machine, unit, redacted event): both install-time\nhooks and final config apply results, with timestamps and changed key operations.\nThe target retains the last 256 unit results in `$XDG_STATE_HOME/vega/config-evidence.json`.\nBefore/after states show presence only, never values; see `vega skills config`.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-deploy <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nBuild and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nBuild and install vega on saved SSH machines (builds on the target)\n\nUsage: vega deploy [OPTIONS] [COMMAND]\n\nCommands:\n  apply    Pull, build and install vega on machines\n  pause    Pause a saved machine that is switched off for a while\n  unpause  Unpause a paused machine\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nExamples:\n  vega deploy                  # status of every saved machine (read-only)\n  vega deploy apply ganymede   # pull, build, install\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix\n",
+      "stderr": ""
+    }
+  }
+}

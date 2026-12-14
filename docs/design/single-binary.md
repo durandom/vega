@@ -160,18 +160,114 @@ Use native `.exe` compatibility entries where old coordinators or tasks name the
 
 ## Build and size budget
 
-Measured on proteus, Apple M5 Max, `aarch64-apple-darwin`, rustc 1.94.1, at `827b9c0b`. The worktree had no `target/` directory. Ran `/usr/bin/time -p nice -n 10 mise run build` twice. This builds the release workspace with stripping, opt-level 3 and no cross-crate LTO. The normal shared compiler cache was available. This is a fresh **local target**, not a cold-cache compiler benchmark.
+Step 1 baseline at `e0e068ed` (2026-12-14): proteus, Apple M5 Max,
+`aarch64-apple-darwin`, rustc 1.94.1. The worktree had no `target/` directory.
+Ran `/usr/bin/time -p nice -n 10 mise run build`, then the same command with
+no source changes. The shared sccache and downloaded dependencies were available;
+this is a clean **local target**, not a cold compiler-cache benchmark. Cargo used
+16 jobs, release opt-level 3, stripping and no LTO. `CARGO_INCREMENTAL=0` in this
+worktree; “incremental” below means reuse of the existing target, not rustc's
+incremental compilation mode. Other host workloads were not controlled.
 
 | Quantity | Current measurement | Proposed target (estimate) |
 |---|---:|---:|
-| Fresh local target, full release build, wall clock | 50.76 s | 40–65 s on the same host/cache conditions |
-| Immediate no-change repeat, wall clock | 0.44 s | 0.3–1 s |
-| Umbrella executable | 1.02 MiB | 22–32 MiB including built-ins and vegad |
-| Full Unix executable set, logical file bytes | 131,198,992 B (125.12 MiB) | About 65–75 MiB before retaining a rollback generation |
+| Clean local target, full release build, wall clock | 98.46 s | 40–65 s on the same host/cache conditions |
+| No-change repeat, wall clock | 0.57 s | 0.3–1 s |
+| Existing target after touching `vega/src/api.rs`, wall clock | 4.31 s | Measure after each conversion |
+| Umbrella executable | 1,815,536 B (1.73 MiB) | 22–32 MiB including built-ins and vegad |
+| Full Unix executable set, logical file bytes | 136,016,432 B (129.72 MiB) | About 65–75 MiB before retaining a rollback generation |
 
-Counted executable regular files directly under `target/release/`, excluding libraries, deps and dSYMs. There are 32: the umbrella, 25 `vega-*` programs (114.37 MiB), five shims (8.54 MiB) and the 1.20 MiB capture hook. Post alone is 16.69 MiB. The eight proposed own CLIs sum to 32.83 MiB. A core slightly larger than post adds the other handlers/assets once and reuses their shared registry, crypto and async code. Adding companions, shims and capture to the core estimate gives the full estimate. Count a symlink target only once. Windows copies, debug files, rollback generations, downloaded browsers and upstream tools are outside that budget.
+The earlier `827b9c0b` baseline was 50.76 s / 0.44 s and 131,198,992 B.
+These are host/cache observations, not enforced time limits. Counted the 33
+executable regular files directly under `target/release/`, excluding libraries,
+deps and dSYMs: the umbrella, 26 `vega-*` programs, five shims and the separate
+capture hook. TUI is new and remains a separate binary. `vega api` is now built
+into the umbrella. Windows copies, debug files, rollback generations, downloaded
+browsers and upstream tools are outside this budget. Logical bytes count a
+symlink target once.
+
+| Shipped executable | Release bytes |
+|---|---:|
+| `agent-browser` | 3,771,488 |
+| `bd` | 2,500,464 |
+| `gh` | 423,712 |
+| `git` | 1,884,208 |
+| `tea` | 423,616 |
+| `vega` | 1,815,536 |
+| `vega-bd` | 2,328,512 |
+| `vega-browser` | 6,554,320 |
+| `vega-capacity` | 993,920 |
+| `vega-ci` | 2,418,624 |
+| `vega-config` | 8,141,264 |
+| `vega-deploy` | 2,082,432 |
+| `vega-gate` | 1,900,832 |
+| `vega-history` | 4,273,968 |
+| `vega-janitor` | 6,632,544 |
+| `vega-lanista` | 7,929,856 |
+| `vega-mux` | 8,309,888 |
+| `vega-notify` | 7,396,736 |
+| `vega-onboard` | 2,836,192 |
+| `vega-orchestration` | 9,342,400 |
+| `vega-post` | 18,571,488 |
+| `vega-project` | 1,155,856 |
+| `vega-review` | 2,524,480 |
+| `vega-secrets` | 1,905,424 |
+| `vega-service` | 743,600 |
+| `vega-skills` | 779,920 |
+| `vega-theme` | 6,296,864 |
+| `vega-tui` | 1,080,272 |
+| `vega-uac` | 8,221,440 |
+| `vega-uber` | 7,485,216 |
+| `vega-upgrade` | 1,119,056 |
+| `vega-window` | 2,729,504 |
+| `vega_uber_capture` | 1,442,800 |
 
 Fewer links can shorten a full build. A change to a small built-in will relink a larger core. Cache hits, linker parallelism and shared code elimination dominate these rough ranges. Repeat the two measurements on the same profile after each conversion. Also time a touched single module and compare core-only, complete and previous-generation rollback sizes. No target binary was built for these estimates.
+
+## Step 1 contract fixtures and receipt
+
+`nice -n 10 mise run check` runs `scripts/cli-contracts.py`. It discovers the
+workspace's executable `vega-*` targets through Cargo metadata and captures each
+one directly and through `vega NAME`. It also covers the umbrella and built-in
+`vega api`. Each JSON file in `tests/cli-contracts/` records argv, exit status,
+stdout and stderr for help, guide, version, unknown command and bad flag. Current
+behavior is the contract, including existing errors or empty stderr.
+
+To refresh deliberately, run **`nice -n 10 mise run contracts-refresh`** and review
+the fixture diff. Both comparison and refresh build the debug workspace first, offline with the
+locked dependencies already fetched by the normal build.
+`--bin-dir target/release` can compare an existing release build with the same
+fixtures. The harness clears inherited session variables, uses scratch HOME/XDG
+and cwd, and exposes only the tested programs and Python (service's embedded
+backend) on PATH. It needs no daemon, hc core, broker or network. A ten-second
+per-invocation deadline catches accidental blocking. Non-TTY streams, disabled
+color, `TERM=dumb` and width 80 fix terminal presentation. Only executable/root/
+scratch paths and the version build stamp are normalized; program names,
+argument errors, streams and statuses remain visible.
+
+The receipt lives beside the existing install record at
+`$XDG_STATE_HOME/vega/install-receipt.json` (default
+`~/.local/state/vega/install-receipt.json`). Schema 1 records the installation
+prefix, commit, absolute paths, kinds and per-file revision, with SHA-256 for
+regular files and the literal target for links. `scripts/install-cli.sh` writes
+it atomically after portable files and `install.json` are installed, before
+health checks. It needs no previous receipt. `mise run install` appends the
+workstation wrapper/config and located VS Code extension files after its
+ancillary steps. Python 3.9+ writes the receipt; Python is also the service
+backend's runtime. The old `install.json` format and all public paths stay as
+before. No resolver, cleanup or retirement reads this receipt.
+
+The receipt covers direct binaries (including optional Cargo packages), shims,
+activation, git hooks, direnv, lanista seats, skill links/forwarders and the local Claude
+marketplace. Shared agent/git/editor configs are marked `shared-config`;
+recording their hash does not claim the user's keys. External package managers
+(uv and Claude's registration/cache) retain ownership of their own outputs.
+The receipt is evidence only: later steps must validate ownership before
+replacing or removing anything, including recorded shared files. The portable
+installer's existing retirements and health/refresh policy are unchanged.
+Scratch installer tests exercise a pre-receipt host, repeated install, build
+failure, custom XDG dirs, paths with spaces, shim placement, link targets,
+workstation append and an unrelated executable that must survive.
 
 ## Test layout
 

@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "vega history [status|read|export]\n\nstatus: local host's last real PubAck time (Unix ms), sequence, pending receipts,\nand last publication error. Null means unknown; no broker credentials needed.\nread: compact event metadata, first 100 matches by arrival sequence.\nexport: full envelopes as JSON lines on stdout; count and last emitted sequence\non stderr (zero is success). Resume a limited export with --after that sequence.\n\nread/export flags:\n  --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or\n                       first line of $XDG_CONFIG_HOME/vega/history.viewer-key).\n  --project <id> --bead <id> --host <host>  Exact, conjunctive filters.\n  --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.\n  --after <seq>        Skip sequences <= cursor (default 0).\n  --limit <n>          Positive match limit (read 100; export unlimited).\n  --help              Show this reference. status accepts no flags.\n\nBroker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer;\nnever falls back to host/admin keys. Scans a fixed stream snapshot without a\nconsumer; concurrent appends wait for the next scan. Any read error fails;\na failed export can leave partial JSONL followed by a structured error.\n\n  vega history status\n  vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252\n  vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-history\ndescription: Reads and exports central vega event history with a viewer key and shows local publication evidence. Use when analyzing events by project, bead, host or timestamp or checking a host's history outbox.\n---\n\n# vega history\n\n- `vega history`: local publication evidence and discovery.\n- `vega history status`: local host's last real PubAck time/sequence, pending count,\n  and last error. No history read privileges or admin seed needed.\n- `vega history read --viewer-key <path>`: metadata list; filters `--project`,\n  `--bead`, `--host`, `--since <unix-ms>`; `--limit` defaults to 100.\n- `vega history export --viewer-key <path>`: full JSONL envelopes for analysis,\n  unlimited by default, same filters; `--after <seq>` skips arrival sequences.\n- Configure the separate viewer seed path with VEGA_HISTORY_VIEWER_KEY or\n  `$XDG_CONFIG_HOME/vega/history.viewer-key`; broker uses normal nats.url config.\n  No host/admin key fallback and no consumers. `--help` gives the contract.\n\nHistory can contain briefs, mail bodies and mux text. OTLP is a separate,\nexplicitly enabled metadata sink; see docs/design/history.md for its allowlist.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-history <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"error: unrecognized subcommand 'contract-unknown-command'  Usage: vega-history [COMMAND]  For more information, try '--help'. \",\"vega history [status|read|export]  status: local host's last real PubAck time (Unix ms), sequence, pending receipts, and last publication error. Null means unknown; no broker credentials needed. read: compact event metadata, first 100 matches by arrival sequence. export: full envelopes as JSON lines on stdout; count and last emitted sequence on stderr (zero is success). Resume a limited export with --after that sequence.  read/export flags:   --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or                        first line of $XDG_CONFIG_HOME/vega/history.viewer-key).   --project <id> --bead <id> --host <host>  Exact, conjunctive filters.   --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.   --after <seq>        Skip sequences <= cursor (default 0).   --limit <n>          Positive match limit (read 100; export unlimited).   --help              Show this reference. status accepts no flags.  Broker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer; never falls back to host/admin keys. Scans a fixed stream snapshot without a consumer; concurrent appends wait for the next scan. Any read error fails; a failed export can leave partial JSONL followed by a structured error.    vega history status   vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252   vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl \"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"error: unexpected argument '--contract-bad-flag' found  Usage: vega-history [COMMAND]  For more information, try '--help'. \",\"vega history [status|read|export]  status: local host's last real PubAck time (Unix ms), sequence, pending receipts, and last publication error. Null means unknown; no broker credentials needed. read: compact event metadata, first 100 matches by arrival sequence. export: full envelopes as JSON lines on stdout; count and last emitted sequence on stderr (zero is success). Resume a limited export with --after that sequence.  read/export flags:   --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or                        first line of $XDG_CONFIG_HOME/vega/history.viewer-key).   --project <id> --bead <id> --host <host>  Exact, conjunctive filters.   --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.   --after <seq>        Skip sequences <= cursor (default 0).   --limit <n>          Positive match limit (read 100; export unlimited).   --help              Show this reference. status accepts no flags.  Broker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer; never falls back to host/admin keys. Scans a fixed stream snapshot without a consumer; concurrent appends wait for the next scan. Any read error fails; a failed export can leave partial JSONL followed by a structured error.    vega history status   vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252   vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl \"\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "vega history [status|read|export]\n\nstatus: local host's last real PubAck time (Unix ms), sequence, pending receipts,\nand last publication error. Null means unknown; no broker credentials needed.\nread: compact event metadata, first 100 matches by arrival sequence.\nexport: full envelopes as JSON lines on stdout; count and last emitted sequence\non stderr (zero is success). Resume a limited export with --after that sequence.\n\nread/export flags:\n  --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or\n                       first line of $XDG_CONFIG_HOME/vega/history.viewer-key).\n  --project <id> --bead <id> --host <host>  Exact, conjunctive filters.\n  --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.\n  --after <seq>        Skip sequences <= cursor (default 0).\n  --limit <n>          Positive match limit (read 100; export unlimited).\n  --help              Show this reference. status accepts no flags.\n\nBroker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer;\nnever falls back to host/admin keys. Scans a fixed stream snapshot without a\nconsumer; concurrent appends wait for the next scan. Any read error fails;\na failed export can leave partial JSONL followed by a structured error.\n\n  vega history status\n  vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252\n  vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-history\ndescription: Reads and exports central vega event history with a viewer key and shows local publication evidence. Use when analyzing events by project, bead, host or timestamp or checking a host's history outbox.\n---\n\n# vega history\n\n- `vega history`: local publication evidence and discovery.\n- `vega history status`: local host's last real PubAck time/sequence, pending count,\n  and last error. No history read privileges or admin seed needed.\n- `vega history read --viewer-key <path>`: metadata list; filters `--project`,\n  `--bead`, `--host`, `--since <unix-ms>`; `--limit` defaults to 100.\n- `vega history export --viewer-key <path>`: full JSONL envelopes for analysis,\n  unlimited by default, same filters; `--after <seq>` skips arrival sequences.\n- Configure the separate viewer seed path with VEGA_HISTORY_VIEWER_KEY or\n  `$XDG_CONFIG_HOME/vega/history.viewer-key`; broker uses normal nats.url config.\n  No host/admin key fallback and no consumers. `--help` gives the contract.\n\nHistory can contain briefs, mail bodies and mux text. OTLP is a separate,\nexplicitly enabled metadata sink; see docs/design/history.md for its allowlist.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-history <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"error: unrecognized subcommand 'contract-unknown-command'  Usage: vega-history [COMMAND]  For more information, try '--help'. \",\"vega history [status|read|export]  status: local host's last real PubAck time (Unix ms), sequence, pending receipts, and last publication error. Null means unknown; no broker credentials needed. read: compact event metadata, first 100 matches by arrival sequence. export: full envelopes as JSON lines on stdout; count and last emitted sequence on stderr (zero is success). Resume a limited export with --after that sequence.  read/export flags:   --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or                        first line of $XDG_CONFIG_HOME/vega/history.viewer-key).   --project <id> --bead <id> --host <host>  Exact, conjunctive filters.   --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.   --after <seq>        Skip sequences <= cursor (default 0).   --limit <n>          Positive match limit (read 100; export unlimited).   --help              Show this reference. status accepts no flags.  Broker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer; never falls back to host/admin keys. Scans a fixed stream snapshot without a consumer; concurrent appends wait for the next scan. Any read error fails; a failed export can leave partial JSONL followed by a structured error.    vega history status   vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252   vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl \"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"error: unexpected argument '--contract-bad-flag' found  Usage: vega-history [COMMAND]  For more information, try '--help'. \",\"vega history [status|read|export]  status: local host's last real PubAck time (Unix ms), sequence, pending receipts, and last publication error. Null means unknown; no broker credentials needed. read: compact event metadata, first 100 matches by arrival sequence. export: full envelopes as JSON lines on stdout; count and last emitted sequence on stderr (zero is success). Resume a limited export with --after that sequence.  read/export flags:   --viewer-key <path>  Separate viewer seed (else VEGA_HISTORY_VIEWER_KEY or                        first line of $XDG_CONFIG_HOME/vega/history.viewer-key).   --project <id> --bead <id> --host <host>  Exact, conjunctive filters.   --since <unix-ms>    Inclusive envelope timestamp, independent of arrival order.   --after <seq>        Skip sequences <= cursor (default 0).   --limit <n>          Positive match limit (read 100; export unlimited).   --help              Show this reference. status accepts no flags.  Broker: VEGA_NATS_URL or $XDG_CONFIG_HOME/vega/nats.url. Uses _INBOX_viewer; never falls back to host/admin keys. Scans a fixed stream snapshot without a consumer; concurrent appends wait for the next scan. Any read error fails; a failed export can leave partial JSONL followed by a structured error.    vega history status   vega history read --viewer-key /secure/viewer.nk --bead vega-lhc.252   vega history export --viewer-key /secure/viewer.nk --since 1793894400000 > history.jsonl \"\n",
+      "stderr": ""
+    }
+  }
+}
