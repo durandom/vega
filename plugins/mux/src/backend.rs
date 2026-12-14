@@ -3,15 +3,27 @@ use super::*;
 use serde_json::json;
 use vega_herdr::mux::{self, Guard, Lines, Sent, State, Status, Terminal, TerminalId};
 use vega_herdr::pane::parse;
-pub fn address(target: &str) -> String {
+pub fn address(target: &str) -> Result<String, Failure> {
+    if let Some(id) = TerminalId::parse(target) {
+        return Ok(id.with_machine(machine())?.to_string());
+    }
     let t = target.strip_prefix("hc:").unwrap_or(target);
-    match machine() {
+    if let Some((host, _)) = t.split_once('/') {
+        if machine().is_some_and(|machine| machine != host) {
+            return Err(Failure::new("usage", "target and --machine name different machines", "use one machine for the target"));
+        }
+    }
+    Ok(match machine() {
         Some(m) if !t.contains('/') => format!("{m}/{t}"),
         _ => t.into(),
-    }
+    })
 }
 pub fn info(target: &str) -> Result<Terminal, Failure> {
-    let target = address(target);
+    let target = address(target)?;
+    if let Some(id) = TerminalId::parse(&target) {
+        if let Some(host) = &id.machine { vega_herdr::paused::check(host)?; }
+        return mux::current()?.resolve(&id.to_string(), None);
+    }
     let (name, host) = target
         .split_once('/')
         .map_or((target.as_str(), None), |(host, name)| (name, Some(host)));
@@ -49,7 +61,7 @@ pub fn agent(target: &str) -> Result<Value, Failure> {
     Ok(json!({"result":{"agent":agent_view(&info(target)?)}}))
 }
 pub fn id(target: &str) -> Result<TerminalId, Failure> {
-    let id = TerminalId::parse(&address(target))
+    let id = TerminalId::parse(&address(target)?)
         .map(Ok)
         .unwrap_or_else(|| info(target).map(|t| t.id))?;
     if let Some(host) = &id.machine {
@@ -155,7 +167,7 @@ pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
         Ok(t) => t,
         Err(f) if f.is_not_found() => {
-            if let Some(id) = TerminalId::parse(&address(target)) {
+            if let Some(id) = TerminalId::parse(&address(target)?) {
                 forget(&id.address());
             } else {
                 let records: Vec<_> = vega_herdr::state::spawn_records()

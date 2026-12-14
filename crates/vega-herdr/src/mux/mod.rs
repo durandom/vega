@@ -4,6 +4,7 @@ use crate::Failure;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, time::Duration};
 
+pub mod declaration;
 pub mod hc;
 pub mod inventory;
 pub mod live;
@@ -13,12 +14,14 @@ pub use live::{live, Live};
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
     Hc,
+    Rex,
 }
 
 impl fmt::Display for Backend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Hc => "hc",
+            Self::Rex => "rex",
         })
     }
 }
@@ -33,6 +36,31 @@ pub struct TerminalId {
 impl TerminalId {
     /// Strict address parsing; names are looked up with `Mux::resolve`.
     pub fn parse(address: &str) -> Option<Self> {
+        if let Some(address) = address.strip_prefix("rex:") {
+            let (machine, id) = match address.split_once('/') {
+                Some((machine, id)) if valid_machine(machine) => (Some(machine.to_owned()), id),
+                Some(_) => return None,
+                None => (None, address),
+            };
+            let uuid = id.strip_prefix("block:")?;
+            // Rex returns a full UUID. A suffix is a lookup query, never identity.
+            if uuid.len() != 36
+                || !uuid.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                })
+            {
+                return None;
+            }
+            return Some(Self {
+                backend: Backend::Rex,
+                machine,
+                id: id.into(),
+            });
+        }
         if !crate::pane::is_address(address) {
             return None;
         }
@@ -42,6 +70,50 @@ impl TerminalId {
             machine: address.machine,
             id: address.pane,
         })
+    }
+
+    /// Fill the owner at a host boundary. Never reinterpret an already qualified ID.
+    pub fn on_owner(&self, machine: &str) -> Self {
+        let mut id = self.clone();
+        id.machine.get_or_insert_with(|| machine.to_owned());
+        id
+    }
+
+    /// Owner-local lookups keep reading old bare hc records.
+    pub fn local_on(&self, machine: &str) -> Self {
+        let mut id = self.clone();
+        if id.machine.as_deref() == Some(machine) {
+            id.machine = None;
+        }
+        id
+    }
+
+    /// Apply a command's destination without losing an explicit host assertion.
+    pub fn with_machine(&self, machine: Option<&str>) -> Result<Self, Failure> {
+        if machine.is_some_and(|machine| !valid_machine(machine)) {
+            return Err(Failure::new(
+                "usage",
+                "invalid machine name",
+                "use the owner's registry machine name",
+            ));
+        }
+        if self
+            .machine
+            .as_deref()
+            .zip(machine)
+            .is_some_and(|(a, b)| a != b)
+        {
+            return Err(Failure::new(
+                "usage",
+                "target and --machine name different machines",
+                "use one machine for the target",
+            ));
+        }
+        let mut id = self.clone();
+        if id.machine.is_none() {
+            id.machine = machine.map(str::to_owned);
+        }
+        Ok(id)
     }
 
     /// Address within this backend, including its machine when remote.
@@ -60,6 +132,15 @@ impl TerminalId {
             crate::project::encode_component(&self.address())
         )
     }
+}
+
+fn valid_machine(machine: &str) -> bool {
+    !machine.is_empty()
+        && machine != "."
+        && machine != ".."
+        && machine
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 impl fmt::Display for TerminalId {
@@ -284,14 +365,18 @@ pub trait Mux {
     fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure>;
 }
 
-/// The configured backend. hc is the only implementation in this phase.
+/// The single selection seam. Callers never choose an adapter by mux kind.
 pub fn current() -> Result<&'static dyn Mux, Failure> {
-    match std::env::var("VEGA_MUX").ok().as_deref() {
-        None | Some("hc") => Ok(&hc::Hc),
-        Some(other) => Err(Failure::new(
-            "usage",
-            format!("unsupported multiplexer {other}"),
-            "set VEGA_MUX=hc",
+    let declaration = declaration::load()?;
+    match declaration.backend {
+        Backend::Hc => Ok(&hc::Hc),
+        Backend::Rex => Err(Failure::new(
+            "rex_not_implemented",
+            format!(
+                "Rex terminal operations are not implemented yet on {}",
+                declaration.machine
+            ),
+            "use an hc host until the Rex adapter is available",
         )),
     }
 }

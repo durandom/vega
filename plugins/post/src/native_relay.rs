@@ -292,10 +292,7 @@ async fn session(
             Err(error) => {
                 // A failed scan may report health but cannot renew agent entries.
                 let prior = kv.get(vega_registry::beat_key(&host)).await.map_err(fail)?;
-                let beat = match prior {
-                    Some(bytes) => serde_json::from_slice(&bytes).map_err(fail)?,
-                    None => json!({"schema": 2, "at": 0}),
-                };
+                let beat = vega_registry::unavailable_beat(prior.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
                 publish_beat(&kv, &host, beat).await?;
                 return Err(error);
             }

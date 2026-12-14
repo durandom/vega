@@ -98,20 +98,32 @@ supervision, the registry, spawn and parent records, tiers, footers.
 
 ## Selecting a machine and its mux
 
-Use one host-local declaration. The proposed file `$XDG_CONFIG_HOME/vega/mux.toml`
+Use one host-local declaration. The file `$XDG_CONFIG_HOME/vega/mux.toml`
 (default `~/.config/vega/mux.toml`) contains `backend = "rex"` on callisto and triton,
 and `backend = "hc"` on each agent host. The machine key is the existing registry/mail
 identity from `state::post_host()`. Onboarding writes the file and pins that identity
 for the login service. vegad publishes its machine, selected backend and availability
 with its existing host presence. The file is authoritative even when the registry is down.
 
-Today `mux::current()` accepts an unset `VEGA_MUX` or `hc` and returns the hc adapter.
-Add `Backend::Rex`. Make `current()` read the local declaration. During migration an
-absent file retains the existing hc default on legacy installs. New installs declare
+`mux::current()` reads the local declaration and selects the adapter in one place.
+`Backend` includes `Hc` and `Rex`. Until the Rex adapter lands, selection of Rex
+returns `rex_not_implemented` before terminal I/O or spawn preparation. During
+migration an absent file retains the existing hc default on legacy installs. New installs declare
 their mux explicitly. A malformed file or unknown value fails with the file path and
 the accepted values. A conflicting `VEGA_MUX` fails with the declared machine and mux.
 Keep the environment selector for isolated tests with no declaration. Never select by
 installed binaries, inherited pane variables or whether either server happens to answer.
+
+The implemented discovery channel is the existing `<host>.beat` registry value.
+Its `mux` object carries `machine`, `backend`, `explicit`, `available` and `at`
+(Unix seconds), plus an error code while Rex is not implemented or config is invalid.
+The declaration published there comes from the file, never a process-local `VEGA_MUX`
+test selector. A failed inventory refreshes `mux.at` with `available = false` while
+preserving the outer `at`: it cannot renew stale agent records or prove closure.
+`View::mux_host` reads the declaration even while offline; `View::select_mux` checks
+direction, pause, backend assertions and availability. Old beats without `mux` retain
+implicit hc. Existing hc peer operations keep their current route during migration;
+owner vegad terminal dispatch and fleet composition follow with the adapter and ports.
 
 For an operation on another machine, resolve its registry identity and apply existing
 direction and paused-host checks first. Route to the owning vegad, which verifies the
@@ -137,6 +149,13 @@ together in new mail routes, parent links, spawn records and land receipts. On t
 normalize its own machine to local scope for existing lookups. Keep `hc-<encoded address>`
 keys readable, including old local keys. Interpret an old bare hc ID only in its original
 host context. Use the same component encoder with the `rex-` prefix for new Rex keys.
+
+`TerminalId::on_owner` fills an absent owner for a boundary; `local_on` normalizes
+an owner's own qualified IDs for local lookups. The state store uses that normalization
+so `hc:<this-host>/t7` reads the existing `hc-<encoded t7>` file. It also reads and
+writes `rex-<encoded address>` keys without dropping the `block:` portion. Full Rex
+IDs parse now; Rex name and ambiguous suffix lookup, verified Rex ancestry, and
+qualified mail/spawn/receipt writers arrive in the adapter and mail/cleanup slices.
 
 For example, a spawn from `hc:proteus/t7` with `--machine callisto` goes to
 callisto's vegad. It returns `rex:callisto/block:<uuid>` and records

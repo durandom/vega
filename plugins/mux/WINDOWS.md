@@ -12,3 +12,7 @@ UI clients can also use `ls --json` (typed inventory and vegad snapshot path),
 `run --json [--keep] [--meta KEY=VALUE] -- [argv…]`, and `kill <target>`.
 Native harness .exe files must be on the target hc PATH. Worktrees and local
 app commands are unsupported. Trust/permission dialogs stay with the user.
+
+The host declaration is `$XDG_CONFIG_HOME/vega/mux.toml` with `backend = "hc"`.
+Without a file, hc remains the default. `VEGA_MUX` is an isolated-test selector
+and must agree with the declaration. Declared Rex operations are not implemented yet.

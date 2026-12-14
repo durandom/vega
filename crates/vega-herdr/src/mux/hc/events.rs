@@ -142,8 +142,9 @@ impl Stream {
         let Some(address) = e["terminal"].as_str() else {
             return Ok(None);
         };
-        let id =
-            TerminalId::parse(address).ok_or_else(|| bad("event has invalid terminal address"))?;
+        let id = TerminalId::parse(address)
+            .filter(|id| id.backend == Backend::Hc)
+            .ok_or_else(|| bad("event has invalid terminal address"))?;
         let kind = e["type"]
             .as_str()
             .ok_or_else(|| bad("event without type"))?;

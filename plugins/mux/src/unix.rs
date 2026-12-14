@@ -439,11 +439,17 @@ fn main() -> ExitCode {
         eprintln!("unsupported_scope: live lists exactly one host; omit --all");
         return ExitCode::from(2);
     }
-    let _ = vega_herdr::mux::current().and_then(|mux| mux.own());
     let mode_json = matches!(
         cli.cmd,
         Some(Cmd::Run { json: true, .. } | Cmd::Ls { json: true } | Cmd::Mode { json: true, .. } | Cmd::RecordSpawn { .. } | Cmd::Prepare { .. })
     );
+    // Reject an unavailable declaration before spawn preparation or UI work.
+    let needs_mux = !matches!(cli.cmd, Some(Cmd::Prepare { .. } | Cmd::RecordSpawn { .. } | Cmd::Hook { .. }));
+    match vega_herdr::mux::current() {
+        Ok(mux) => { let _ = mux.own(); }
+        Err(error) if needs_mux => return failure_exit(&error, live_command, mode_json),
+        Err(_) => (),
+    }
     let result = match cli.cmd {
         None => backend::home(cli.all),
         Some(Cmd::Live { json }) => vega_herdr::mux::live::print(machine(), json),
@@ -584,17 +590,19 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(f) => {
-            if live_command {
-                eprintln!("{}: {}; {}", f.code, f.message, f.hint);
-            } else if mode_json {
-                vega_herdr::print_failure_json(&f);
-            } else {
-                print_failure(&f);
-            }
-            ExitCode::from(if f.code == "usage" { 2 } else { 1 })
-        }
+        Err(f) => failure_exit(&f, live_command, mode_json),
     }
+}
+
+fn failure_exit(f: &Failure, live: bool, json: bool) -> ExitCode {
+    if live {
+        eprintln!("{}: {}; {}", f.code, f.message, f.hint);
+    } else if json {
+        vega_herdr::print_failure_json(f);
+    } else {
+        print_failure(f);
+    }
+    ExitCode::from(if f.code == "usage" { 2 } else { 1 })
 }
 
 /// Usage checks clap cannot express: empty strings are valid arguments to clap
