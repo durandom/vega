@@ -88,8 +88,8 @@ Today the CLI detects one app and calls it. With several UIs the direction turns
 - No UI that can do it: vegad answers `ui_unavailable`. For notify this means the `ui` channel is
   unavailable and routing moves to the next channel; the default becomes `[ui, ntfy]` (vega-105f.13).
 - A UI reports back with `ui.event`: `placed {terminal, where}`, `human {at}`. `human` is the human focus
-  signal of vega-105f.4 item 4: this step stores the latest timestamp per UI in memory. Writing `human_at` into the host beat
-  follows in vega-105f.27; the readers in notify and Uber stay as they are.
+  signal of vega-105f.4 item 4: vegad stores the latest timestamp per UI in memory and persists the
+  host maximum for `human_at` in its beat. The readers in notify and Uber stay as they are.
 
 herdr-app cannot be changed in one step. Until its mods hold a connection, vegad carries a built-in
 herdr-app adapter: the code of `crates/vega-herdr/src/ui/herdr_app.rs`, registered inside vegad as a UI with
@@ -299,10 +299,13 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   `ui.event {event: "placed", request, terminal, where}` with the same terminal. A failed operation uses
   `{event: "done", request, error: {code, message, hint}}`. Acknowledgements must use the registered
   connection. The synchronous client queues events that arrive while it waits for a method reply.
-- `ui.event {event: "human", at}` stores Unix milliseconds, retaining the maximum reported value per UI.
+- `ui.event {event: "human", at}` accepts nonnegative integer Unix milliseconds, at most 5 s in the
+  future. It retains the maximum reported value per UI and persists the host maximum, as described
+  below. Human events also work on an unregistered one-shot connection; those events do not identify
+  a UI and therefore do not change focus/place selection or advertise any capability.
   A `placed` event can also be unsolicited; only the latest placement report per UI is retained.
   Focus/place select the latest human timestamp; ties select the most recent registration. Toast fans
-  out to all capable UIs and succeeds if at least one acknowledges. Nothing writes `human_at` to beats.
+  out to all capable UIs and succeeds if at least one acknowledges.
 - The built-in herdr-app adapter is the registry's fallback UI for focus/place, with no human timestamp
   and the leased toast projection described below. A connected capable UI wins focus/place ties over it. The adapter detects reachability
   on each request using the existing `ui::detect` rules, excluding the offline inherited-space case.
@@ -325,6 +328,67 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   `vega mux next` for a waiting terminal. With two connected test UIs, report human input from each and
   verify selection and toast fanout. With no UI, focus must report `ui_unavailable` while spawn succeeds.
   Verify the existing project/space hints in the sidebar. Restart-free rollback is `ui = false`.
+
+## Human input writer (vega-105f.27)
+
+`ui.event {event: "human", at}` now writes the host maximum to
+`$XDG_STATE_HOME/vega/uber/human.json` (`{at}` in Unix seconds). This is the
+existing host beat source, independent of an Uber claim. The API replies only
+after the atomic write succeeds. A write failure returns `human_unavailable`;
+retrying the same input is safe. Writes run in a blocking API task, off the
+relay loops and API executor. Older and duplicate events never move the host
+clock backwards; events in the same second need no new file write. The saved
+maximum survives vegad restarts. UI ordering retains millisecond precision.
+
+A client can report host input with a one-shot `vega api call ui.event` without
+`ui.register`. It cannot report placement/completion for another UI, revive a
+disconnected registration, or steal focus/place selection. A registered UI's
+human event updates both its own selection timestamp and the host maximum.
+Neither path needs a running herdr-app, a mux terminal, a read-model lease or
+`api.ui = true`. No event means no new input, including on a headless host.
+
+The next successful registry reconcile publishes `human_at` in the host beat.
+Its normal interval is 15 s, so reporting-to-beat delay is up to one interval
+plus API/file and registry I/O time while those services are healthy. Broker
+outages, failed reconciliation or quiesced publication can delay it longer;
+inbox-only hosts intentionally publish no registry beat. The field is a
+historical input time, not the current beat time. Stale input is retained and
+cannot become fresh by renewing a beat. Existing notify and Uber readers are
+unchanged; newer input on another host still ends the Uber engaged window.
+There is no input-to-report bound until a client observes and reports input.
+
+### herdr-app input survey and remaining writer
+
+A scratch `herdr-app check` on 2026-12-14 generated gpui-shell 0.7.1 typings.
+`on_window_mouse_up` passively observes releases anywhere in the window,
+including terminals; `on_window_mouse_move` observes pointer movement.
+`on_key_down`/`on_key_up` follow only the owning element's keyboard focus path.
+A status mod cannot observe keys typed into terminals. Existing mods use local
+click/key and InputState change/submit handlers. `focused()` also changes on
+programmatic focus commands, so it is not evidence of human input. There is no
+app-wide input timestamp export in the checked API. Mouse-only reporting would
+miss the main keyboard workflow and cannot provide this signal.
+No mod reporter, rate limiter, lease timestamp or shared-setting change ships
+here. `vega.read-model` on/off behavior is unchanged.
+
+Automatic reporting is tracked in vega-105f.36. OS sampling is deferred. On macOS,
+[CGEventSourceSecondsSinceLastEventType](https://developer.apple.com/documentation/coregraphics/cgeventsource/secondssincelasteventtype(_:eventtype:))
+with the HID system state and any-input event type could derive the last input
+time with one native call per beat tick and zero child processes. It needs a
+new unsafe CoreGraphics framework binding and validation from the login-service
+session, plus a trustworthy desktop/UI-presence gate. No existing binding or
+crate dependency covers that here. Spawning `ioreg` every tick is not adopted.
+On Linux, [logind IdleHint and IdleSinceHint](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+expose idle state and the last transition of that state, rather than a precise
+last-input timestamp; they cannot substitute for an input event. No OS source
+is sampled by this change. A future sampler must run only while herdr-app is
+reachable or a UI is registered, report nothing on headless hosts and combine
+its observation with the UI-event maximum.
+
+A read-only `hc --help` check and `docs/design/hc-migration-inventory.md` survey
+found no exposed last-input time per terminal or client. The draft quiet-period
+setting mentions internal input tracking; it is not a timestamp API. No hc
+runtime probe, terminal input or live app operation was used.
 
 ## Step 4 implementation (vega-105f.25)
 
@@ -529,7 +593,9 @@ host are unchanged after install, then check health after the next planned login
    The switch takes effect at the next app start.
 5. **Jobs back to vegad.** The dismiss timer of the sidebar and the remote vegad start move out of the mods.
    Needs vega-105f.14.
-6. **Human input.** herdr-app reports `human`; vegad writes `human_at`.
+6. **Human input.** vegad persists `ui.event` human reports into `human_at` (vega-105f.27).
+   Automatic herdr-app reporting remains blocked on a trustworthy keyboard input hook or a validated
+   OS input source; the current mod API supplies neither app-wide keyboard events nor a timestamp.
 7. **Clean up.** Remove the inline Python readers and the direct `hc` calls from the mods; update
    `docs/design/herdr-app-ui.md` (its "Data path" section already describes hc labels that the mods no
    longer read).

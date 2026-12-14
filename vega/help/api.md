@@ -29,7 +29,10 @@ Events use sub 2, the method name as event, and params plus request in data.
 On the same connection, acknowledge focus/toast with ui.event {event:"done", request}.
 Acknowledge placement with {event:"placed", request, terminal, where}.
 For failure use {event:"done", request, error:{code,message,hint}}.
-Human input updates selection; latest input wins focus/place. Toast reaches all
+Human input uses integer Unix milliseconds, at most 5 s in the future. It saves
+the host maximum for human_at in the next beat (normally within 15 s plus I/O).
+One-shot human events need no registration and do not claim UI focus. Registered
+UI input also updates selection; latest input wins focus/place. Toast reaches all
 capable UIs. No capable UI, disconnect or a 4 s timeout returns ui_unavailable.
 The built-in herdr-app adapter supports focus/place and, with the read-model
 mod enabled and a fresh toast-reader lease, toasts through ui/toasts.json.

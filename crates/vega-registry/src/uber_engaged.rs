@@ -6,8 +6,8 @@
 //!   time to `$XDG_STATE_HOME/vega/uber/engaged.json`; the claim's registry key
 //!   carries it as `engaged_at` (`uber_state::published`).
 //! - **End**: `WINDOW` without Slayer input, or human input on any host after it:
-//!   a host's beat carries the time in its `human.json` as `human_at`. Nothing
-//!   writes that file since the herdr TUI watcher went away.
+//!   a host's beat carries the time in its `human.json` as `human_at`.
+//!   vegad writes it on `ui.event` human input reports.
 //!
 //! `View::uber_engaged` decides from the registry; `decide` is the rule.
 
@@ -32,7 +32,8 @@ pub fn input_file() -> Option<PathBuf> {
     Some(uber_dir()?.join(INPUT))
 }
 
-/// `uber/human.json` = {at}: this host's last human input; no current writer.
+/// `uber/human.json` = {at}: this host's last human input (Unix seconds),
+/// written by vegad from UI events, independently of an Uber claim.
 pub fn human_file() -> Option<PathBuf> {
     Some(uber_dir()?.join("human.json"))
 }

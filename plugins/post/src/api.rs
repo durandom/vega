@@ -332,7 +332,10 @@ async fn serve(stream: UnixStream, state: &State) {
                                 _ => Err(ui_registry::invalid("request must name a pending event on this connection; place requires placed with the same terminal")),
                             }
                         } else { Ok(()) };
-                        let result = validation.and_then(|_| state.uis.event(connection.id, params));
+                        let result = match validation {
+                            Ok(()) => state.uis.event(connection.id, params).await,
+                            Err(error) => Err(error),
+                        };
                         match result {
                             Ok(value) => {
                                 if let Some(command) = params["request"].as_u64().and_then(|n| pending.remove(&n)) {
@@ -1082,12 +1085,42 @@ mod tests {
     }
 
     #[test]
+    fn human_events_persist_without_registration_and_validate_timestamps() {
+        let (_dir, path, _, _server) = fixture();
+        let file = path.parent().unwrap().join("uber/human.json");
+        let at = crate::now_ms().saturating_sub(2000);
+        // Each call can use a fresh connection, as `vega api call` does.
+        for timestamp in [at, at - 1000, at] {
+            vega_api::Client::connect(&path).unwrap()
+                .call("ui.event", json!({"event":"human","at":timestamp})).unwrap();
+            assert_eq!(vega_registry::uber_engaged::read_at(&file), Some((at / 1000) as i64));
+        }
+        let mut caller = vega_api::Client::connect(&path).unwrap();
+        for params in [
+            json!({"event":"human"}),
+            json!({"event":"human","at":-1}),
+            json!({"event":"human","at":"now"}),
+            json!({"event":"human","at":1.5}),
+            json!({"event":"human","at":crate::now_ms()+60_000}),
+            json!({"event":"human","at":u64::MAX}),
+            json!({"event":"human","at":at,"request":1}),
+            json!({"event":"placed","terminal":"t7","where":{}}),
+            json!({"event":"done"}),
+        ] {
+            let error = caller.call("ui.event", params).unwrap_err();
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, "invalid_params");
+        }
+        assert_eq!(vega_registry::uber_engaged::read_at(&file), Some((at / 1000) as i64));
+        assert!(caller.call("ui.focus", json!({"terminal":"t7"})).is_err());
+    }
+
+    #[test]
     fn registered_uis_select_latest_human_and_broadcast_toasts() {
         let (_dir, path, _, _server) = fixture();
-        let mut a = ui(&path, "first", 20);
-        let mut b = ui(&path, "second", 10);
+        let mut a = ui(&path, "first", 20_100);
+        let mut b = ui(&path, "second", 10_100);
         // A stale event cannot move a UI's last input time backwards.
-        a.call("ui.event", json!({"event":"human","at":1})).unwrap();
+        a.call("ui.event", json!({"event":"human","at":1000})).unwrap();
         let target = path.clone();
         let focus = std::thread::spawn(move || {
             vega_api::Client::connect(&target)
@@ -1097,8 +1130,12 @@ mod tests {
         });
         assert_eq!(acknowledge(&mut a, "ui.focus")["terminal"], "t7");
         focus.join().unwrap();
-        b.call("ui.event", json!({"event":"human","at":30}))
+        b.call("ui.event", json!({"event":"human","at":30_100}))
             .unwrap();
+        // Anonymous host input does not steal registered UI selection.
+        vega_api::Client::connect(&path).unwrap()
+            .call("ui.event", json!({"event":"human","at":40_000})).unwrap();
+        assert_eq!(vega_registry::uber_engaged::read_at(&path.parent().unwrap().join("uber/human.json")), Some(40));
         let target = path.clone();
         let place = std::thread::spawn(move || {
             vega_api::Client::connect(&target)
@@ -1157,10 +1194,10 @@ mod tests {
                 .code,
             "ui_unavailable"
         );
-        // A new connection cannot report input for the disconnected UI.
+        // A one-shot input event persists host input without resurrecting a UI.
         assert!(caller
             .call("ui.event", json!({"event":"human","at":5}))
-            .is_err());
+            .is_ok());
         assert!(caller.call("ui.focus", json!({"terminal":"t7"})).is_err());
     }
 

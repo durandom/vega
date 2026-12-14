@@ -1111,8 +1111,12 @@ pub async fn reconcile(
 
 /// This host's beat: `{schema: 2, at, human_at?}`.
 pub fn beat() -> Value {
+    beat_from_file(uber_engaged::human_file().as_deref())
+}
+
+fn beat_from_file(file: Option<&std::path::Path>) -> Value {
     let mut beat = json!({"schema": 2, "at": unix_now()});
-    if let Some(at) = uber_engaged::human_file().and_then(|f| uber_engaged::read_at(&f)) {
+    if let Some(at) = file.and_then(uber_engaged::read_at) {
         beat["human_at"] = json!(at);
     }
     beat
@@ -1130,6 +1134,26 @@ pub async fn heartbeat(kv: &async_nats::jetstream::kv::Store, host: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_beat_carries_persisted_input_without_a_ui_or_uber_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("uber/human.json");
+        assert!(beat_from_file(Some(&file)).get("human_at").is_none());
+        assert!(beat_from_file(None).get("human_at").is_none());
+        uber_engaged::write_at(&file, 42).unwrap();
+        let beat = beat_from_file(Some(&file));
+        assert_eq!(beat["schema"], 2);
+        assert_eq!(beat["human_at"], 42);
+        assert!(beat["at"].as_i64().is_some());
+        // An old input remains a historical fact. A fresh beat does not turn
+        // it into recent input or expire it into an unknown timestamp.
+        let mut view = View::default();
+        view.entries.insert(beat_key("desktop"), beat);
+        assert_eq!(view.human_at(), Some(("desktop", 42)));
+        assert!(uber_engaged::decide(Some(43), view.human_at(), 44).on());
+        assert!(!uber_engaged::decide(Some(41), view.human_at(), 44).on());
+    }
 
     #[test]
     fn hc_address_tokens_preserve_boundaries() {

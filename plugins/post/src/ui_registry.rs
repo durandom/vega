@@ -59,6 +59,7 @@ pub struct Registry {
     next_registration: AtomicU64,
     adapter_slot: Arc<Semaphore>,
     toasts: Arc<crate::ui_adapter::toasts::Projection>,
+    human: Arc<crate::human::Input>,
 }
 impl Registry {
     pub fn new(adapter: bool, model: crate::read_model::Shared, root: std::path::PathBuf) -> Self {
@@ -67,6 +68,7 @@ impl Registry {
             adapter,
             next_registration: AtomicU64::new(1),
             adapter_slot: Arc::new(Semaphore::new(1)),
+            human: Arc::new(crate::human::Input::new(root.clone())),
             toasts: Arc::new(crate::ui_adapter::toasts::Projection::new(root, model)),
         }
     }
@@ -108,18 +110,28 @@ impl Registry {
         self.toasts.ack(params)
     }
 
-    pub fn event(&self, id: u64, params: &Value) -> Result {
+    pub async fn event(&self, id: u64, params: &Value) -> Result {
+        if params["event"] == "human" {
+            let at = params["at"]
+                .as_u64()
+                .filter(|at| u128::from(*at) <= crate::now_ms().saturating_add(5000))
+                .ok_or_else(|| invalid("human requires at as Unix milliseconds, at most 5 s in the future"))?;
+            let human = self.human.clone();
+            tokio::task::spawn_blocking(move || human.record(at))
+                .await
+                .map_err(|_| unavailable())??;
+            // A one-shot caller reports host input without claiming a UI's
+            // identity or capabilities. Registered UIs also update selection.
+            if let Some(ui) = self.uis.lock().unwrap().get_mut(&id) {
+                ui.human = ui.human.max(at);
+            }
+            return Ok(json!({"ok":true}));
+        }
         let mut uis = self.uis.lock().unwrap();
         let ui = uis
             .get_mut(&id)
             .ok_or_else(|| invalid("ui.register is required on this connection"))?;
         match params["event"].as_str() {
-            Some("human") => {
-                let at = params["at"]
-                    .as_u64()
-                    .ok_or_else(|| invalid("human requires at as Unix milliseconds"))?;
-                ui.human = ui.human.max(at);
-            }
             Some("placed") => {
                 if params["terminal"]
                     .as_str()
