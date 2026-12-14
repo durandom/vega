@@ -1,0 +1,197 @@
+# vegad API: one hub for many UIs and foreign plugins
+
+Status: draft for the Slayer (vega-105f.16). Nothing here is built.
+
+## Goal
+
+One vegad per host is the hub. Below it sits one multiplexer per machine (`docs/design/mux-decoupling.md`).
+Above it sit several UIs: herdr-app today, a vega TUI as proof of concept, a web UI later. A UI talks only to
+vegad. It does not call hc or Rex, does not read vega state files and does not start the `vega` CLI for data.
+Foreign plugins (`docs/design/single-binary.md`, vega-105f.21) use the same API.
+
+The work must not disturb a host in use. Every step adds the new path next to the old one, has one switch and
+one way back.
+
+## Today
+
+vegad has no local endpoint. A survey of the tree on 2026-12-14 found these flows between UI and vega:
+
+| Flow | Mechanism today | Size |
+|---|---|---|
+| Terminal inventory | vegad writes `mux/inventory.json` and `inventory.rev`; one mod watches the folder | one file, at most every 2 s |
+| Badges, decisions, waiting panes | vegad writes `badges/v2/<project>.json` and `badges/remote/<host>/`; a Python snippet inside the vega mod parses the folder layout | every 15 s and on folder wake |
+| Keychain state | vegad writes `keychains.json`; the mod reads it with Python | every 5 s |
+| Status line, project window, board, models, notes, asks | the mod starts `vega ...` or `bd ...` and parses the output | about 30 kinds of command; a project window starts about 10 every 15 s, the status line 5 |
+| Actions (answer, dismiss, kill, pin, window) | the mod starts `vega ...`; for another machine it wraps `hc exec` | on click; `vega mux dismiss` also from a 1 s timer |
+| Machines | the mod calls `hc machine ls` directly | every 15 s |
+| vegad start | the vega mod starts vegad, locally and on connected machines | at start and every 15 s |
+| vega to UI (place, focus) | the CLI calls `herdr-app do ...` through the `Ui` trait | per spawn, per `mux next` |
+| vega to UI (toast) | none: `Ui::toast` always fails | - |
+| Per-terminal display data | vegad writes `vega.*` metadata through `Mux::set_meta`; it reaches the UI inside the inventory | 5 s tick |
+| CLI to vegad | state files that vegad picks up on its loop; NATS between hosts | - |
+
+Three things follow. The UI does jobs that belong to vegad (starting vegad, the dismiss timer, parsing the
+badge folder). The file layout of vegad is part of the UI contract. And vega can reach exactly one kind of
+UI, by calling its CLI.
+
+## Shape
+
+### Endpoint
+
+- Unix: a stream socket at `$XDG_RUNTIME_DIR/vega/vegad.sock`, else `$XDG_STATE_HOME/vega/vegad.sock`. Mode
+  0600 in a 0700 directory. vegad checks the peer user id.
+- Windows: a named pipe scoped to the user SID with a current-user DACL, as `docs/design/vegad-windows.md`
+  already states.
+- No TCP listener in the first version. A web UI later needs HTTP and WebSocket; a gateway inside vegad
+  serves the same methods on loopback or the tailnet with a token. That is its own bead.
+
+### Framing
+
+One JSON object per line, in both directions.
+
+- Request: `{"id": 7, "method": "inventory.get", "params": {...}}`
+- Reply: `{"id": 7, "result": {...}}` or `{"id": 7, "error": {"code": "...", "message": "...", "hint": "..."}}`.
+  Error codes are the codes the CLI prints today.
+- Event: `{"event": "inventory.changed", "sub": 3, "data": {...}}` for a subscription the client opened.
+
+The first request is `hello`. vegad answers with its version, the API schema number and the list of methods.
+Changes are additive; a client ignores unknown fields. A breaking change raises the schema number, and vegad
+serves the old and the new number for one release.
+
+### Methods, first version
+
+| Group | Methods | Replaces |
+|---|---|---|
+| Session | `hello`, `health` | `relay status --json`, the status files |
+| Inventory | `inventory.get`, `inventory.watch` (one snapshot, then changes with `rev`) | `inventory.json`, `inventory.rev`, `vega mux ls --json` in the mods |
+| Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
+| Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
+| Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
+| Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
+| Machines | `machines.get` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
+| UI | `ui.register`, `ui.event`, and events to the UI (below) | the `Ui` trait in the CLI |
+
+Board, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
+needs them.
+
+A `watch` sends a snapshot first, so a client that reconnects needs no history. Events carry no display
+strings that only one UI understands; theme symbols stay data, layout stays the choice of the UI.
+
+### UIs register with vegad
+
+Today the CLI detects one app and calls it. With several UIs the direction turns around.
+
+- A UI connects and sends `ui.register {kind, host, can: ["toast", "focus", "place"]}`.
+- vega asks vegad, not the UI: `ui.toast`, `ui.focus {terminal}`, `ui.place {terminal, hint}`. vegad sends
+  the request as an event to the registered UIs that can do it. A toast goes to all of them. Focus and place
+  go to the UI that last reported human input.
+- No UI that can do it: vegad answers `ui_unavailable`. For notify this means the `ui` channel is
+  unavailable and routing moves to the next channel; the default becomes `[ui, ntfy]` (vega-105f.13).
+- A UI reports back with `ui.event`: `placed {terminal, where}`, `human {at}`. `human` is the human focus
+  signal of vega-105f.4 item 4: vegad puts it into the host beat as `human_at`; the readers in notify and
+  Uber stay as they are.
+
+herdr-app cannot be changed in one step. Until its mods hold a connection, vegad carries a built-in
+herdr-app adapter: the code of `crates/vega-herdr/src/ui/herdr_app.rs`, registered inside vegad as a UI with
+`place` and `focus`. It moves out when the mods register themselves.
+
+Placement needs one rule that stays true: a terminal exists in the mux first and gets a place afterwards.
+A host with no UI still spawns.
+
+### The herdr-app client
+
+A mod runs in QuickJS with `spawn`, `watchFolder`, timers and shared state. Whether a mod can hold a socket,
+or read the output of a long-running process line by line, is not verified. The design does not depend on
+it:
+
+- `vega api call <method> [json]` is a thin CLI client for one request.
+- `vega api watch <method>...` holds one connection and prints events as lines.
+- If a mod can do neither efficiently, vegad keeps writing files as a projection of the same model: the
+  inventory snapshot of today, plus one `ui/state.json` for attention, machines and health. This projection
+  is an adapter for herdr-app, written by vegad from the API model. It is not the contract.
+
+The first gain needs no socket in the mods at all: `project.overview` and `machines.get` replace many
+process starts by one, and the attention projection removes the Python that parses the badge folder.
+
+### The CLI and vegad
+
+The CLI keeps calling the mux directly for terminal primitives (`vega mux spawn`, `send`, `read`, `live`).
+An agent must be able to work while vegad restarts, and `vega mux live` is fail-closed without vegad by
+decision. The CLI uses the API where it needs a UI or the state of vegad: toast, focus, place, health.
+Requests that the CLI hands to vegad through state files today stay as they are in the first version.
+
+So vegad is the only way for a UI, and one of two ways for the CLI. Moving the CLI fully behind vegad is a
+later question, after the single binary exists.
+
+### Several hosts
+
+A UI talks to the vegad of its own host. Data of other hosts reaches that vegad over NATS, as the registry
+and the badge mirror do today. A UI does not call `hc exec` to read another host or to act on it; it sends
+the request with a `host` field and vegad routes it (`vega.cmd.<host>...` exists for this). A host on Rex
+looks the same to the UI as a host on hc.
+
+### Lifecycle
+
+- vegad replaces itself on upgrade by `exec` with the same pid. It passes the listening socket on as it
+  passes the lock today, so the path never disappears. Connections drop; a client reconnects with backoff
+  and gets a snapshot.
+- vegad not running: a UI shows "vegad not running" and nothing else. It does not start vegad; the login
+  service does (vega-105f.14).
+- `health` reports: version, uptime, broker state, mux state, age of the last inventory, last delivery, last
+  loop time. A check command reads it after every landing.
+
+### Cost limits
+
+Found in vega-105f.5 and vega-105f.8, to keep:
+
+- One writer of the inventory. Changes are sent only when something material changed; spinner frames are
+  not material.
+- At most one inventory event per 2 s per client; a heartbeat every 5 s.
+- A herdr-app mod has about 50 ms per render. A mod must not parse a large reply inside a render.
+
+## Migration
+
+Each step is one bead under vega-105f, lands alone and has a switch with a way back.
+
+1. **Health check.** A command that reports whether vegad runs, the inventory is fresh and a test delivery
+   arrives; run after every landing. Reads files first, `health` later. No switch needed.
+2. **Endpoint.** Socket, `hello`, `health`, `inventory.get`, `inventory.watch`, `vega api call|watch`,
+   client crate. Nothing uses it yet. Way back: none needed.
+3. **UI registry.** `ui.register`, `ui.toast`, `ui.focus`, `ui.place`, the built-in herdr-app adapter. The
+   CLI uses it behind a setting (`api.ui = true`); off means the `Ui` trait as today. This step replaces the
+   description of vega-105f.12 (post reads spaces through the registry) and vega-105f.13 (notify channel
+   `ui`).
+4. **Read model for mods.** `attention.*`, `machines.get`, `project.overview`, and the projection file if
+   mods cannot hold a connection. Mods switch one at a time behind a mod setting, the status line first.
+   The switch takes effect at the next app start.
+5. **Jobs back to vegad.** The dismiss timer of the sidebar and the remote vegad start move out of the mods.
+   Needs vega-105f.14.
+6. **Human input.** herdr-app reports `human`; vegad writes `human_at`.
+7. **Clean up.** Remove the inline Python readers and the direct `hc` calls from the mods; update
+   `docs/design/herdr-app-ui.md` (its "Data path" section already describes hc labels that the mods no
+   longer read).
+
+The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
+
+## Not verified
+
+- Whether a herdr-app mod can open a socket or read a long-running process line by line.
+- What `watchFolder` uses on Windows, and the non-Unix branch of `herdr_app::reachable()`.
+- Passing a listening socket across the `exec` on upgrade; the lock fd is passed today, the socket is not
+  tried.
+- The cost of `project.overview` inside vegad: today each part is a separate command with its own cache.
+
+## Questions for the Slayer
+
+1. **Framing.** JSON lines on a local socket (recommended: smallest, easy for a TUI and for a mod through
+   `vega api`), or HTTP on the socket from the start (web-ready, `curl` works, more code now)?
+2. **The CLI without vegad.** Terminal primitives keep working directly against the mux (recommended), or
+   everything goes through vegad?
+3. **Projection files for herdr-app.** Keep them as an adapter if mods cannot hold a connection
+   (recommended), or require herdr-app to get a socket client first?
+4. **Other hosts.** A UI reads and acts on other hosts only through its own vegad and NATS (recommended), or
+   may it keep `hc exec` for actions?
+5. **First version scope.** The method table above, with board, models, windows, services and browsers left
+   as CLI calls (recommended), or all of them now?
+6. **Focus and place with several UIs.** The UI with the latest human input wins (recommended), or a fixed
+   primary UI per host?
