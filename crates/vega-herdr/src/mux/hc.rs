@@ -43,6 +43,7 @@ pub fn terminal(v: &Value) -> Result<Terminal, Failure> {
     let id = v["address"]
         .as_str()
         .and_then(TerminalId::parse)
+        .filter(|id| id.backend == Backend::Hc)
         .ok_or_else(|| bad("terminal has no valid address"))?;
     let state = match v["state"].as_str() {
         Some("live") => State::Live,
@@ -139,10 +140,21 @@ fn cleanup_terminals(v: &Value) -> Result<Vec<Terminal>, Failure> {
                 || id
                     .split_once(':')
                     .is_some_and(|(_, id)| crate::pane::is_legacy_pane_id(id));
-            !retired && (t["state"] == "live" || TerminalId::parse(original).is_some())
+            !retired && (t["state"] == "live" || crate::pane::is_address(original))
         })
         .map(terminal)
         .collect()
+}
+
+fn address(id: &TerminalId) -> Result<String, Failure> {
+    if id.backend != Backend::Hc {
+        return Err(Failure::new(
+            "mux_mismatch",
+            format!("hc cannot operate on {id}"),
+            "use the target host's declared mux",
+        ));
+    }
+    Ok(id.local_on(&crate::state::post_host()).address())
 }
 
 fn caller(p: &mut Value) {
@@ -194,7 +206,7 @@ impl Mux for Hc {
         }
     }
     fn own(&self) -> Result<Option<TerminalId>, Failure> {
-        if std::env::var("VEGA_MUX").is_ok_and(|v| v != "hc") {
+        if super::declaration::load()?.backend != Backend::Hc {
             return Ok(None);
         }
         match crate::hc::own_terminal() {
@@ -233,7 +245,7 @@ impl Mux for Hc {
             .ok_or_else(|| bad("terminal.list has no terminals array"))?
             .iter()
             // Retired or unknown backend rows are stale, not a broken UI inventory.
-            .filter(|t| t["address"].as_str().and_then(TerminalId::parse).is_some())
+            .filter(|t| t["address"].as_str().is_some_and(crate::pane::is_address))
             .map(terminal)
             .collect()
     }
@@ -241,10 +253,10 @@ impl Mux for Hc {
         cleanup_terminals(&crate::hc::terminal_list()?)
     }
     fn get(&self, id: &TerminalId) -> Result<Terminal, Failure> {
-        terminal(&call("terminal.get", json!({"terminal":id.address()}))?)
+        terminal(&call("terminal.get", json!({"terminal":address(id)?}))?)
     }
     fn get_within(&self, id: &TerminalId, timeout: Duration) -> Result<Terminal, Failure> {
-        let mut params = json!({"terminal":id.address()});
+        let mut params = json!({"terminal":address(id)?});
         caller(&mut params);
         terminal(&crate::hc::rpc_with_timeout(
             "terminal.get",
@@ -261,20 +273,8 @@ impl Mux for Hc {
             ));
         }
         let target = if let Some(mut id) = TerminalId::parse(target) {
-            if id
-                .machine
-                .as_deref()
-                .zip(machine)
-                .is_some_and(|(a, b)| a != b)
-            {
-                return Err(Failure::new(
-                    "usage",
-                    "target and --machine name different machines",
-                    "use one machine for the target",
-                ));
-            }
-            id.machine = id.machine.or_else(|| machine.map(String::from));
-            id.address()
+            id = id.with_machine(machine)?;
+            address(&id)?
         } else {
             if target.contains([':', '/']) {
                 return Err(Failure::new(
@@ -291,9 +291,10 @@ impl Mux for Hc {
         terminal(&call("terminal.get", json!({"terminal":target}))?)
     }
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure> {
+        let parent = spec.parent.as_ref().map(address).transpose()?;
         let mut p = json!({"argv":spec.argv,"env":spec.env,"cwd":spec.cwd,"name":spec.name,
             "on":spec.machine,"labels":spec.meta,"no_parent":spec.parent.is_none(),
-            "parent":spec.parent.as_ref().map(TerminalId::address),
+            "parent":parent,
             "outlive_parent":spec.outlive_parent,"wait":spec.wait,"keep":spec.keep});
         caller(&mut p);
         // hc resolves an explicit parent in the destination's namespace. For
@@ -318,7 +319,7 @@ impl Mux for Hc {
         terminal(&crate::hc::rpc("terminal.run", p, timeout)?)
     }
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {
-        let mut p = json!({"terminal":id.address(),"text":text});
+        let mut p = json!({"terminal":address(id)?,"text":text});
         match guard {
             Guard::IfIdle => p["if"] = "idle".into(),
             Guard::Force => p["force"] = true.into(),
@@ -336,7 +337,7 @@ impl Mux for Hc {
     fn keys(&self, id: &TerminalId, keys: &[&str]) -> Result<(), Failure> {
         call(
             "terminal.keys",
-            json!({"terminal":id.address(),"keys":keys}),
+            json!({"terminal":address(id)?,"keys":keys}),
         )
         .map(|_| ())
     }
@@ -347,7 +348,7 @@ impl Mux for Hc {
         };
         let v = call(
             "terminal.read",
-            json!({"terminal":id.address(),"lines":lines}),
+            json!({"terminal":address(id)?,"lines":lines}),
         )?;
         v["text"]
             .as_str()
@@ -355,6 +356,9 @@ impl Mux for Hc {
             .ok_or_else(|| bad("terminal read has no text"))
     }
     fn wait(&self, id: &TerminalId, until: Until, timeout: Duration) -> Result<Terminal, Failure> {
+        address(id)?;
+        let local = id.local_on(&crate::state::post_host());
+        let id = &local;
         let deadline = std::time::Instant::now() + timeout;
         // Subscribe first so a transition between reading and waiting cannot be lost.
         let mut events = self.events()?;
@@ -396,16 +400,16 @@ impl Mux for Hc {
         }
     }
     fn kill(&self, id: &TerminalId) -> Result<(), Failure> {
-        call("terminal.kill", json!({"terminal":id.address()})).map(|_| ())
+        call("terminal.kill", json!({"terminal":address(id)?})).map(|_| ())
     }
     fn remove(&self, id: &TerminalId) -> Result<(), Failure> {
-        call("terminal.rm", json!({"terminal":id.address()})).map(|_| ())
+        call("terminal.rm", json!({"terminal":address(id)?})).map(|_| ())
     }
     fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure> {
         let labels: BTreeMap<_, _> = changes.iter().map(|(k, v)| (*k, v.unwrap_or(""))).collect();
         call(
             "terminal.label",
-            json!({"terminal":id.address(),"labels":labels}),
+            json!({"terminal":address(id)?,"labels":labels}),
         )
         .map(|_| ())
     }

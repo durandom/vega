@@ -4417,7 +4417,13 @@ impl Registry {
         let read_started = Instant::now();
         let view = vega_registry::read(client, kv).await?;
         let read_elapsed = read_started.elapsed();
-        let agents = inventory.checked()?;
+        let agents = match inventory.checked() {
+            Ok(agents) => agents,
+            Err(error) => {
+                vega_registry::heartbeat_unavailable(kv, host).await?;
+                return Err(error);
+            }
+        };
         let mut desired = vega_registry::local_entries(host, &agents, &[]);
         pause::annotate(&mut desired);
         // vega theme's applied mode (theme.rs): headless hosts follow it.

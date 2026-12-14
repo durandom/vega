@@ -43,13 +43,34 @@ pub fn state_file(kind: &str, pane: &str) -> Option<PathBuf> {
 /// `state_file` for an explicit machine (`None`: this one).
 pub fn state_file_on(kind: &str, machine: Option<&str>, pane: &str) -> Option<PathBuf> {
     let state = crate::platform::state_home()?;
+    let id = crate::mux::TerminalId::parse(pane);
+    let local = id.as_ref().map(|id| {
+        // Qualified IDs arriving at their owner still read its existing bare keys.
+        if machine.is_none() && id.machine.is_some() {
+            id.local_on(&post_host())
+        } else {
+            id.clone()
+        }
+    });
+    let encoded = local.as_ref().map(crate::mux::TerminalId::storage_token);
     let machine = machine.unwrap_or("local");
-    let encoded = crate::pane::hc_storage_token(pane);
-    let pane = encoded
-        .as_deref()
-        .unwrap_or_else(|| pane.strip_prefix("herdr:").unwrap_or(pane));
-    let file = format!("{machine}_{pane}").replace([':', '/'], "_");
-    Some(Path::new(&state).join("vega").join(kind).join(file))
+    let file = |pane: &str| {
+        let file = format!("{machine}_{pane}").replace([':', '/'], "_");
+        Path::new(&state).join("vega").join(kind).join(file)
+    };
+    let path = file(
+        encoded
+            .as_deref()
+            .unwrap_or_else(|| pane.strip_prefix("herdr:").unwrap_or(pane)),
+    );
+    // Older writers could have stored the owner's qualified address locally too.
+    if let Some(id) = id.filter(|id| Some(id) != local.as_ref()) {
+        let legacy = file(&id.storage_token());
+        if !path.exists() && legacy.exists() {
+            return Some(legacy);
+        }
+    }
+    Some(path)
 }
 
 /// The pane that spawned an agent, and the host that pane runs on.
@@ -552,6 +573,15 @@ fn split_key(file: &str) -> Option<(Option<String>, String)> {
     {
         let pane = crate::project::decode_component(encoded).ok()?;
         crate::pane::hc_storage_token(&pane)?;
+        return Some(((machine != "local").then(|| machine.to_string()), pane));
+    }
+    if let Some((machine, encoded)) = file
+        .rsplit_once("_rex-")
+        .filter(|(_, encoded)| !encoded.contains('_'))
+    {
+        let address = crate::project::decode_component(encoded).ok()?;
+        let pane = format!("rex:{address}");
+        crate::mux::TerminalId::parse(&pane)?;
         return Some(((machine != "local").then(|| machine.to_string()), pane));
     }
     let mut parts = file.rsplitn(3, '_');

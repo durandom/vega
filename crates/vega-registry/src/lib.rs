@@ -517,6 +517,95 @@ pub struct View {
 }
 
 impl View {
+    /// Read the mux from the owner's existing presence record. Old beats mean hc.
+    /// Offline owners remain identifiable; absence is never an empty inventory.
+    pub fn mux_host(
+        &self,
+        machine: &str,
+    ) -> Result<vega_herdr::mux::declaration::Declaration, vega_herdr::Failure> {
+        use vega_herdr::{
+            mux::{declaration::Declaration, Backend},
+            Failure,
+        };
+        let invalid = |code, message| {
+            Failure::new(
+                code,
+                message,
+                "check the owner's mux declaration and vegad status",
+            )
+        };
+        let beat = self
+            .entries
+            .get(&beat_key(machine))
+            .filter(|_| machine == token(machine))
+            .ok_or_else(|| invalid("unknown_machine", format!("unknown machine {machine}")))?;
+        let mux = &beat["mux"];
+        if mux.is_null() {
+            if !self.fresh(machine) {
+                return Err(invalid(
+                    "mux_unavailable",
+                    format!("mux unavailable on {machine}"),
+                ));
+            }
+            return Ok(Declaration {
+                machine: machine.into(),
+                backend: Backend::Hc,
+                explicit: false,
+            });
+        }
+        if mux["machine"].as_str() != Some(machine) {
+            return Err(invalid(
+                "mux_mismatch",
+                format!("mux advertisement disagrees with machine {machine}"),
+            ));
+        }
+        let declaration: Declaration = serde_json::from_value(mux.clone()).map_err(|_| {
+            invalid(
+                "mux_unavailable",
+                format!("invalid mux advertisement on {machine}"),
+            )
+        })?;
+        // Check the declaration even while offline, so a prefix can never override it.
+        Ok(declaration)
+    }
+
+    /// Validate destination and explicit backend assertion before terminal dispatch.
+    pub fn select_mux(
+        &self,
+        machine: &str,
+        expected: Option<vega_herdr::mux::Backend>,
+    ) -> Result<vega_herdr::mux::declaration::Declaration, vega_herdr::Failure> {
+        vega_herdr::hc::check_direction(machine)?;
+        vega_herdr::paused::check(machine)?;
+        let declaration = self.mux_host(machine)?;
+        if expected.is_some_and(|expected| expected != declaration.backend) {
+            return Err(vega_herdr::Failure::new(
+                "mux_mismatch",
+                format!(
+                    "machine {machine} declares {}, not {}",
+                    declaration.backend,
+                    expected.unwrap()
+                ),
+                "use the machine's declared mux",
+            ));
+        }
+        let beat = &self.entries[&beat_key(machine)];
+        let mux = &beat["mux"];
+        let fresh = mux["at"]
+            .as_i64()
+            .is_some_and(|at| unix_now() - at <= FRESH.as_secs() as i64);
+        if (!mux.is_null() && (!fresh || mux["available"] != true))
+            || (mux.is_null() && !self.fresh(machine))
+        {
+            return Err(vega_herdr::Failure::new(
+                "mux_unavailable",
+                format!("mux unavailable on {machine}"),
+                "restore the owner's mux and retry",
+            ));
+        }
+        Ok(declaration)
+    }
+
     /// Hosts whose vegad reconciled within FRESH.
     pub fn fresh(&self, host: &str) -> bool {
         self.entries
@@ -1109,13 +1198,56 @@ pub async fn reconcile(
     Ok(desired)
 }
 
-/// This host's beat: `{schema: 2, at, human_at?}`.
+/// This host's beat: `{schema: 2, at, human_at?, mux}`.
 pub fn beat() -> Value {
     let mut beat = json!({"schema": 2, "at": unix_now()});
+    beat["mux"] = mux_presence(true);
     if let Some(at) = uber_engaged::human_file().and_then(|f| uber_engaged::read_at(&f)) {
         beat["human_at"] = json!(at);
     }
     beat
+}
+
+/// The declaration is advertised even when terminal inventory is unavailable.
+/// Its timestamp never renews the enclosing beat's agent freshness.
+pub fn mux_presence(available: bool) -> Value {
+    match vega_herdr::mux::declaration::declared() {
+        Ok(declaration) => {
+            let mut value = serde_json::to_value(&declaration).expect("mux declaration JSON");
+            value["at"] = json!(unix_now());
+            let selected = vega_herdr::mux::current();
+            value["available"] = json!(available && selected.is_ok());
+            if let Err(error) = selected {
+                value["error"] = json!(error.code);
+            }
+            value
+        }
+        Err(error) => {
+            json!({"machine":state::post_host(),"at":unix_now(),"available":false,"error":error.code})
+        }
+    }
+}
+
+/// Keep the last agent-scan timestamp while refreshing host mux discovery.
+pub fn unavailable_beat(prior: Option<Value>) -> Value {
+    let mut beat = prior
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({"schema":2,"at":0}));
+    beat["mux"] = mux_presence(false);
+    beat
+}
+
+/// Publish host mux discovery on scan failure while retaining agent freshness.
+pub async fn heartbeat_unavailable(
+    kv: &async_nats::jetstream::kv::Store,
+    host: &str,
+) -> Result<(), String> {
+    let prior = kv.get(beat_key(host)).await.map_err(|e| e.to_string())?;
+    let beat = unavailable_beat(prior.and_then(|v| serde_json::from_slice(&v).ok()));
+    kv.put(beat_key(host), beat.to_string().into())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Refresh a running v2 owner's presence without changing project records.

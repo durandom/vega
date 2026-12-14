@@ -21,7 +21,7 @@ pub fn is_hc(pane: &str) -> bool {
 /// Only unqualified IDs belong to the connected core. A local snapshot
 /// cannot prove closure of a terminal addressed on another machine.
 pub fn is_local_hc(pane: &str) -> bool {
-    TerminalId::parse(pane).is_some_and(|id| id.machine.is_none())
+    TerminalId::parse(pane).is_some_and(|id| id.backend == mux::Backend::Hc && id.machine.is_none())
 }
 
 /// Relay/registry projection of typed inventory. These are vega policy fields,
@@ -224,6 +224,13 @@ pub fn project_display_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::send_guard;
+
+    #[test]
+    fn rex_addresses_never_count_as_local_hc() {
+        assert!(super::is_local_hc("hc:t7"));
+        assert!(!super::is_local_hc("hc:io/t7"));
+        assert!(!super::is_local_hc("rex:block:12345678-1234-1234-1234-123456789abc"));
+    }
 
     #[test]
     fn unknown_terminals_take_a_line_only_when_the_caller_saw_an_empty_box() {

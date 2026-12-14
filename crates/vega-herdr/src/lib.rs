@@ -102,7 +102,7 @@ impl Failure {
         self.is_timeout()
             || matches!(
                 self.code.as_str(),
-                "hc_unavailable" | "hc_not_found" | "app_unavailable"
+                "hc_unavailable" | "hc_not_found" | "app_unavailable" | "mux_unavailable"
             )
     }
 

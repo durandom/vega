@@ -13,7 +13,7 @@ fn contract() {
             assert!(own.is_none());
         }
         if case == "restricted" {
-            assert_eq!(mux::current().err().unwrap().code, "usage");
+            assert_eq!(mux::current().err().unwrap().code, "rex_not_implemented");
         }
         return;
     }
@@ -168,10 +168,30 @@ fn contract() {
         .is_not_found());
 }
 
+fn hc_host_identity_contract() {
+    let mux = mux::current().unwrap();
+    // Equal labels on two owners remain distinct, full terminal identities.
+    let local = mux.resolve("worker", None).unwrap();
+    let remote = mux.resolve("worker", Some("io")).unwrap();
+    assert_eq!(local.name, remote.name);
+    assert_eq!(local.id.to_string(), "hc:t1");
+    assert_eq!(remote.id.to_string(), "hc:io/t7");
+    let ambiguous = mux.resolve("7", Some("io")).unwrap_err();
+    assert_eq!(ambiguous.code, "hc_ambiguous");
+    assert!(ambiguous.message.contains("io/t7") && ambiguous.message.contains("io/t17"));
+    assert!(mux
+        .resolve("worker", Some("offline"))
+        .unwrap_err()
+        .is_unavailable());
+}
+
 #[test]
 fn mux_trait_uses_the_hc_rpc_contract() {
     if env::var_os("VEGA_MUX_CONTRACT").is_some() {
         contract();
+        if env::var_os("VEGA_OWN_CASE").is_none() {
+            hc_host_identity_contract();
+        }
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -214,6 +234,10 @@ elif m=='terminal.run':
  else:assert 'timeout' not in p
  reply(dict(t,first_message={'sent':False}))
 elif m=='terminal.get':
+ if p['terminal'] in ('io/7','offline/worker'):
+  ambiguous=p['terminal']=='io/7'
+  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'message':'ambiguous terminal: io/t7, io/t17; use a full address' if ambiguous else 'owner unavailable','data':{'kind':'ambiguous' if ambiguous else 'unavailable'}}}));sys.exit()
+ if p['terminal']=='worker':reply(dict(t,address='t1'));sys.exit()
  if p['terminal']=='t98':time.sleep(5);sys.exit()
  if p['terminal']=='t99':
   print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'message':'no terminal t99','data':{'kind':'not_found'}}}));sys.exit()
@@ -254,7 +278,6 @@ else:raise Exception(m)
         .env("HOME", d.path())
         .env("XDG_CONFIG_HOME", d.path().join("config"))
         .env("XDG_STATE_HOME", d.path().join("state"))
-        .env("VEGA_MUX", "hc")
         .env("VEGA_MUX_CONTRACT", "1")
         .env("VEGA_MUX_LOG", &log)
         .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
@@ -266,6 +289,39 @@ else:raise Exception(m)
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    let config = d.path().join("config/vega");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("mux.toml"), "backend = \"hc\"\n").unwrap();
+    let explicit_log = d.path().join("explicit-requests");
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mux_trait_uses_the_hc_rpc_contract",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", d.path())
+        .env("XDG_CONFIG_HOME", d.path().join("config"))
+        .env("XDG_STATE_HOME", d.path().join("state"))
+        .env("VEGA_MUX_CONTRACT", "1")
+        .env("VEGA_MUX_LOG", &explicit_log)
+        .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "explicit hc: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sorted_requests = |path| {
+        let text = fs::read_to_string(path).unwrap();
+        text.lines()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(sorted_requests(&log), sorted_requests(&explicit_log));
+    fs::remove_file(config.join("mux.toml")).unwrap();
     for case in [
         "verified",
         "foreground",
@@ -289,6 +345,7 @@ else:raise Exception(m)
             .env("VEGA_OWN_CASE", case)
             .env("VEGA_OWN_PID", std::process::id().to_string())
             .env("HC_TERMINAL_ID", "t7")
+            .env("REX_BLOCK", "block:12345678-1234-1234-1234-123456789abc")
             .env("VEGA_MUX", if case == "restricted" { "rex" } else { "hc" })
             .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
             .output()
