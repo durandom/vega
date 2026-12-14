@@ -195,9 +195,22 @@ fn broker_path() -> Result<PathBuf, Failure> {
     Ok(state_dir()?.join(format!("post-relay-{}.broker", host())))
 }
 
+/// Last broker transition, available without reading a status file.
+static API_BROKER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn api_broker() -> String {
+    API_BROKER
+        .lock()
+        .map(|s| if s.is_empty() { "starting".into() } else { s.clone() })
+        .unwrap_or_else(|_| "unknown".into())
+}
+
 /// The running relay records its broker state for `relay status` and
 /// `vega_herdr::state::relay_local`: `connected` or `local (<why>)`.
 pub fn write_broker(state: &str) {
+    if let Ok(mut broker) = API_BROKER.lock() {
+        *broker = state.into();
+    }
     if let Ok(path) = broker_path() {
         let _ = fs::write(path, format!("{state}\n"));
     }

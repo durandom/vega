@@ -1,6 +1,6 @@
 # vegad API: one hub for many UIs and foreign plugins
 
-Status: approved by the Slayer on 2026-12-14 (vega-105f.16). Nothing here is built yet.
+Status: approved by the Slayer on 2026-12-14 (vega-105f.16). Step 2 is implemented by vega-105f.17.
 
 ## Goal
 
@@ -14,7 +14,7 @@ one way back.
 
 ## Today
 
-vegad has no local endpoint. A survey of the tree on 2026-12-14 found these flows between UI and vega:
+Before step 2, vegad had no local endpoint. A survey of the tree on 2026-12-14 found these flows between UI and vega:
 
 | Flow | Mechanism today | Size |
 |---|---|---|
@@ -132,9 +132,9 @@ looks the same to the UI as a host on hc.
 
 ### Lifecycle
 
-- vegad replaces itself on upgrade by `exec` with the same pid. It passes the listening socket on as it
-  passes the lock today, so the path never disappears. Connections drop; a client reconnects with backoff
-  and gets a snapshot.
+- vegad replaces itself on upgrade by `exec` with the same pid. It can pass the listening socket on as it
+  passes the lock today, or rebind it after exec (step 2 uses rebind). Connections drop; a client reconnects
+  with backoff and gets a snapshot.
 - vegad not running: a UI shows "vegad not running" and nothing else. It does not start vegad; the login
   service does (vega-105f.14).
 - `health` reports: version, uptime, broker state, mux state, age of the last inventory, last delivery, last
@@ -148,6 +148,47 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   not material.
 - At most one inventory event per 2 s per client; a heartbeat every 5 s.
 - A herdr-app mod has about 50 ms per render. A mod must not parse a large reply inside a render.
+
+## Step 2 implementation (vega-105f.17)
+
+- `plugins/post/src/api.rs` serves Unix clients on a separate thread and Tokio runtime. It starts before
+  identity startup completes, so health remains available while identity is quiesced and in local mode. A bind error
+  is logged and leaves the existing relay work running. `relay --once` does not start the endpoint.
+- `crates/vega-api` holds the protocol and the synchronous Unix client, without a mux or broker dependency.
+  `vega api` is built into the umbrella, rather than a new executable: it is pointless without vega
+  (the built-in rubric in `single-binary.md`). `vega api --help` and `vega help api` describe it.
+- All frames have a 1 MiB limit, excluding the newline. There are at most 32 connected clients. Excess
+  clients are disconnected. The first request must be `hello`; IDs are strings or numbers and params
+  must be objects (omitted means `{}`). Unknown fields are ignored. Invalid frames receive an error;
+  oversized or invalid UTF-8 frames then disconnect. Non-watch clients idle for 5 s are disconnected.
+  Partial frames have a 5 s deadline. Each write has a 1 s deadline. Client connects and writes have
+  2 s deadlines; complete reads have a 7 s deadline. No client I/O runs on a vegad loop.
+- `hello` returns `{version, schema: 1, methods}`. Only `hello`, `health`, `inventory.get` and
+  `inventory.watch` are implemented. Error replies include `code`, `message` and `hint`.
+- `health` returns `{version, uptime_ms, broker, mux, inventory_age_ms, last_loop_at_ms, last_loop_ms}`.
+  Uptime is since this API image started. Missing observations are null; mux is `connected` or
+  `unavailable`. Inventory age measures the producer's last successful observation, not the age of an
+  unchanged snapshot file. Loop time is the last completed loop's duration; its timestamp does not
+  advance from sidebar work. Last delivery is deferred to a later API step.
+- The existing inventory producer shares its last published snapshot in memory. It still writes
+  `inventory.json` and `inventory.rev` with the same material-change logic and cadence. No reader starts
+  another producer. `inventory.get` returns that snapshot (`schema`, `at`, `rev`, `stream`, `terminals`).
+  Before its first publication these methods return `inventory_unavailable`. The subscription reply is
+  `{sub: 1, snapshot: <snapshot>}`. There is one inventory subscription per connection; subscribing again
+  replaces it. Changes send `inventory.changed` with the full latest snapshot in `data`, coalesced at
+  most once per 2 s after the initial reply. After 5 s without an event, `heartbeat` sends `{rev, at}`.
+  Both use the same event spacing. Oversized snapshots return `response_too_large` on calls or drop a
+  watch connection on events. The file projection remains available.
+- `vega api call` prints the method result. `watch` prints the subscription reply and then events as JSON
+  lines. It reconnects with 100 ms to 5 s backoff after an established subscription drops, performs hello
+  again, and prints a fresh snapshot. Initial connection or subscription errors exit 1. Neither starts
+  vegad. Invalid CLI arguments exit 2 with a JSON error on stdout.
+- Rebind is the implemented upgrade path. The listener and clients retain close-on-exec. After exec,
+  the new image holds the inherited relay lock, checks that the old socket refuses connections, removes
+  that stale socket, and binds again. The path is unavailable during startup. A live listener, a foreign
+  socket, a symlink or a regular file is never replaced. Reconnecting watches receive a fresh snapshot.
+- Windows has no endpoint yet; `vega api` returns `unsupported`. Named pipes and native inventory/health
+  integration are follow-up vega-105f.30. Existing native relay behavior is unchanged.
 
 ## Migration
 
@@ -177,8 +218,8 @@ The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
 
 - Whether a herdr-app mod can open a socket or read a long-running process line by line.
 - What `watchFolder` uses on Windows, and the non-Unix branch of `herdr_app::reachable()`.
-- Passing a listening socket across the `exec` on upgrade; the lock fd is passed today, the socket is not
-  tried.
+- Passing a listening socket across exec is not used. Step 2 tests rebind and reconnect with the real
+  service lock and self-exec function in scratch XDG directories.
 - The cost of `project.overview` inside vegad: today each part is a separate command with its own cache.
 
 ## Decisions

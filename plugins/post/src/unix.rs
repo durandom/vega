@@ -18,6 +18,7 @@ include!("client_common.rs");
 // nkey permissions simple: a machine may publish only `vega.inbox.*.*.<self>`
 // and may only touch the JetStream API of `VEGA_INBOX_<self>`.
 
+mod api;
 mod agents;
 mod archive;
 mod auth;
@@ -1388,12 +1389,24 @@ fn relay(once: bool, wait: bool) -> Result<(), Failure> {
     upgrade.write_state();
     let host = self::host();
     runtime()?.block_on(async {
+        let published = vega_herdr::mux::inventory::Published::default();
+        let _api = if once {
+            None
+        } else {
+            match api::start(published.clone()) {
+                Ok(server) => Some(server),
+                Err(error) => {
+                    log(&format!("API unavailable: {error}"));
+                    None
+                }
+            }
+        };
         // Keep the daemon (and its lock/handoff) alive through a failed
         // cutover. No project worker or publisher exists until startup passes.
         let mut carry = Carry::from_handoff();
         wait_for_identity(&lock, &mut upgrade, &carry).await;
         let mut jobs = Jobs::spawn(once);
-        let _inventory = (!once).then(vega_herdr::mux::inventory::start);
+        let _inventory = (!once).then(|| vega_herdr::mux::inventory::start_shared(published.clone()));
         loop {
             let (tx, reconnected) = mpsc::unbounded_channel();
             match outage::bounded("connect", connect("relay", Some(tx))).await {

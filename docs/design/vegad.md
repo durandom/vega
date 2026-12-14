@@ -157,6 +157,15 @@ Jobs, all in one process:
    reads the KV view, or the local view with an explicit "broker unreachable" line.
 6. **Show the human.** Mail counts as herdr sidebar tokens; zero agent tokens.
 
+## Local API (vega-105f.17)
+
+Unix vegad also serves `hello`, `health`, `inventory.get` and `inventory.watch` on a private local
+socket. The API reads the existing inventory producer's published view; the snapshot files and
+all current callers stay as they are. `vega api call|watch` is an additive client. After self-exec
+vegad rebinds the socket and watches reconnect for a fresh snapshot. See
+[vegad API](vegad-api.md#step-2-implementation-vega-105f17) for framing, limits, lifecycle and the
+Windows named-pipe follow-up.
+
 ## Message model
 
 - `vega mux send` becomes post plus vegad delivery. The direct paste stays as `--now` and as the

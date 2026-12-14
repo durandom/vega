@@ -1,7 +1,9 @@
 //! `vega` umbrella CLI (git plugin model).
 //!
-//! `vega <name> args…` replaces itself with `vega-<name> args…` found on PATH.
+//! `vega api` is built in; other names run `vega-<name>` found on PATH.
 //! Bare `vega` lists the plugins it can find.
+
+mod api;
 
 use std::env;
 #[cfg(unix)]
@@ -11,7 +13,7 @@ use std::process::{Command, ExitCode};
 use vega_plugin::{find_on_path, plugins, PREFIX};
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
     let Some(name) = args.next() else {
         return home();
     };
@@ -22,6 +24,15 @@ fn main() -> ExitCode {
             println!("{}", vega_build::version_line!());
             return ExitCode::SUCCESS;
         }
+        "help" if args.peek().is_some_and(|s| s == "api") => {
+            args.next();
+            return api::run(
+                std::iter::once(std::ffi::OsString::from("help"))
+                    .chain(args)
+                    .collect(),
+            );
+        }
+        "api" => return api::run(args.collect()),
         "-h" | "--help" | "help" => return home(),
         "--skill" => {
             // Removed without alias: each plugin has its own guide behind `vega skills`.
@@ -77,13 +88,10 @@ fn main() -> ExitCode {
 }
 
 fn home() -> ExitCode {
-    let plugins = plugins();
+    let mut plugins = plugins();
+    plugins.insert("api".into());
     println!("bin: {}", collapse_home(env::current_exe().ok()));
-    println!("description: Vega: CLI for agent tools; `vega <name>` runs `vega-<name>`");
-    if plugins.is_empty() {
-        println!("plugins: 0 found on PATH");
-        return ExitCode::SUCCESS;
-    }
+    println!("description: Vega: agent tools; built-in api and `vega-<name>` on PATH");
     println!("plugins[{}]:", plugins.len());
     for p in &plugins {
         println!("  {p}");

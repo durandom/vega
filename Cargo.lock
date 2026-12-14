@@ -2836,10 +2836,23 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "vega"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "serde_json",
  "tempfile",
+ "vega-api",
  "vega-build",
  "vega-herdr",
  "vega-plugin",
+]
+
+[[package]]
+name = "vega-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
 ]
 
 [[package]]
@@ -3125,11 +3138,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
  "time",
  "tokio",
+ "tokio-util",
  "toml_edit",
  "ureq",
+ "vega-api",
  "vega-bd-sync",
  "vega-build",
  "vega-ci-watch",

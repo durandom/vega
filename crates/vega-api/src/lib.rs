@@ -1,0 +1,127 @@
+//! JSON-lines contract and bounded client for the local vegad endpoint.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub const SCHEMA: u32 = 1;
+pub const MAX_LINE: usize = 1024 * 1024;
+pub const METHODS: &[&str] = &["hello", "health", "inventory.get", "inventory.watch"];
+
+pub fn endpoint() -> std::io::Result<PathBuf> {
+    endpoint_from(
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn endpoint_from(
+    runtime: Option<std::ffi::OsString>,
+    state: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> std::io::Result<PathBuf> {
+    let nonempty =
+        |value: Option<std::ffi::OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let root = nonempty(runtime)
+        .or_else(|| nonempty(state))
+        .or_else(|| nonempty(home).map(|p| p.join(".local/state")))
+        .ok_or_else(|| std::io::Error::other("set HOME or XDG_STATE_HOME"))?;
+    Ok(root.join("vega/vegad.sock"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub id: Value,
+    pub method: String,
+    #[serde(default = "empty_params")]
+    pub params: Value,
+}
+fn empty_params() -> Value {
+    serde_json::json!({})
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+    pub hint: String,
+}
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}; {}", self.code, self.message, self.hint)
+    }
+}
+impl std::error::Error for ApiError {}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Reply {
+    Success { id: Value, result: Value },
+    Error { id: Value, error: ApiError },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub event: String,
+    pub sub: u64,
+    pub data: Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Hello {
+    pub version: String,
+    pub schema: u32,
+    pub methods: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub version: String,
+    pub uptime_ms: u64,
+    pub broker: String,
+    pub mux: String,
+    pub inventory_age_ms: Option<u64>,
+    pub last_loop_at_ms: Option<u64>,
+    pub last_loop_ms: Option<u64>,
+}
+
+#[cfg(unix)]
+mod client;
+#[cfg(unix)]
+pub use client::Client;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_prefers_runtime_then_state_then_home_and_ignores_empty_vars() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("run");
+        let state = root.path().join("state");
+        let home = root.path().join("home");
+        assert_eq!(
+            endpoint_from(
+                Some(runtime.clone().into()),
+                Some(state.clone().into()),
+                Some(home.clone().into())
+            )
+            .unwrap(),
+            runtime.join("vega/vegad.sock")
+        );
+        assert_eq!(
+            endpoint_from(
+                Some("".into()),
+                Some(state.clone().into()),
+                Some(home.clone().into())
+            )
+            .unwrap(),
+            state.join("vega/vegad.sock")
+        );
+        assert_eq!(
+            endpoint_from(None, Some("".into()), Some(home.clone().into())).unwrap(),
+            home.join(".local/state/vega/vegad.sock")
+        );
+        assert!(endpoint_from(None, None, None).is_err());
+    }
+}

@@ -9,6 +9,7 @@ struct Monitor {
     written: Option<Instant>,
     log_at: Option<Instant>,
     suppressed: u64,
+    last_loop: Option<(u64, u64)>,
 }
 
 const LOG_EVERY: Duration = Duration::from_secs(600);
@@ -41,6 +42,9 @@ impl Monitor {
         at: i64,
         path: Option<&std::path::Path>,
     ) {
+        if matches!(step, "loop" | "local loop") {
+            self.last_loop = Some((at as u64 * 1000, took.as_millis() as u64));
+        }
         self.health
             .observe(step, took.as_millis() as u64, budget.as_millis() as u64);
         // Only the completed loop stamps evidence. A busy worker cannot make a stuck loop look healthy.
@@ -72,6 +76,11 @@ impl Monitor {
     }
 }
 
+pub fn api_health() -> (Option<u64>, Option<u64>) {
+    let last = monitor().lock().ok().and_then(|m| m.last_loop);
+    (last.map(|v| v.0), last.map(|v| v.1))
+}
+
 pub fn slow_log(line: &str) -> Option<String> {
     monitor().lock().ok()?.slow_log(line, Instant::now())
 }
@@ -90,8 +99,10 @@ mod tests {
         let read = || serde_json::from_slice::<Health>(&std::fs::read(&path).unwrap()).unwrap();
         m.observe("sidebar", slow, budget, start, 100, Some(&path));
         assert!(!path.exists());
+        assert!(m.last_loop.is_none());
         m.observe("loop", slow, budget, start, 100, Some(&path));
         assert_eq!(read().at, 100);
+        assert_eq!(m.last_loop, Some((100_000, 6_000)));
         m.observe(
             "loop",
             slow,
@@ -119,6 +130,7 @@ mod tests {
             Some(&path),
         );
         assert_eq!(read().at, 116);
+        assert_eq!(m.last_loop, Some((116_000, 6_000)));
         assert!(vega_herdr::daemon_health::render(Some(&read()), 300).contains("unknown"));
         m.observe(
             "loop",

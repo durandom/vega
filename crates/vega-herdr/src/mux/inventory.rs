@@ -7,7 +7,7 @@ use std::{
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{mpsc, Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -24,6 +24,36 @@ pub struct Snapshot {
     pub rev: String,
     pub stream: Option<PathBuf>,
     pub terminals: Vec<Terminal>,
+}
+
+/// The one producer shares its last published view with local API readers.
+#[derive(Clone, Default)]
+pub struct Published(Arc<RwLock<Publication>>);
+
+#[derive(Clone, Default)]
+pub struct Publication {
+    pub snapshot: Option<Arc<Snapshot>>,
+    pub observed: Option<Instant>,
+    pub connected: bool,
+}
+
+impl Published {
+    pub fn read(&self) -> Publication {
+        self.0.read().expect("inventory publication").clone()
+    }
+
+    fn observe(&self, connected: bool) {
+        let mut p = self.0.write().expect("inventory publication");
+        p.connected = connected;
+        if connected {
+            p.observed = Some(Instant::now());
+        }
+    }
+
+    /// Replaces the view from the inventory producer; never performs client I/O.
+    pub fn publish(&self, view: Snapshot) {
+        self.0.write().expect("inventory publication").snapshot = Some(Arc::new(view));
+    }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -102,6 +132,7 @@ struct Inventory(BTreeMap<TerminalId, Terminal>, bool);
 /// every MIN_WRITE_GAP, with a cheap revision heartbeat in between.
 #[derive(Default)]
 struct Writer {
+    shared: Published,
     published: Option<u64>,
     last_write: Option<Instant>,
     last_beat: Option<Instant>,
@@ -120,11 +151,13 @@ impl Writer {
             // Never publish a partial inventory before the first snapshot.
             return MIN_WRITE_GAP;
         }
+        self.shared.observe(true);
         let terminals = inventory.terminals();
         let key = material_key(&terminals);
         match self.due(key, now) {
             Some(d) if d.is_zero() => {
-                if publish(path, terminals, key).is_ok() {
+                if let Ok(view) = publish(path, terminals, key) {
+                    self.shared.publish(view);
                     self.published = Some(key);
                     self.last_write = Some(now);
                     self.last_beat = Some(now);
@@ -152,7 +185,7 @@ fn publish(
     path: &Path,
     terminals: Vec<Terminal>,
     key: u64,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Snapshot, Box<dyn std::error::Error>> {
     let view = Snapshot {
         schema: 1,
         at: now_ms(),
@@ -165,7 +198,7 @@ fn publish(
     fs::write(&tmp, serde_json::to_vec(&view)?)?;
     platform::replace(&tmp, path)?;
     write_rev(path, key)?;
-    Ok(())
+    Ok(view)
 }
 
 fn write_rev(inventory: &Path, rev: u64) -> std::io::Result<()> {
@@ -207,11 +240,18 @@ impl Inventory {
 
 /// The relay owns this lifetime. No UI detection or native_sidebar policy lives here.
 pub fn start() -> mpsc::Sender<()> {
+    start_shared(Published::default())
+}
+
+pub fn start_shared(shared: Published) -> mpsc::Sender<()> {
     let (lifetime, stop) = mpsc::channel();
     std::thread::spawn(move || {
         let Some(path) = path() else { return };
         let mut inventory = Inventory::default();
-        let mut writer = Writer::default();
+        let mut writer = Writer {
+            shared: shared.clone(),
+            ..Default::default()
+        };
         loop {
             if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
                 break;
@@ -237,6 +277,7 @@ pub fn start() -> mpsc::Sender<()> {
                     wait = writer.tick(&inventory, &path, Instant::now());
                 }
             }
+            shared.observe(false);
             // A disconnected stream cannot keep stale terminals alive forever. Retry
             // through list and reconnect; transport calls are bounded by the relay.
             if let Ok(ts) = mux.list() {
@@ -347,11 +388,21 @@ mod tests {
         let r: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&rev).unwrap()).unwrap();
         assert_eq!(v["rev"], r["rev"]);
+        assert_eq!(
+            serde_json::to_value(&*writer.shared.read().snapshot.unwrap()).unwrap(),
+            v
+        );
+        assert!(writer.shared.read().connected);
+        assert!(writer.shared.read().observed.is_some());
 
         // A spinner frame is no write, even after the gap.
         inventory.apply(Event::Changed(titled("t1", "⠼ Fix the build")));
         writer.tick(&inventory, &path, t0 + Duration::from_secs(3));
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            serde_json::to_value(&*writer.shared.read().snapshot.unwrap()).unwrap(),
+            v
+        );
 
         // A material change waits for the gap, then is written once.
         let t1 = t0 + Duration::from_secs(3);
