@@ -407,6 +407,7 @@ enum RelayAction {
 const SKILL: &str = include_str!("../SKILL.md");
 
 fn main() -> ExitCode {
+    let running_image = service::RunningImage::capture();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp) => {
@@ -516,7 +517,7 @@ fn main() -> ExitCode {
         }) => notes::run(action.as_deref(), &upto, json, all),
         Some(Cmd::Relay { action, once, wait }) => match action {
             Some(RelayAction::Check { json }) => return health::run(json),
-            None => relay(once, wait),
+            None => relay(once, wait, running_image),
             Some(RelayAction::Start | RelayAction::Ensure) => service::start(),
             Some(RelayAction::Stop) => service::stop(),
             Some(RelayAction::Install) => service::install(),
@@ -1377,7 +1378,7 @@ fn pointer(count: u64) -> String {
     format!("[vega-post] {what} for you. Run: {} inbox", cmd())
 }
 
-fn relay(once: bool, wait: bool) -> Result<(), Failure> {
+fn relay(once: bool, wait: bool, running_image: service::RunningImage) -> Result<(), Failure> {
     // Held until the relay exits: a second relay would double every pointer.
     let lock = service::lock(wait)?;
     enter_daemon();
@@ -1390,7 +1391,7 @@ fn relay(once: bool, wait: bool) -> Result<(), Failure> {
         )
     })?;
     // The binary this image runs; a replaced one is exec'd in place.
-    let mut upgrade = service::Upgrade::new();
+    let mut upgrade = service::Upgrade::new(running_image);
     upgrade.write_state();
     let host = self::host();
     // Drop the runtime (and any cancelled API task) before the relay lock.

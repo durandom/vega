@@ -25,8 +25,8 @@ if [ "$got" != "$repo" ]; then
 	echo "install-cli.test: cargo ran in $got, want $repo" >&2
 	exit 1
 fi
-# Retired dispatch entries disappear, including dangling links; unrelated
-# commands and host-owned legacy config survive. Cleanup is idempotent.
+# The compatibility cleanup cannot infer ownership from a name.
+# Regular files, dangling human links and host configuration survive repeated calls.
 for dir in "$tmp/home/.local/bin" "$tmp/home/.local/share/vega/shims/bin"; do
     mkdir -p "$dir"
     touch "$dir/vega-mux"
@@ -44,11 +44,13 @@ HOME="$tmp/home" sh "$repo/scripts/cleanup-retired-tui.sh"
 HOME="$tmp/home" sh "$repo/scripts/cleanup-retired-tui.sh"
 for dir in "$tmp/home/.local/bin" "$tmp/home/.local/share/vega/shims/bin"; do
     for plugin in board open; do
-        test ! -e "$dir/vega-$plugin"
-        test ! -L "$dir/vega-$plugin"
+        case $plugin in
+            board) test -f "$dir/vega-$plugin" ;;
+            open) test -L "$dir/vega-$plugin" ;;
+        esac
     done
     test -f "$dir/vega-mux"
 done
-test ! -e "$tmp/home/.local/share/vega/shims/bin/herdr"
+test -f "$tmp/home/.local/share/vega/shims/bin/herdr"
 test "$(cat "$tmp/home/.config/herdr/config.toml")" = host-owned
 echo "install-cli.test: ok"

@@ -173,3 +173,63 @@ fn recursive_override_wrapper_is_bounded_and_unknown_alias_cannot_rediscover_its
         .unwrap();
     assert_eq!(stdout(&out), "real foreign\n");
 }
+
+#[test]
+fn invalid_xdg_config_ignores_checkout_files_and_relative_config_override_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let checkout = root.path().join("checkout");
+    fs::create_dir_all(home.join(".config/vega")).unwrap();
+    fixture(&home, "vega-external", "echo foreign");
+    fixture(&home, "configured", "echo home-config");
+    fixture(&home, "checkout-chosen", "echo checkout-config");
+    fs::write(
+        home.join(".config/vega/plugins.toml"),
+        format!(
+            "[plugins.overrides]\nexternal = {:?}\n",
+            home.join("configured")
+        ),
+    )
+    .unwrap();
+    for value in ["", "config"] {
+        fs::create_dir_all(checkout.join(value).join("vega")).unwrap();
+        fs::write(
+            checkout.join(value).join("vega/plugins.toml"),
+            format!(
+                "[plugins.overrides]\nexternal = {:?}\n",
+                home.join("checkout-chosen")
+            ),
+        )
+        .unwrap();
+        let out = cmd(&home)
+            .current_dir(&checkout)
+            .env("XDG_CONFIG_HOME", value)
+            .arg("external")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(stdout(&out), "home-config\n");
+    }
+    fs::write(
+        home.join(".config/vega/plugins.toml"),
+        "[plugins.overrides]\nexternal = './checkout-chosen'\n",
+    )
+    .unwrap();
+    let out = cmd(&home)
+        .current_dir(&checkout)
+        .env("XDG_CONFIG_HOME", "")
+        .arg("external")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("use an absolute executable"));
+    // Invalid HOME cannot turn a checkout's .config into user configuration.
+    let out = cmd(&home)
+        .current_dir(&checkout)
+        .env("HOME", ".")
+        .env("XDG_CONFIG_HOME", "")
+        .arg("external")
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "foreign\n");
+}

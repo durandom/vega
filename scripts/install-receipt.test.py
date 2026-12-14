@@ -116,6 +116,17 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(records[str(wrapper)]["kind"], "executable")
         self.assertEqual(records[str(extension / "extension.js")]["kind"], "editor-extension")
 
+    def test_invalid_xdg_bases_use_home_defaults(self):
+        for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
+            self.env["XDG_" + kind + "_HOME"] = "relative" if kind in ("CONFIG", "DATA") else ""
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipt = self.home / ".local/state/vega/install-receipt.json"
+        self.assertTrue(receipt.is_file())
+        self.assertTrue((self.home / ".local/share/vega/install/current").is_symlink())
+        self.assertTrue((self.home / ".config/direnv/lib/vega.sh").is_file())
+        self.assertFalse((self.scratch / "relative").exists())
+
     def test_no_python_preserves_install_and_health_status(self):
         (self.tools / "python3").unlink()
         result = self.install()

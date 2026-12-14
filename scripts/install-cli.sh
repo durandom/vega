@@ -20,6 +20,15 @@ export CARGO_TARGET_DIR="$root/target"
 # the git shim is the push gate (docs/design/gate.md), the bd shim sets a
 # per-worktree BEADS_ACTOR (docs/design/beads-sync.md).
 # VEGA_INSTALL_EXTRA adds optional packages.
+case ${HOME:-} in
+    /*) ;;
+    *) echo "install-cli: HOME must be absolute" >&2; exit 1 ;;
+esac
+# XDG ignores empty and relative base directories; never write into the cwd.
+for key in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME; do
+    eval 'value=${'"$key"'-}'
+    case $value in /*) ;; *) unset "$key" ;; esac
+done
 bins="$HOME/.local/bin"
 shims="$HOME/.local/share/vega/shims/bin"
 pkgs="vega vega-service vega-mux vega-post vega-history vega-notify vega-deploy vega-skills

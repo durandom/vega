@@ -150,7 +150,7 @@ Keep all former public entry names initially, including `vega-project`, `vega-wi
 
 For an existing flat install, first stage a complete working old generation and seed a receipt. Convert each verified managed path to an indirection still selecting the same old program. Only then switch the generation. Update the install record atomically after publication. Journal the previous pointer and pending receipt so a retry can finish or roll back after an interruption. Keep state formats readable by the previous generation. Roll back by restoring the pointer and receipt under the same lock. Read the selected manifest to choose the old worker path and argv, then let a running worker hand off. Never overwrite the bytes of a mapped executable.
 
-Record managed names, target identities/digests, prefix and commit. Replace or retire only a proven owned file/link in that prefix. For older installs without receipts, use matching Cargo install metadata or an exact artifact match to the recorded revision. Leave an unidentifiable file alone and report its path. If it occupies a required compatibility path, leave the old generation active until ownership is resolved. No wildcard deletion on PATH. Carry forward existing retirements (`vega-skill`, `vega-board`, `vega-open`, old `herdr` shim) for proven legacy artifacts. For retired binaries also exclude known managed artifacts from discovery. Unrelated third-party plugins keep working.
+Record managed names, target identities/digests, prefix and commit. Replace or retire only a proven owned file/link in that prefix. Without a matching receipt, require exact new-artifact bytes or a bounded identity probe of a regular public executable of that vega name. Historical Cargo metadata alone is insufficient; never follow a human symlink for the probe. Leave an unidentifiable file alone and report its path and reason. If it occupies a required compatibility path, leave the old generation active until ownership is resolved. No wildcard deletion on PATH. Carry forward existing retirements (`vega-skill`, `vega-board`, `vega-open`, old `herdr` shim) for proven legacy artifacts. For retired binaries also exclude known managed artifacts from discovery. Unrelated third-party plugins keep working.
 
 `vega upgrade` retains the install-record checkout, clean-tree and fast-forward checks, deploy-managed refusal and existing ancillary steps. Build and verify before activation. Run onboard using the published path so it reports the new changelog. Keep local-only plugin overrides out of deployment evidence and generation selection. [Upgrade flow](upgrade.md)
 
@@ -325,6 +325,8 @@ after:
   selections/<selection-id>/shims/git -> .../generations/<build-id>/shims/git
 ```
 
+Only absolute, nonempty XDG base directories are accepted; invalid values use
+the defaults under an absolute HOME. Developer override paths must be absolute.
 `XDG_DATA_HOME` relocates `vega/install`; public executable and shim paths stay
 fixed. The prefix lock stays under `~/.local/share/vega` even with custom XDG,
 so installers with different environments serialize changes to the same prefix.
@@ -352,7 +354,11 @@ approved during implementation: pre-step-2 daemons use canonical `current_exe` a
 would watch an immutable generation forever if rollback launched them through a
 symlink. Keeping the public inode path preserves their watcher in both directions.
 Receipts must match the existing hash/link target. Pre-receipt installs can use
-Cargo's exact installed-bin list or an exact match to the new artifact. An
+an exact match to the new artifact, or a regular public executable identifying
+itself as that exact vega name with a one-second, 4 KiB --version probe in scratch
+HOME/XDG. The probe opens without following links and executes a private snapshot.
+Cargo's historical package/bin list never proves ownership of present bytes.
+Shims forwarding version to another tool need receipts or an exact artifact match. An
 unidentifiable or changed file blocks publication and is preserved. Retired
 `vega-skill`, `vega-board`, `vega-open` and the old herdr shim are removed only
 with matching ownership evidence; unproven paths are left and reported.
@@ -393,13 +399,22 @@ and executables through the stable links; it does not flatten paths again. This
 is a deliberate refinement of proposed bead 2: flattening would discard the
 indirection needed for future mixed generations. If the restored umbrella predates
 `vega install`, use the saved newer `generations/<id>/vega install ...` or reinstall
-to administer generations again. A repeated one-name rollback swaps that name's
+to administer generations again. Installed help also gives a manual rescue without
+any vega binary: select an intact selections/<id> with current, restore public
+links through current, and replace the regular vega-post from that receipt's
+artifact (hard link or copy). Keep the journal for later reconciliation; manual
+rescue does not restore install.json. A repeated one-name rollback swaps that name's
 current and predecessor; full rollback swaps whole-install snapshots.
 
 The legacy daemon watches exactly its historical path on a flat host. In a
 generation it keeps watching `~/.local/bin/vega-post`, records its immutable running image
 separately, and re-execs the stable entry after the existing quiet/settle checks.
-The image ID is captured before following installation paths. Detached start and newly generated login
+The image identity and watch baseline are captured at process start, before
+command parsing or any daemon-lock wait, and carried into the watcher. Linux
+uses the mapped /proc/self/exe inode. Platforms with only pathname evidence mark
+it uncertain and defer generation collection, keeping both image candidates.
+A replacement during the lock wait still differs from the startup watch baseline.
+Detached start and newly generated login
 units use the stable entry too. Existing units already pin that public flat path:
 **no service-unit reinstall is needed**. Tests use an actual exec with the lock FD,
 same PID and a queued pointer surviving even after the old image file is removed.
@@ -417,8 +432,10 @@ config, skills, editor extensions and state-schema changes are not transactional
 with the executable switch and are not undone by rollback. A busy daemon can run
 older code indefinitely while CLI commands use the new build. The unchanged health
 check can return nonzero while that version difference is pending. Unidentified
-files on older hosts require ownership review before upgrading. Pre-receipt Cargo
-evidence has no historical digest to detect later manual changes. External code that
+files on older hosts require ownership review before upgrading. Pre-receipt files
+that cannot identify themselves, including forwarding shims, need a matching receipt
+or an exact new-artifact match. Unproven human links stay; required-name collisions
+stop before publication. External code that
 canonicalizes a public executable can cache a generation path and must not assume
 that path lives forever. Changing HOME/XDG changes installation identity. No
 Windows generation layout ships in this step; its native installer stays intact.
