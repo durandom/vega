@@ -38,6 +38,7 @@ mod history;
 mod history_otlp;
 mod human;
 mod hygiene;
+mod health;
 mod identity;
 mod identity_mappings;
 mod janitor;
@@ -282,7 +283,7 @@ enum Cmd {
     /// Watch this machine's inboxes and type a pointer into each target pane
     #[command(
         args_conflicts_with_subcommands = true,
-        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: hc event stream, else `terminal.list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe herdr-app mod (locally and on hc machines) starts it. It outlives the UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs (the app mod does this)\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay install        # once per machine: pinned env\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
+        after_help = "Types one pointer for all pending mail while the target is idle, done or working, behind the input draft guard; blocked or unknown targets wait. `send --now` is urgent.\nAgent status: hc event stream, else `terminal.list` polling; `relay status` shows the mode.\nOne relay per host: a lock (~/.local/state/vega/post-relay-<host>.lock) stops a second one.\nThe herdr-app mod (locally and on hc machines) starts it. It outlives the UI and self-upgrades.\n\nExamples:\n  vega post relay start          # start vegad detached unless it runs (the app mod does this)\n  vega post relay status         # running or not, pid, version, binary current/stale, last log lines\n  vega post relay check          # bounded read-only health checks, nonzero on failure\n  vega post relay install        # once per machine: pinned env\n  vega post relay                # foreground; fails if a relay already runs\n  vega post relay --once         # notify pending mail now (ignores agent status), then exit"
     )]
     Relay {
         /// Notify pending mail now, whatever the agent status, then exit
@@ -365,6 +366,13 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum RelayAction {
+    /// Check vegad, installed version, broker state, mux read and inventory heartbeat
+    #[command(after_help = include_str!("../help/relay-check.md"))]
+    Check {
+        /// One JSON report, including each named check and any omitted probes
+        #[arg(long)]
+        json: bool,
+    },
     /// Start vegad detached unless a relay runs (idempotent; the app mod calls it)
     #[command(
         after_help = "vegad runs in its own session, outlives the app and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables and agent shims, plus ~/.local/state/vega/vegad.env (`relay install`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
@@ -415,11 +423,14 @@ fn main() -> ExitCode {
             ));
             let mut cmd = Cli::command();
             cmd.build();
-            let sub = env::args().nth(1).filter(|a| !a.starts_with('-'));
-            let help = match sub.as_deref().and_then(|s| cmd.find_subcommand_mut(s)) {
-                Some(sc) => sc.render_help(),
-                None => cmd.render_help(),
-            };
+            let mut scope = &mut cmd;
+            for name in env::args().skip(1) {
+                if scope.find_subcommand(&name).is_none() {
+                    break;
+                }
+                scope = scope.find_subcommand_mut(&name).expect("known subcommand");
+            }
+            let help = scope.render_help();
             print!("{help}");
             return ExitCode::from(2);
         }
@@ -498,6 +509,7 @@ fn main() -> ExitCode {
             all,
         }) => notes::run(action.as_deref(), &upto, json, all),
         Some(Cmd::Relay { action, once, wait }) => match action {
+            Some(RelayAction::Check { json }) => return health::run(json),
             None => relay(once, wait),
             Some(RelayAction::Start | RelayAction::Ensure) => service::start(),
             Some(RelayAction::Stop) => service::stop(),

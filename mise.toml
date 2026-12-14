@@ -32,6 +32,7 @@ run = [
   "sh githooks/wt-guard.test.sh",
   "sh shims/activate.test.sh",
   "sh scripts/vegad-refresh.test.sh",
+  "sh scripts/vegad-health.test.sh",
   "sh scripts/readmes.test.sh",
   "sh scripts/inline-md.test.sh",
   "python3 scripts/rustc-wrapper.test.py",
@@ -73,6 +74,8 @@ run = [
   "sh scripts/install-vscode-ext.sh",
   # Toolbox hosts: new hc terminals enter the toolbox with HC_* intact. Skips elsewhere.
   "sh scripts/install-hc-toolbox-shell.sh",
+  # Last: surface failures after all workstation install steps as well.
+  "sh scripts/vegad-health.sh",
 ]
 
 [tasks.install-dcg]

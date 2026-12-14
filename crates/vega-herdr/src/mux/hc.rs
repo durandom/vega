@@ -224,7 +224,10 @@ impl Mux for Hc {
             .collect()
     }
     fn list(&self) -> Result<Vec<Terminal>, Failure> {
-        let v = crate::hc::terminal_list()?;
+        self.list_within(crate::DAEMON_CALL_TIMEOUT)
+    }
+    fn list_within(&self, timeout: Duration) -> Result<Vec<Terminal>, Failure> {
+        let v = crate::hc::rpc("terminal.list", json!({}), timeout)?;
         v["terminals"]
             .as_array()
             .ok_or_else(|| bad("terminal.list has no terminals array"))?

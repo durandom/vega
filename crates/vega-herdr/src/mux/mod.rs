@@ -257,6 +257,10 @@ pub trait Mux {
     fn own(&self) -> Result<Option<TerminalId>, Failure>;
     fn machines(&self) -> Result<Vec<Machine>, Failure>;
     fn list(&self) -> Result<Vec<Terminal>, Failure>;
+    /// A bounded inventory read for health probes.
+    fn list_within(&self, _timeout: Duration) -> Result<Vec<Terminal>, Failure> {
+        self.list()
+    }
     /// Cleanup callers must not silently omit an unrecognized live row.
     /// Known retired backend records may still be discarded by the adapter.
     fn list_for_cleanup(&self) -> Result<Vec<Terminal>, Failure> {

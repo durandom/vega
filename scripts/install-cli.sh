@@ -143,3 +143,6 @@ mv "$state/install.json.tmp" "$state/install.json"
 # restarted; one that is not running stays stopped.
 "$root/scripts/vegad-refresh.sh" "$HOME/.local/bin/vega-post" ||
 	echo "warning: vegad restart did not complete; see \`vega post relay status\`" >&2
+
+# Also used by deploy and upgrade: never hide an unhealthy host after landing.
+sh "$root/scripts/vegad-health.sh" "$HOME/.local/bin/vega-post"
