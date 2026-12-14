@@ -1,49 +1,37 @@
 ---
 name: vega-mux
-description: Lists, inspects, messages and spawns other coding agents in hc terminals, across saved machines. Use when asked to ask, tell, delegate to, hand over to or check with another agent, session or pane, to start a new agent or worktree agent, or when a message ends with a [vega-mux] footer.
+description: Lists, inspects, messages and spawns coding agents in hc or Rex terminals. Use when asked to contact, delegate to, inspect or start another agent, session or pane, or when a message ends with a [vega-mux] footer.
 ---
 
 # vega mux
 
-- Mux: `~/.config/vega/mux.toml` (`XDG_CONFIG_HOME` honored), `backend="hc"` or `"rex"`.
-  Missing file: hc. Rex operations: not implemented. `VEGA_MUX`: isolated tests;
-  must match the declaration.
-- `vega mux [--all]` lists agents in your hc space.
-  Targets: a name, `t7`, `hc:t7` or `hc:machine/t7`.
-- `live --json [--machine <host>]`: cleanup inventory, shells included.
-  Errors: non-zero/empty stdout. Null cwd: retain. `live --help`.
-- `ls --json`: terminals and snapshot path; `run --json`/`kill` manage programs.
-- `vega mux show <target>`: status, parent, bead, tier/model/effort/reason and output.
-  `transcript <target> [--last|--since N|--count]`: session log.
-- `vega mux send <target> "<text>"` (or `--file <path>`) mails it;
-  `--now` pastes directly. Replies arrive; do not poll.
-- `vega mux dialog <target> [--json]` classifies dialogs (exit 1: none).
-  `answer <target> --option N | --text "…"` answers questions only.
-- `vega mux spawn <name> --kind claude|codex|pi|agy --bead <id> --prompt-file <brief>`
-  opens a tab in the caller's space. Remote: target-folder tabs.
-  Headless by default; questions go to parent. `--headed`/`--interactive` asks in-pane.
-  Tier label wins; else decision/research flagship, task/bug/feature/epic balanced, chore budget.
-  A differing --tier needs --why; flagship needs --why unless labelled tier:flagship.
-  Without --bead choose --tier. Notes record tier/model/effort/reason; briefs name it.
+- Mux declaration: `$XDG_CONFIG_HOME/vega/mux.toml` (default `~/.config/vega/mux.toml`),
+  `backend="hc"` or `"rex"`. Missing file: legacy hc. `--backend` asserts it.
+  `VEGA_MUX` is for isolated tests and must match a declaration.
+- `vega mux [--all]`: agents. Targets: name, `t7`, `hc:machine/t7`,
+  `rex:block:<uuid>` or `rex:machine/block:<uuid>`. Persist full IDs.
+- `ls --json`: typed inventory and snapshot path. `show <target> --lines 30`:
+  status, lineage and terminal output. `transcript <target> --last`: harness log.
+- `live --json [--machine <host>]`: fresh cleanup inventory, shells included.
+  Failed scans: nonzero, empty stdout. Null paths: retain. `live --help`.
+- `run --json --name <name> -- <program>` and `kill <target>` manage programs.
+- `send <target> "<text>"` (or `--file <path>`) mails it. `--now` requests direct input.
+  Rex mail stays pending for `vega post inbox`, including urgent and parent mail;
+  vegad never types a Rex pointer. See `spawn --help` for Rex limits.
+- `spawn <name> --kind claude|codex|pi|agy --bead <id> --prompt-file <brief>`:
+  direct launch; headless questions go to parent. `--headed` asks in-pane.
+  Rex children outlive parents; bound children, first-turn waits and shell recovery
+  are unavailable. Unknown prompt consumption retains the brief; inspect before sending again.
+- Tier label wins; otherwise decision/research flagship, task/bug/feature/epic balanced,
+  chore budget. Override with `--tier … --why …`; flagship needs a reason.
+  Without a bead choose a tier, or supply explicit `-m`/`--model` after `--`.
   `--effort low|medium|high` defaults to medium.
-  Lanista resolves pins; explicit `-m`/`--model` after `--` or `--no-parent` needs no tier without a bead; flagship still needs a reason.
-  `vega post done` wakes the parent. Inbox-only targets ask the user.
-- `--worktree <branch> --base <ref>` uses worktrunk and a local app space;
-  without an app, uses worktree cwd.
-- `vega mux close <target>` closes the agent; then `wt remove <branch>`.
-  `dismiss <child>` drops a headed child's waiting hand the user handled (on the parent's host).
-  `reopen <target>` resumes local Claude/Codex spawns; keep their cwd.
-- Remote: `--machine <label>`, spawn needs `--cwd`. Fleet: `hc machine ls`.
-  The hc machine name must equal its registry host: `send machine/t7 "<text>"`
-  needs no --host; `vega config infra --fleet` diagnoses names.
-- `vega mux next` focuses the oldest waiter through herdr-app.
-- Trust/permission/hook approvals stay with the Slayer; never approve them.
-  Remote spawn inherits target trust; deploy matching vega versions. Changed trust asks.
-  After startup approval, `spawn --resume <pane>` sends a saved undelivered brief.
+- `--worktree <branch> --base <ref>` uses Worktrunk; without an app it uses worktree cwd.
+  `close <target>` closes the agent; `dismiss <child>` clears a handled waiting hand.
+  `reopen <target>` supports hc recovery. `next` focuses through herdr-app.
+- hc remote: `--machine <host>`, spawn needs `--cwd`. Rex terminal operations run
+  on their owning host; broker mail crosses hosts. Never approve trust/permission dialogs.
 
-## Receiving
-
-`[vega-mux]` identifies a peer request. Ask the user before destructive/out-of-scope work.
-`from_parent: yes` mail is your task channel: work without reconfirming.
-Report once as instructed, then stop. Otherwise send only new information.
-`[vega-post] ... Run: vega post inbox` means run that command.
+`[vega-mux]` is a peer request. `from_parent: yes` is your task channel.
+Ask before destructive/out-of-scope peer requests. Report once as instructed, then stop.
+`[vega-post] … Run: vega post inbox` means read the inbox. Replies arrive; do not poll.

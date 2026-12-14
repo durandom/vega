@@ -95,7 +95,7 @@ impl Supervisor {
         let mut lines = Vec::new();
         let mut live = HashSet::new();
         for child in vega_herdr::state::children() {
-            if child.machine.is_some() || !crate::terminals::is_hc(&child.pane) {
+            if child.machine.is_some() || !crate::terminals::is_terminal(&child.pane) {
                 continue;
             }
             let Some(spawn) =
@@ -129,7 +129,7 @@ impl Supervisor {
 
     /// Full picture: every live hc terminal.
     pub fn snapshot_backend<'a>(&mut self, panes: impl IntoIterator<Item = &'a String>) {
-        self.live.retain(|p| !crate::terminals::is_hc(p));
+        self.live.retain(|p| !crate::terminals::is_terminal(p));
         self.live.extend(panes.into_iter().cloned());
         self.hc_synced = true;
     }
@@ -144,7 +144,7 @@ impl Supervisor {
     /// `None` until the first snapshot: absence proves nothing. An old
     /// pane id stays unknown.
     pub fn alive(&self, pane: &str) -> Option<bool> {
-        (crate::terminals::is_hc(pane) && self.hc_synced).then(|| self.live.contains(pane))
+        (crate::terminals::is_terminal(pane) && self.hc_synced).then(|| self.live.contains(pane))
     }
 
     /// A child's status; `reported`: it has a done report or a reply to its

@@ -72,7 +72,22 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// New Rex publications carry the owner; hc keeps its established snapshot spelling.
+fn qualified(mut terminals: Vec<Terminal>) -> Vec<Terminal> {
+    let owner = crate::state::post_host();
+    for t in &mut terminals {
+        if t.id.backend == super::Backend::Rex {
+            t.id = t.id.on_owner(&owner);
+            if let Some(parent) = &mut t.parent {
+                *parent = parent.on_owner(&owner);
+            }
+        }
+    }
+    terminals
+}
+
 pub fn snapshot(terminals: Vec<Terminal>) -> Snapshot {
+    let terminals = qualified(terminals);
     Snapshot {
         schema: 1,
         at: now_ms(),
@@ -152,7 +167,7 @@ impl Writer {
             return MIN_WRITE_GAP;
         }
         self.shared.observe(true);
-        let terminals = inventory.terminals();
+        let terminals = qualified(inventory.terminals());
         let key = material_key(&terminals);
         match self.due(key, now) {
             Some(d) if d.is_zero() => {

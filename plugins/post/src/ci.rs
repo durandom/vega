@@ -31,7 +31,7 @@ pub struct LiveState {
 
 impl LiveState {
     pub fn snapshot(&mut self, panes: impl Iterator<Item = String>) {
-        self.panes.retain(|p| !crate::terminals::is_hc(p));
+        self.panes.retain(|p| !crate::terminals::is_terminal(p));
         self.panes.extend(panes);
         self.hc = true;
     }
@@ -39,8 +39,8 @@ impl LiveState {
     /// An old pane id is never alive: its watch is stale. Absence from the
     /// local core says nothing about a remote-qualified watcher.
     fn alive(&self, pane: &str) -> bool {
-        crate::terminals::is_hc(pane)
-            && (!crate::terminals::is_local_hc(pane)
+        crate::terminals::is_terminal(pane)
+            && (!crate::terminals::is_local_terminal(pane)
                 || !self.hc
                 || self.panes.contains(crate::terminals::bare(pane)))
     }

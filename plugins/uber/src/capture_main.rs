@@ -48,7 +48,11 @@ fn main() {
         Some((
             Store::local()?,
             vega_herdr::state::post_host(),
-            vega_herdr::mux::current().ok()?.own().ok()??.address(),
+            vega_herdr::mux::current()
+                .ok()?
+                .own()
+                .ok()??
+                .record_address(),
         ))
     }) {
         eprintln!("vega_uber_capture: resolve ask: {e}");

@@ -577,7 +577,7 @@ fn home(mode: Mode) -> Result<(), Failure> {
         let Some(s) = snapshots.iter().find(|s| s.machine == c.machine) else {
             continue;
         };
-        if !vega_herdr::pane::is_hc_id(&c.pane) {
+        if vega_herdr::mux::TerminalId::parse(&c.pane).is_none() {
             continue; // A record from the removed herdr TUI is stale, not an exit.
         }
         let here = s.agents.iter().any(|a| a["pane_id"] == c.pane.as_str());
@@ -1000,7 +1000,7 @@ fn claim(
     };
     let record = claim_record(
         prior,
-        serde_json::json!({"schema": 2, "pane": me, "backend": "hc", "host": here, "at": unix_now(), "project": key,
+        serde_json::json!({"schema": 2, "pane": me, "backend": vega_herdr::mux::TerminalId::parse(me).map(|id| id.backend.to_string()).unwrap_or_else(|| "hc".into()), "host": here, "at": unix_now(), "project": key,
         "common_dir": common, "checkout": project.location.checkout, "folder_name": vega_registry::project_folder(&common), "origin_name": origin}),
         tracker.as_deref(),
     );
@@ -1324,7 +1324,7 @@ fn answer_here(id: &str, text: &str) -> Result<(), Failure> {
         .to_string();
     let me = vega_herdr::mux::current()
         .and_then(|mux| mux.own())
-        .map(|t| t.map(|id| id.address()).unwrap_or_default())
+        .map(|t| t.map(|id| id.record_address()).unwrap_or_default())
         .unwrap_or_default();
     let reg = thread::spawn(|| vega_registry::read_blocking_cli(Duration::from_secs(4)));
     let agents = terminal::local().map(|s| s.agents);

@@ -125,3 +125,15 @@ do not track the agent (for one that reports by its own command, e.g. a gate rev
 When hc reports that the first message was not delivered (`brief_not_delivered`), the terminal
 and worktree stay and vega saves the brief. Once the user resolved the startup,
 `vega mux spawn --resume <pane>` delivers it with the task footer.
+
+On Rex, spawn starts a detached terminal on this host. It needs no herdr-app window.
+Children outlive their parent. Lifetime binding, first-turn waits and recovery to a
+shell are refused before launch. Use direct spawn with the brief in argv, and
+`vega mux show <target>` to inspect startup. Prompt consumption is unknown: vega
+retains the brief without declaring it delivered or retrying it automatically.
+Only send that brief again after inspecting the terminal.
+
+Rex terminal operations are owner-local for now. Run the command on the owning host;
+mail can still cross hosts with `vega post send --host <host> rex:block:<uuid> "<text>"`.
+Rex mail is read with `vega post inbox`; vegad never types a terminal pointer,
+including for urgent or parent mail. Explicit input uses `vega mux send --now`.

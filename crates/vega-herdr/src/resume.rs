@@ -271,6 +271,13 @@ pub fn candidates(list: &Value, records: &[SpawnRecord]) -> Vec<(SpawnRecord, St
 /// Type the resume command into `r`'s terminal after re-checking that it
 /// still is the same terminal at an idle shell.
 pub fn resume_in_place(r: &SpawnRecord, session: &str) -> Result<String, Failure> {
+    if !crate::mux::current()?.caps().shell_recovery {
+        return Err(Failure::new(
+            "mux_unsupported",
+            "shell recovery unavailable",
+            "use vega mux spawn with the harness resume arguments",
+        ));
+    }
     let line = command_line(r, session)?;
     if !Path::new(&r.cwd).is_dir() {
         return Err(Failure::new(
@@ -299,6 +306,9 @@ pub fn resume_in_place(r: &SpawnRecord, session: &str) -> Result<String, Failure
 /// The record and session for a kept terminal of this machine at an idle
 /// shell, for `vega mux reopen <t>`; `None` when it is something else.
 pub fn lost(target: &str) -> Option<(SpawnRecord, String)> {
+    if !crate::mux::current().ok()?.caps().shell_recovery {
+        return None;
+    }
     let t = crate::hc::hc_local(&["get", target]).ok()?;
     if !shell_idle(&t) {
         return None;
@@ -436,6 +446,10 @@ pub fn record_scan(list: &Value) {
 
 /// Record explicit sessions from a typed local inventory, preserving scan policy.
 pub fn record_terminals(terminals: &[crate::mux::Terminal]) {
+    // Shell recovery is an hc facility; Rex has no proof for in-place recovery.
+    if !crate::mux::current().is_ok_and(|m| m.caps().shell_recovery) {
+        return;
+    }
     for t in terminals {
         if t.id.machine.is_some() || t.state != crate::mux::State::Live {
             continue;
@@ -456,6 +470,9 @@ pub fn record_terminals(terminals: &[crate::mux::Terminal]) {
 
 /// `vega uac claim` shares automatic recording with every verified caller.
 pub fn record_own(pane: &str) -> Option<String> {
+    if !crate::mux::current().ok()?.caps().shell_recovery {
+        return None;
+    }
     let crate::Terminal::Hc(id) = crate::own_terminal().ok()?;
     if id != pane {
         return None;
@@ -515,6 +532,9 @@ pub struct Pass {
 /// One resume pass per boot. `Ok(None)`: this boot was already handled.
 /// An error (hc unreachable) leaves the boot unhandled for a retry.
 pub fn boot_pass(mode: Mode) -> Result<Option<Pass>, Failure> {
+    if !crate::mux::current()?.caps().shell_recovery {
+        return Ok(None);
+    }
     let Some(epoch) = boot_epoch() else {
         return Ok(None);
     };
@@ -583,6 +603,18 @@ fn offer(panes: &[String]) {
 /// Capture a verified caller's session from the typed mux contract. The legacy
 /// capture policy stays centralized here while callers migrate independently.
 pub fn record_terminal(t: &crate::mux::Terminal, session: Option<String>) -> Option<SpawnRecord> {
+    if !crate::mux::current().ok()?.caps().shell_recovery {
+        // Explicit harness hooks can supply session identity without shell recovery.
+        if t.state != crate::mux::State::Live {
+            return None;
+        }
+        let session = session.filter(|s| !s.is_empty())?;
+        let kind = &t.agent.as_ref()?.kind;
+        let mut record = crate::state::spawn_of_on(None, &t.id.record_address(), &t.name, kind)?;
+        record.session = Some(session);
+        crate::state::save_spawn(&record).ok()?;
+        return Some(record);
+    }
     let state = match t.state {
         crate::mux::State::Live => "live",
         crate::mux::State::Finished { .. } => "finished",

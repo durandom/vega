@@ -361,6 +361,9 @@ async fn session(
             {
                 continue;
             }
+            if !terminals::automatic_pointers() {
+                continue;
+            }
             // Fail closed for drafts, unknown screens, failed reads and status races.
             let screen = vega_herdr::mux::current()?.read(
                 &vega_herdr::mux::TerminalId::parse(pane).unwrap(),

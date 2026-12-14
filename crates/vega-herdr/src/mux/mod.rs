@@ -125,6 +125,14 @@ impl TerminalId {
         }
     }
 
+    /// Legacy hc policy records keep their spelling. New backends retain their prefix.
+    pub fn record_address(&self) -> String {
+        match self.backend {
+            Backend::Hc => self.address(),
+            Backend::Rex => self.to_string(),
+        }
+    }
+
     /// Stable, single-component storage key; existing hc keys remain valid.
     pub fn storage_token(&self) -> String {
         format!(
@@ -314,6 +322,8 @@ pub struct Caps {
     pub status: StatusCapability,
     pub atomic_idle_send: bool,
     pub merged_inventory: bool,
+    pub first_turn_wait: bool,
+    pub shell_recovery: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

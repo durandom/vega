@@ -159,7 +159,7 @@ fn integrated(dir: &Path, branch: &str, head: &str, target: &str, frozen: &str) 
                 .is_some_and(|s| !s.is_empty())
     }))
 }
-fn check_paneless(panes: &[Value], agents: &[Value], path: &Path) -> Result<()> {
+pub(super) fn check_paneless(panes: &[Value], agents: &[Value], path: &Path) -> Result<()> {
     // Missing cwd means absence cannot be established. Fail closed.
     if panes
         .iter()

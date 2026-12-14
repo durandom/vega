@@ -711,7 +711,7 @@ fn scan_badges(
                 let at = row["at"].as_u64().unwrap();
                 if now / 1000 > at + 60 || at > now / 1000 + 30 { continue; }
                 row["machine"] = json!(machine); row["host"] = json!(if machine.is_empty() {"local"} else {machine});
-                if !machine.is_empty() { if let Some(panes) = row["waiting_panes"].as_array_mut() { for pane in panes { if let Some(id) = pane["pane"].as_str() { if let Some(id) = vega_herdr::mux::TerminalId::parse(id) { pane["pane"] = json!(format!("hc:{}/{}",machine,id.id)); } } } } }
+                if !machine.is_empty() { if let Some(panes) = row["waiting_panes"].as_array_mut() { for pane in panes { if let Some(id) = pane["pane"].as_str() { if let Some(id) = vega_herdr::mux::TerminalId::parse(id) { pane["pane"] = json!(id.on_owner(machine).to_string()); } } } } }
                 rows.insert(format!("{machine}/{}",row["project"].as_str().unwrap()),row);
             }
             _ => errors.push(json!({"source":if machine.is_empty() {"local"} else {machine},"message":"invalid badge snapshot"})),

@@ -4,6 +4,8 @@ mod history;
 mod live;
 pub mod prune;
 #[cfg(test)]
+mod rex_test;
+#[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};

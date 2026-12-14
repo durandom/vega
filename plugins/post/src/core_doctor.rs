@@ -4,6 +4,9 @@ use vega_herdr::{platform, Failure};
 const RECOVERY: &str = "on Windows, stop the core with 'hc server stop' in an elevated terminal, then run 'hc server start' in a normal desktop terminal; coordinate active agents first; see docs/design/windows.md";
 
 pub fn doctor() -> Result<(), Failure> {
+    if !vega_herdr::ui::herdr_app::supported() {
+        return Err(Failure::new("mux_unsupported", "hc core doctor unavailable for this mux", "use vega post relay check to inspect the configured mux"));
+    }
     let pid = vega_herdr::mux::hc::core_status()?;
     let session = platform::session_id(pid)
         .map_err(|e| Failure::new("hc_core_probe", e.to_string(), "retry vega post doctor"))?;

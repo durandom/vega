@@ -319,7 +319,7 @@ fn lock_review(dir: &Path) -> Result<fs::File, Failure> {
 fn my_pane() -> Result<String, Failure> {
     vega_herdr::mux::current()?
         .own()?
-        .map(|id| id.address())
+        .map(|id| id.record_address())
         .ok_or_else(|| {
             Failure::new(
                 "not_in_terminal",

@@ -186,6 +186,8 @@ the named `rex api describe METHOD` schemas. `terminal.*` in the tables abbrevia
 | `status` | Native | `terminal.program_status` returns OSC 7501 records with state, owner and update time. An empty set is valid. | Reported. A known agent without a usable report has status Unknown. |
 | `atomic_idle_send` | true | `block.event` takes a target and one event. `terminal.write` acknowledges queued bytes. Neither accepts a status condition. | false. Refuse `Guard::IfIdle` before writing any input. |
 | `merged_inventory` | true | `session.list` covers one server. `hosts.list` lists configured destinations. | false. Each vegad serves its local rows. The hub can combine host results. |
+| `first_turn_wait` | true | No turn counter or prompt-consumption proof. | false. Refuse first-turn waits; keep unknown-consumption briefs for inspection. |
+| `shell_recovery` | true | No reliable in-place lost-shell recovery signal. | false. Refuse recovery; direct spawn with harness resume arguments remains available. |
 
 | `Mux` method | hc today | Rex evidence | Rex adapter contract |
 |---|---|---|---|
@@ -353,6 +355,47 @@ If the server is absent, keep vegad and its mailbox available, report `rex_unava
 and retry with backoff. `vega post relay status` should distinguish a running vegad,
 configured mux, connected Rex server and unavailable inventory. Preserve the existing
 failure predicates for missing binary, disconnect and deadline. Only a confirmed missing target gives `pane_not_found`.
+
+### Implemented caller contract (vega-105f.19.3)
+
+The local CLI and vegad select the declared mux. Rex inventory is published by the
+same `mux::inventory` writer to `inventory.json`, `inventory.get` and
+`inventory.watch`; Rex IDs carry the registry owner. The existing `<host>.agent.*`
+registry entries publish the Rex backend and qualified address, so remote readers
+can discover these rows without a terminal connection. hc keeps its established
+snapshot, mail and state-key spellings.
+
+Mail retains the Rex prefix with the full block ID; its broker subject also names
+the owning host. The delivery decision and final transport both check guarded idle
+send before any automatic pointer. Urgent, parent, done and unknown-status mail
+stay pending for `vega post inbox`. The existing vegad UI notification path remains
+available without terminal input. Inbox-only direct terminal delivery is refused
+where guarded idle send is absent; use broker mail instead.
+
+The herdr-app adapter requires hc and does not probe hc or launch herdr-app on a
+Rex host. Shell recovery is a separate capability; boot recovery does no work when
+it is unavailable. Direct spawn preserves an unknown-consumption brief without
+calling it failed or consuming it. Explicit input and terminal reads remain direct
+Mux operations on the owner. Gate's existing reviewer identity schema requires
+native terminal lineage; on Rex it returns `mux_unsupported` before reads, launch
+or verdict input. Run the gate on an hc host; direct Rex tasks can use mux spawn.
+
+For `vega post relay check`, a healthy mux means that a fresh, complete inventory
+read succeeds within the probe budget. On Rex this checks the supported API revision,
+server incarnation and every terminal enumeration/detail read; it is stronger than
+finding a server process. An empty complete inventory is healthy. A failed session,
+unsupported schema, restart, disconnect or deadline fails the mux check. A missing
+UI is healthy. The other five checks retain their existing meanings; delivery is
+the broker-to-vegad loopback, not terminal input. `relay status` remains the process
+and service view; `relay check` and API health report mux/inventory availability.
+
+Remote terminal dispatch and fleet inventory composition are still unavailable on
+Rex. Refusals say to run the command on the owning host; broker mail and registry
+publications work across hosts today. The API has inventory and UI methods but no
+authenticated terminal dispatch method. Follow-up
+[vega-105f.19.5](vega-bead:vega-105f.19.5) owns that route, destination assertions,
+per-host inventory composition, hc deduplication and unavailable-host retention.
+Remote cleanup is refused before a local scan can be mistaken for remote absence.
 
 ## The UI seam
 

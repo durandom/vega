@@ -1,4 +1,4 @@
-//! Local discovery and target transport for hc terminals.
+//! Local discovery and guarded automatic pointer transport.
 use serde_json::{json, Value};
 use vega_herdr::{
     mux::{self, Guard, State, Terminal, TerminalId},
@@ -14,14 +14,28 @@ pub fn bare(pane: &str) -> &str {
     }
 }
 
-pub fn is_hc(pane: &str) -> bool {
-    vega_herdr::pane::parse(pane).is_some()
-}
-
 /// Only unqualified IDs belong to the connected core. A local snapshot
 /// cannot prove closure of a terminal addressed on another machine.
+#[cfg(test)]
 pub fn is_local_hc(pane: &str) -> bool {
     TerminalId::parse(pane).is_some_and(|id| id.backend == mux::Backend::Hc && id.machine.is_none())
+}
+
+/// Any supported full terminal address, including Rex's backend prefix.
+pub fn is_terminal(pane: &str) -> bool {
+    TerminalId::parse(pane).is_some()
+}
+
+/// Snapshot authority belongs only to the configured backend and local owner.
+pub fn is_local_terminal(pane: &str) -> bool {
+    TerminalId::parse(pane).is_some_and(|id| {
+        id.machine.is_none()
+            && mux::current().is_ok_and(|mux| mux.backend() == id.backend)
+    })
+}
+
+pub fn automatic_pointers() -> bool {
+    mux::current().is_ok_and(|mux| mux.caps().atomic_idle_send)
 }
 
 /// Relay/registry projection of typed inventory. These are vega policy fields,
@@ -32,13 +46,13 @@ pub fn agents(terminals: &[Terminal]) -> Vec<Value> {
         .filter(|t| t.id.machine.is_none() && t.state == State::Live)
         .map(|t| {
             json!({
-                "pane_id": t.id.address(), "backend": t.id.backend.to_string(),
-                "address": t.id.to_string(), "name": t.name,
+                "pane_id": t.id.record_address(), "backend": t.id.backend.to_string(),
+                "address": if t.id.backend == mux::Backend::Hc { t.id.to_string() } else { t.id.on_owner(&vega_herdr::state::post_host()).to_string() }, "name": t.name,
                 "agent": t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or(""),
                 "labels": t.meta,
                 "agent_status": t.agent.as_ref().map(|a| a.status.as_str()).unwrap_or("unknown"),
                 "completion_seq": t.agent.as_ref().map(|a| a.turn),
-                "parent": t.parent.as_ref().map(TerminalId::address),
+                "parent": t.parent.as_ref().map(TerminalId::record_address),
                 "cwd": t.cwd, "launch_shell": t.launch_shell()
             })
         })
@@ -82,6 +96,7 @@ impl Inventory {
 /// started directly with hc too. Explicit vega adoption always wins. Creation
 /// is atomic and does not fabricate a new brief at discovery time.
 pub fn native_parents(agents: &[Value]) {
+    if !mux::current().is_ok_and(|m| m.caps().native_parent) { return; }
     use std::io::Write;
     for a in agents {
         let Some(pane) = a["pane_id"]
@@ -132,7 +147,16 @@ pub fn send_hc(pane: &str, text: &str, queued: bool) -> Result<(), Failure> {
 pub fn send_hc_with(pane: &str, text: &str, queued: bool, unknown_ok: bool) -> Result<(), Failure> {
     let pane = bare(pane);
     let mux = mux::current()?;
-    let id = TerminalId::parse(pane).expect("validated terminal address");
+    if !mux.caps().atomic_idle_send {
+        return Err(Failure::new(
+            "pointer_unavailable",
+            "automatic terminal pointers require guarded idle send",
+            "mail stays pending; read it with vega post inbox; use vega mux send --now for explicit input",
+        ));
+    }
+    let id = TerminalId::parse(pane).ok_or_else(|| Failure::new(
+        "bad_pane", "invalid terminal address", "use a full mux terminal address",
+    ))?;
     let t = mux.get(&id)?;
     let status = t
         .agent
@@ -175,7 +199,7 @@ pub fn prompt(pane: &str, text: &str) -> Result<(), Failure> {
 /// The qualified hc machine name is the registry host by convention.
 /// No SSH target, hostname heuristic, or persistent alias mapping participates.
 pub fn machine_host(pane: &str) -> Option<String> {
-    vega_herdr::pane::parse(pane)?.machine
+    TerminalId::parse(pane)?.machine
 }
 
 pub fn mail_target(
@@ -183,17 +207,27 @@ pub fn mail_target(
     host: Option<&str>,
     local: &str,
 ) -> Result<(String, String), Failure> {
-    if let Some(machine) = machine_host(pane) {
-        if machine != vega_herdr::state::host_token(&machine)
-            || machine != vega_registry::token(&machine)
-            || host.is_some_and(|h| h != machine)
-        {
-            return Err(Failure::new("machine_host_mismatch",
-                "an hc machine name must equal its registry host; --host cannot remap it",
-                &format!("hc machine rename {machine} <host>; or address an unqualified terminal with --host <host>")));
+    if let Some(id) = TerminalId::parse(pane) {
+        if let Some(machine) = id.machine.as_deref() {
+            if machine != vega_herdr::state::host_token(machine)
+                || machine != vega_registry::token(machine)
+                || host.is_some_and(|h| h != machine)
+            {
+                return Err(if id.backend == mux::Backend::Hc {
+                    Failure::new("machine_host_mismatch",
+                        "an hc machine name must equal its registry host; --host cannot remap it",
+                        &format!("hc machine rename {machine} <host>; or address an unqualified terminal with --host <host>"))
+                } else {
+                    Failure::new("machine_host_mismatch",
+                        "a mux machine name must equal its registry host; --host cannot remap it",
+                        "use the owner's registry machine name")
+                });
+            }
         }
-        let p = vega_herdr::pane::parse(pane).unwrap();
-        return Ok((p.pane, machine));
+        let owner = id.machine.clone().or_else(|| host.map(crate::subject_token)).unwrap_or_else(|| local.into());
+        let mut local_id = id;
+        local_id.machine = None;
+        return Ok((local_id.record_address(), owner));
     }
     Ok((
         bare(pane).into(),

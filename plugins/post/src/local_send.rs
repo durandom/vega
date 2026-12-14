@@ -80,14 +80,17 @@ pub fn deliver(
     text: &str,
     done: Option<Outcome>,
 ) -> Result<(), Failure> {
+    if !terminals::automatic_pointers() {
+        return Err(Failure::new("mail_transport_unavailable", "local terminal delivery requires guarded idle send", "use broker-backed vega post send; for explicit terminal input use vega mux send --now"));
+    }
     // Canonicalize names as mux does; this also rejects closed panes before paste.
     let target = terminals::bare(target);
-    let agent = if terminals::is_hc(target) {
+    let agent = if terminals::is_terminal(target) {
         let t = vega_herdr::mux::current()?.resolve(target, None)?;
         if t.state != vega_herdr::mux::State::Live {
             return Err(Failure::new("pane_gone", "terminal finished", LOCAL_HINT));
         }
-        serde_json::json!({"pane_id":t.id.address()})
+        serde_json::json!({"pane_id":t.id.record_address()})
     } else {
         let hc = terminals::hc_list()?;
         let matching: Vec<_> = hc.iter().filter(|a| a["name"] == target).collect();

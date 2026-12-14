@@ -343,7 +343,7 @@ impl Delivery {
             .known()
             .into_iter()
             .filter(|p| {
-                crate::terminals::is_local_hc(p)
+                crate::terminals::is_local_terminal(p)
                     && !panes.contains_key(crate::terminals::bare(p))
             })
             .collect();
@@ -526,6 +526,9 @@ impl Delivery {
         if let Some(o) = self.origins.get_mut(pane) {
             let read = o.len().saturating_sub(unread as usize);
             o.drain(..read);
+        }
+        if !crate::terminals::automatic_pointers() {
+            return Decision::Wait("mail queued; read with vega post inbox (guarded idle send unavailable)");
         }
         if self.urgent.contains(pane) {
             return Decision::Type;

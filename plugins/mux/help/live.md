@@ -17,3 +17,9 @@ Examples:
   vega mux live --json
   vega mux live --json --machine io
   vega mux live
+
+On Rex, native and detached terminals are included. Finished terminals and known
+non-terminal blocks are excluded. Missing classification, a failed session scan,
+foreign-host rows or changing enumeration reject the whole scan. `--machine` naming
+this owner is local; another host is refused. Run this command on that owner until
+remote vegad terminal routing is available. Remote refusal cannot authorize cleanup.

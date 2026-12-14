@@ -41,7 +41,7 @@ use vega_herdr::{
     name = "vega mux",
     bin_name = "vega mux",
     disable_version_flag = true,
-    about = "Agent messaging across hc terminals",
+    about = "Agent messaging across mux terminals",
     after_help = "Examples:\n  vega mux                         # agents in this workspace\n  vega mux --all                   # all workspaces, plus panes without an agent\n  vega mux show t7             # kind, name, status, title and recent output\n  vega mux transcript t7 --last # its last reply, from its session log\n  vega mux send t7 \"ping\"       # send a message; the reply arrives as a new prompt\n  vega mux send rev \"status?\"       # target an agent by its name instead of its pane\n  vega mux spawn rev --kind codex --tier balanced  # start a codex agent in a new tab\n  vega mux close fix-login         # close a worker (its worktree workspace)"
 )]
 struct Cli {
@@ -51,8 +51,8 @@ struct Cli {
     /// Act on another saved machine (hc fleet)
     #[arg(long, global = true)]
     machine: Option<String>,
-    /// Accepted for compatibility: hc is the only backend
-    #[arg(long, global = true, value_parser = ["hc"])]
+    /// Assert the declared backend; cannot change the host declaration
+    #[arg(long, global = true, value_parser = ["hc", "rex"])]
     #[allow(dead_code)]
     backend: Option<String>,
     /// Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)
@@ -446,7 +446,12 @@ fn main() -> ExitCode {
     // Reject an unavailable declaration before spawn preparation or UI work.
     let needs_mux = !matches!(cli.cmd, Some(Cmd::Prepare { .. } | Cmd::RecordSpawn { .. } | Cmd::Hook { .. }));
     match vega_herdr::mux::current() {
-        Ok(mux) => { let _ = mux.own(); }
+        Ok(mux) => {
+            if cli.backend.as_deref().is_some_and(|expected| expected != mux.backend().to_string()) && needs_mux {
+                return failure_exit(&Failure::new("mux_mismatch", "--backend disagrees with the host declaration", "run the command on the owning host with its declared backend"), live_command, mode_json);
+            }
+            let _ = mux.own();
+        }
         Err(error) if needs_mux => return failure_exit(&error, live_command, mode_json),
         Err(_) => (),
     }

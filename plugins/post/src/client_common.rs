@@ -448,7 +448,7 @@ fn my_project() -> Result<Option<String>, Failure> {
 /// but an hc terminal (an old pane id) is not open.
 fn local_pane_open(pane: &str) -> Option<bool> {
     let pane = terminals::bare(pane);
-    if !terminals::is_hc(pane) {
+    if !terminals::is_terminal(pane) {
         return Some(false);
     }
     match vega_herdr::mux::current()
@@ -534,7 +534,15 @@ async fn resolve_target(
                 "restore registry access and retry; no mail was enqueued",
             )
         })?;
-        view.check_hc_machine(machine)?;
+        let expected = match to { To::Pane(pane, _) => vega_herdr::mux::TerminalId::parse(pane).map(|id| id.backend), _ => None };
+        if expected == Some(vega_herdr::mux::Backend::Rex) {
+            let declared = view.mux_host(machine)?;
+            if Some(declared.backend) != expected {
+                return Err(Failure::new("mux_mismatch", "mail address disagrees with the host declaration", "use the host's declared mux"));
+            }
+        } else {
+            view.check_hc_machine(machine)?;
+        }
     }
     if !check {
         return Ok((target, to_host, None));
@@ -551,7 +559,9 @@ async fn resolve_target(
     // above, and only positive liveness evidence can override the registry.
     if reached == reach::Reach::Gone {
         if let Some(machine) = machine.as_deref() {
-            let address = format!("{machine}/{target}");
+            let address = vega_herdr::mux::TerminalId::parse(&target)
+                .map(|id| id.on_owner(machine).to_string())
+                .unwrap_or_else(|| format!("{machine}/{target}"));
             let terminal = vega_herdr::mux::current().and_then(|mux| {
                 mux.get_within(
                     &vega_herdr::mux::TerminalId::parse(&address).unwrap(),
@@ -761,7 +771,9 @@ fn send(
     println!("id: {}", ack.sequence);
     println!("thread: {thread}/{hop}");
     println!("ms: {}", started.elapsed().as_millis());
-    println!(
+    if vega_herdr::mux::TerminalId::parse(target).is_some_and(|id| id.backend == vega_herdr::mux::Backend::Rex) {
+        println!("pointer: mail queued on {to_host}, read with vega post inbox");
+    } else { println!(
         "pointer: {}",
         if now {
             "at once (--now)"
@@ -771,7 +783,12 @@ fn send(
             "also while the target works, once its input box is clear"
         }
     );
-    println!("help: the reply arrives as your own pointer; do not poll");
+    }
+    if vega_herdr::mux::TerminalId::parse(&me.pane).is_some_and(|id| id.backend == vega_herdr::mux::Backend::Rex) {
+        println!("help: read replies with vega post inbox");
+    } else {
+        println!("help: the reply arrives as your own pointer; do not poll");
+    }
     Ok(())
 }
 
@@ -874,7 +891,7 @@ fn me() -> Result<vega_herdr::Me, Failure> {
     let id = own_id()?;
     let t = vega_herdr::mux::current()?.get(&id)?;
     Ok(vega_herdr::Me {
-        pane: id.address(),
+        pane: id.record_address(),
         workspace: String::new(),
         program: String::new(),
         agent: t.agent.map(|a| a.kind).unwrap_or_default(),
@@ -886,10 +903,10 @@ fn own_parent() -> Option<st::Parent> {
     let id = own_id().ok()?;
     let t = vega_herdr::mux::current().ok()?.get(&id).ok()?;
     let name = if t.name.is_empty() { "-" } else { &t.name };
-    st::parent_of(&id.address(), name).or_else(|| {
+    st::parent_of(&id.record_address(), name).or_else(|| {
         let parent = t.parent?;
         Some(st::Parent {
-            pane: parent.id,
+            pane: { let mut id = parent.clone(); id.machine = None; id.record_address() },
             host: parent.machine.unwrap_or_else(st::post_host),
         })
     })

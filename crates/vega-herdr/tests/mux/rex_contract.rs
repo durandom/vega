@@ -85,7 +85,9 @@ fn run_case(case: &str) {
                     child_bound_to_parent: false,
                     status: StatusCapability::Reported,
                     atomic_idle_send: false,
-                    merged_inventory: false
+                    merged_inventory: false,
+                    first_turn_wait: false,
+                    shell_recovery: false
                 }
             );
             assert!(mux.own().unwrap().is_none());

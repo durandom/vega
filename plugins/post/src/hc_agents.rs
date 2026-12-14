@@ -81,7 +81,7 @@ fn relay_event(event: vega_herdr::mux::Event) -> Option<Event> {
             if t.id.machine.is_none() =>
         {
             if t.state != State::Live {
-                Some(Event::Gone(t.id.address()))
+                Some(Event::Gone(t.id.record_address()))
             } else {
                 let agents = terminals::agents(&[t]);
                 terminals::native_parents(&agents);
@@ -92,7 +92,7 @@ fn relay_event(event: vega_herdr::mux::Event) -> Option<Event> {
                 ))
             }
         }
-        MuxEvent::Removed(id) if id.machine.is_none() => Some(Event::Gone(id.address())),
+        MuxEvent::Removed(id) if id.machine.is_none() => Some(Event::Gone(id.record_address())),
         // Stream framing and sequence suppression belong to the adapter.
         _ => None,
     }

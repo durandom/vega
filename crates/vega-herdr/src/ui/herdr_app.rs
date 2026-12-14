@@ -24,6 +24,13 @@ pub fn within<T>(timeout: Duration, run: impl FnOnce() -> T) -> T {
 /// The shared herdr-app layout document. UI adapters choose their existing
 /// deadline without exposing the hc transport to plugin consumers.
 pub fn document(timeout: Duration) -> Result<Value, Failure> {
+    if !supported() {
+        return Err(Failure::new(
+            "ui_unavailable",
+            "herdr-app requires hc terminals",
+            "use a registered vegad UI or run headless",
+        ));
+    }
     hc::rpc("doc.get", json!({"name":"herdr-app"}), timeout)
 }
 
@@ -35,6 +42,9 @@ pub struct HerdrApp {
 impl HerdrApp {
     /// An absent window does not erase placement inherited from a verified caller.
     pub(super) fn offline_for_caller() -> Option<Self> {
+        if !supported() {
+            return None;
+        }
         let mux = crate::mux::current().ok()?;
         let own = mux.own().ok()??;
         mux.get(&own).ok()?.meta.get("herdr.space")?;
@@ -54,7 +64,14 @@ pub enum Placement {
 
 /// The configured socket is checked before invoking a CLI with legacy text errors.
 /// Unlike exists(), connecting also rejects stale socket files.
+pub fn supported() -> bool {
+    crate::mux::current().is_ok_and(|mux| mux.backend() == crate::mux::Backend::Hc)
+}
+
 pub fn reachable() -> bool {
+    if !supported() {
+        return false;
+    }
     #[cfg(unix)]
     {
         if DEADLINE.get().is_some() {
@@ -324,6 +341,9 @@ fn windows(mux: &dyn Mux) -> Vec<Window> {
 }
 
 pub(super) fn remote_reachable(mux: &dyn Mux) -> bool {
+    if !supported() {
+        return false;
+    }
     windows(mux)
         .into_iter()
         .any(|w| w.call(&["ls"]).is_ok_and(|v| v["spaces"].is_array()))

@@ -60,6 +60,14 @@ fn collect(mux: &dyn Mux, machine: Option<&str>) -> Result<Vec<Live>, Failure> {
         }
         crate::hc::check_direction(machine)?;
     }
+    let machine = if !mux.caps().merged_inventory {
+        if machine.is_some_and(|m| m != crate::state::post_host()) {
+            return Err(Failure::new("mux_unavailable", "cleanup inventory must run on the owning host", "run vega mux live --json on that host; retain this checkout until a complete scan succeeds"));
+        }
+        None
+    } else {
+        machine
+    };
     let terminals: Vec<_> = mux
         .list_for_cleanup()?
         .into_iter()
@@ -96,11 +104,15 @@ fn collect(mux: &dyn Mux, machine: Option<&str>) -> Result<Vec<Live>, Failure> {
         .map(|(t, paths)| {
             let agent = t.agent.as_ref().map(|a| a.kind.clone());
             let session = agent.as_deref().and_then(|kind| {
-                crate::state::spawn_of_on(machine, &t.id.address(), &t.name, kind)
+                crate::state::spawn_of_on(machine, &t.id.record_address(), &t.name, kind)
                     .and_then(|r| r.session)
             });
             Live {
-                id: t.id.address(),
+                id: if t.id.backend == super::Backend::Rex {
+                    t.id.on_owner(&crate::state::post_host()).to_string()
+                } else {
+                    t.id.address()
+                },
                 cwd: paths[0].clone(),
                 launch_cwd: paths[1].clone(),
                 agent,

@@ -1,7 +1,6 @@
 //! Identity and inventory from the multiplexer.
 use super::*;
 use vega_herdr::mux::{self, Lines, State, Terminal};
-use vega_herdr::pane::parse;
 
 pub fn identity() -> Result<Me, Failure> {
     let mux = mux::current()?;
@@ -15,7 +14,7 @@ pub fn identity() -> Result<Me, Failure> {
     let t = mux.get(&id)?;
     let kind = t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or("");
     Ok(Me {
-        pane: id.address(),
+        pane: id.record_address(),
         workspace: String::new(),
         agent: kind.into(),
         program: kind.into(),
@@ -25,7 +24,7 @@ pub fn identity() -> Result<Me, Failure> {
 
 /// The existing UAC output schema, projected from the typed terminal contract.
 fn agent_row(t: &Terminal) -> Value {
-    serde_json::json!({"pane_id":t.id.address(), "backend":t.id.backend.to_string(), "name":t.name,
+    serde_json::json!({"pane_id":t.id.record_address(), "backend":t.id.backend.to_string(), "name":t.name,
         "agent":t.agent.as_ref().map(|a| a.kind.as_str()).unwrap_or(""),
         "agent_status":t.agent.as_ref().map(|a| a.status.as_str()), "cwd":t.cwd})
 }
@@ -87,20 +86,13 @@ pub fn agent(target: &str, machine: Option<&str>) -> Result<Value, Failure> {
 
 /// Keep remote identity separate from the local pane key in lineage state.
 pub fn scope(target: &str, machine: Option<&str>) -> Result<(String, Option<String>), Failure> {
-    if let Some(p) = parse(target) {
-        if let (Some(a), Some(b)) = (p.machine.as_deref(), machine) {
-            if a != b {
-                return Err(Failure::new(
-                    "usage",
-                    "target and --machine name different machines",
-                    "use one machine for the target",
-                ));
-            }
-        }
-        return Ok((
-            format!("hc:{}", p.pane),
-            p.machine.or_else(|| machine.map(String::from)),
-        ));
+    if let Some(id) = mux::TerminalId::parse(target) {
+        let id = id.with_machine(machine)?;
+        let owner = id.machine.clone();
+        let mut local = id;
+        local.machine = None;
+        let pane = local.to_string();
+        return Ok((pane, owner));
     }
     if target.contains('/') {
         return Err(Failure::new(

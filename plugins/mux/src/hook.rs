@@ -49,11 +49,11 @@ pub fn ask_parent() {
     };
     let Ok(Some(me)) = mux.own() else { return };
     let Ok(t) = mux.get(&me) else { return };
-    let pane = me.address();
+    let pane = me.record_address();
     let name = if t.name.is_empty() { "-" } else { &t.name };
     let parent = vega_herdr::state::parent_of(&pane, name).or_else(|| {
         t.parent.as_ref().map(|p| Parent {
-            pane: p.id.clone(),
+            pane: p.record_address(),
             host: p
                 .machine
                 .clone()
@@ -111,7 +111,7 @@ pub fn state() {
                 let _ = vega_herdr::resume::record_terminal(&t, Some(record.session_id));
             }
         }
-        vega_herdr::pane_state::path(&me.address())
+        vega_herdr::pane_state::path(&me.record_address())
     });
 }
 

@@ -25,7 +25,7 @@ fn local_endpoint(pane: &str) -> Result<Endpoint, Failure> {
     let t = vega_herdr::mux::current()
         .and_then(|mux| mux.resolve(pane, None))
         .map_err(|_| fail("wait_identity", "local agent identity is unknown"))?;
-    if t.id.address() != pane {
+    if t.id.record_address() != pane {
         return Err(fail(
             "wait_identity",
             "local agent identity does not match this pane",
@@ -47,7 +47,7 @@ pub fn caller() -> Result<Actor, Failure> {
         .ok()
         .flatten()
         .ok_or_else(|| fail("wait_identity", "a verified agent terminal is required"))?;
-    let pane = terminal.address();
+    let pane = terminal.record_address();
     let session = ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID"]
         .into_iter()
         .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()))
