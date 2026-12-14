@@ -16,18 +16,13 @@ fn host_mux_presence_uses_the_declaration_without_renewing_agent_freshness() {
         assert_eq!(presence["mux"]["machine"], "callisto");
         assert_eq!(presence["mux"]["backend"], backend);
         assert_eq!(presence["mux"]["explicit"], true);
-        assert_eq!(presence["mux"]["available"], backend == "hc");
+        // This unit supplies available=true; backend selection itself does no I/O.
+        assert_eq!(presence["mux"]["available"], true);
         let mut view = View::default();
         view.entries.insert(beat_key("callisto"), presence.clone());
         assert_eq!(view.mux_host("callisto").unwrap().backend, declared);
         if backend == "rex" {
-            assert_eq!(presence["mux"]["error"], "rex_not_implemented");
-            assert_eq!(
-                view.select_mux("callisto", Some(Backend::Rex))
-                    .unwrap_err()
-                    .code,
-                "mux_unavailable"
-            );
+            assert!(view.select_mux("callisto", Some(Backend::Rex)).is_ok());
         } else {
             assert!(view.select_mux("callisto", Some(Backend::Hc)).is_ok());
         }

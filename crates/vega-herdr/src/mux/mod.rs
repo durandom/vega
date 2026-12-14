@@ -8,6 +8,7 @@ pub mod declaration;
 pub mod hc;
 pub mod inventory;
 pub mod live;
+pub mod rex;
 pub use live::{live, Live};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -370,13 +371,6 @@ pub fn current() -> Result<&'static dyn Mux, Failure> {
     let declaration = declaration::load()?;
     match declaration.backend {
         Backend::Hc => Ok(&hc::Hc),
-        Backend::Rex => Err(Failure::new(
-            "rex_not_implemented",
-            format!(
-                "Rex terminal operations are not implemented yet on {}",
-                declaration.machine
-            ),
-            "use an hc host until the Rex adapter is available",
-        )),
+        Backend::Rex => Ok(&rex::Rex),
     }
 }

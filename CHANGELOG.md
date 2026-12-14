@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 329 · 2026-12-14
+
+- feature: A host declaring Rex now selects the terminal adapter. It keeps metadata
+  on the owner, retains known exits, and refuses idle-guarded input, lifetime binding,
+  first-turn wait and shell recovery. Uncertain spawns block further launches until
+  reconciled. Real-server onboarding and mail/cleanup ports remain separate steps.
+
 ## 328 · 2026-12-14
 
 - migration: `vega post relay install` now installs vegad login startup on macOS and

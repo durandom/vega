@@ -4,6 +4,14 @@ Lets coding agents work with each other through hc terminals, on this machine or
 lists the others, reads what they said, messages them, answers their dialogs and spawns new agents, also in their
 own git worktree. It is how the UAC runs its sentinels.
 
+`$XDG_CONFIG_HOME/vega/mux.toml` selects the owner's mux; an absent file keeps hc.
+With `backend = "rex"`, the shared terminal adapter uses full `rex:block:<uuid>`
+addresses, owner-side metadata and retained exits. It refuses atomic idle sends,
+parent lifetime binding, first-turn waits and shell recovery. Uncertain creation
+replies leave a durable intent that must be reconciled before another spawn.
+Mail/cleanup caller ports and real-server onboarding follow separately; see
+[mux-decoupling.md](../../docs/design/mux-decoupling.md).
+
 `spawn` starts hc terminals (`--backend hc` is still accepted). Launches use
 `--outlive-parent`, the shared harness defaults and
 repo trust, a separate API environment map, and the caller's `herdr.space` label.

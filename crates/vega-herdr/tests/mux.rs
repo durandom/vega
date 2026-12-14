@@ -3,6 +3,62 @@
 use serde_json::{json, Value};
 use std::{env, fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use vega_herdr::mux::{self, *};
+#[path = "mux/rex_contract.rs"]
+mod rex_contract;
+
+fn assert_lookup(mux: &dyn Mux, id: &TerminalId) {
+    assert_eq!(mux.get(id).unwrap().id, *id);
+    assert_eq!(mux.get_within(id, Duration::from_secs(2)).unwrap().id, *id);
+}
+fn assert_spawn(mux: &dyn Mux, spec: &Spawn, id: &TerminalId) {
+    let t = mux.spawn(spec).unwrap();
+    assert_eq!(t.id, *id);
+    assert_eq!(
+        t.first_message_sent,
+        if mux.caps().native_parent {
+            Some(false)
+        } else {
+            None
+        }
+    );
+}
+fn assert_input(mux: &dyn Mux, id: &TerminalId, screen: &str) {
+    for guard in [Guard::None, Guard::IfIdle, Guard::Force] {
+        let result = mux.send(id, "literal\n--text", guard);
+        if guard == Guard::IfIdle && !mux.caps().atomic_idle_send {
+            assert_eq!(result.unwrap_err().code, "rex_unsupported");
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                if mux.caps().atomic_idle_send {
+                    Sent {
+                        started: Some(true),
+                        status: None,
+                        turn: 5,
+                    }
+                } else {
+                    Sent {
+                        started: None,
+                        status: None,
+                        turn: 0,
+                    }
+                }
+            );
+        }
+    }
+    mux.keys(id, &["enter", "ctrl+c"]).unwrap();
+    assert_eq!(mux.read(id, Lines::Visible).unwrap(), screen);
+    assert_eq!(mux.read(id, Lines::Last(25)).unwrap(), screen);
+    mux.set_meta(
+        id,
+        &[("vega.group", Some("review")), ("vega.waiting", None)],
+    )
+    .unwrap();
+}
+fn assert_close(mux: &dyn Mux, id: &TerminalId) {
+    mux.kill(id).unwrap();
+    mux.remove(id).unwrap();
+}
 
 fn contract() {
     if let Ok(case) = env::var("VEGA_OWN_CASE") {
@@ -13,7 +69,7 @@ fn contract() {
             assert!(own.is_none());
         }
         if case == "restricted" {
-            assert_eq!(mux::current().err().unwrap().code, "rex_not_implemented");
+            assert_eq!(mux::current().unwrap().backend(), Backend::Rex);
         }
         return;
     }
@@ -28,8 +84,7 @@ fn contract() {
     assert_eq!(ts.len(), 2);
     assert_eq!(ts[1].id.machine.as_deref(), Some("io"));
     let id = TerminalId::parse("hc:io/t7").unwrap();
-    assert_eq!(mux.get(&id).unwrap().id, id);
-    assert_eq!(mux.get_within(&id, Duration::from_secs(2)).unwrap().id, id);
+    assert_lookup(mux, &id);
     let started = std::time::Instant::now();
     assert!(mux
         .get_within(
@@ -68,32 +123,12 @@ fn contract() {
         keep: true,
         ..Default::default()
     };
-    let t = mux.spawn(&spec).unwrap();
-    assert_eq!(t.id, id);
-    assert_eq!(t.first_message_sent, Some(false));
+    assert_spawn(mux, &spec, &id);
     spec.wait = true;
     // The fake keeps a first turn running beyond the old 30-second RPC cap.
     assert_eq!(mux.spawn(&spec).unwrap().id, id);
-    for guard in [Guard::None, Guard::IfIdle, Guard::Force] {
-        assert_eq!(
-            mux.send(&id, "literal\n--text", guard).unwrap(),
-            Sent {
-                started: Some(true),
-                status: None,
-                turn: 5
-            }
-        );
-    }
-    mux.keys(&id, &["enter", "ctrl+c"]).unwrap();
-    assert_eq!(mux.read(&id, Lines::Visible).unwrap(), "screen\n");
-    assert_eq!(mux.read(&id, Lines::Last(25)).unwrap(), "screen\n");
-    mux.set_meta(
-        &id,
-        &[("vega.group", Some("review")), ("vega.waiting", None)],
-    )
-    .unwrap();
-    mux.kill(&id).unwrap();
-    mux.remove(&id).unwrap();
+    assert_input(mux, &id, "screen\n");
+    assert_close(mux, &id);
     let out = mux
         .exec(
             Some("io"),

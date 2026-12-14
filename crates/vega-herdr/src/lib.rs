@@ -102,24 +102,32 @@ impl Failure {
         self.is_timeout()
             || matches!(
                 self.code.as_str(),
-                "hc_unavailable" | "hc_not_found" | "app_unavailable" | "mux_unavailable"
+                "hc_unavailable"
+                    | "hc_not_found"
+                    | "app_unavailable"
+                    | "mux_unavailable"
+                    | "rex_unavailable"
+                    | "rex_not_found"
             )
     }
 
     /// The configured backend executable is missing (rather than temporarily offline).
     pub fn is_missing_backend(&self) -> bool {
-        self.code == "hc_not_found"
+        matches!(self.code.as_str(), "hc_not_found" | "rex_not_found")
     }
 
     pub fn is_timeout(&self) -> bool {
-        self.code == "hc_timeout"
+        matches!(self.code.as_str(), "hc_timeout" | "rex_timeout")
     }
     pub fn is_bad_output(&self) -> bool {
-        matches!(self.code.as_str(), "hc_bad_output" | "app_bad_output")
+        matches!(
+            self.code.as_str(),
+            "hc_bad_output" | "app_bad_output" | "rex_bad_output"
+        )
     }
     /// Removal was refused because the terminal still runs.
     pub fn is_live(&self) -> bool {
-        self.code == "hc_live"
+        matches!(self.code.as_str(), "hc_live" | "rex_live")
     }
 
     pub fn is_not_found(&self) -> bool {

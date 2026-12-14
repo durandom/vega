@@ -13,7 +13,7 @@ fn host_declarations_are_authoritative_and_never_probe_binaries() {
     if let Ok(case) = env::var("VEGA_DECLARATION_CASE") {
         let expected = match case.as_str() {
             "legacy" | "hc" | "matching" => None,
-            "rex" | "selector" => Some("rex_not_implemented"),
+            "rex" | "selector" => None,
             "conflict" => Some("mux_mismatch"),
             "invalid" | "unknown" | "missing" | "extra" | "unreadable" => Some("mux_config"),
             _ => unreachable!(),
@@ -30,7 +30,14 @@ fn host_declarations_are_authoritative_and_never_probe_binaries() {
                 assert!(error.message.contains("proteus") && error.message.contains("hc"));
             }
         } else {
-            assert_eq!(current.unwrap().backend(), Backend::Hc);
+            assert_eq!(
+                current.unwrap().backend(),
+                if matches!(case.as_str(), "rex" | "selector") {
+                    Backend::Rex
+                } else {
+                    Backend::Hc
+                }
+            );
         }
         if case == "rex" {
             // Inherited selectors cannot turn a Rex caller into an hc caller.

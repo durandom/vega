@@ -106,8 +106,8 @@ for the login service. vegad publishes its machine, selected backend and availab
 with its existing host presence. The file is authoritative even when the registry is down.
 
 `mux::current()` reads the local declaration and selects the adapter in one place.
-`Backend` includes `Hc` and `Rex`. Until the Rex adapter lands, selection of Rex
-returns `rex_not_implemented` before terminal I/O or spawn preparation. During
+`Backend` includes `Hc` and `Rex`. Rex selection returns the owner-local adapter
+without probing the server. Terminal operations report availability separately. During
 migration an absent file retains the existing hc default on legacy installs. New installs declare
 their mux explicitly. A malformed file or unknown value fails with the file path and
 the accepted values. A conflicting `VEGA_MUX` fails with the declared machine and mux.
@@ -116,7 +116,7 @@ installed binaries, inherited pane variables or whether either server happens to
 
 The implemented discovery channel is the existing `<host>.beat` registry value.
 Its `mux` object carries `machine`, `backend`, `explicit`, `available` and `at`
-(Unix seconds), plus an error code while Rex is not implemented or config is invalid.
+(Unix seconds), plus an error code while its backend is unavailable or config is invalid.
 The declaration published there comes from the file, never a process-local `VEGA_MUX`
 test selector. A failed inventory refreshes `mux.at` with `available = false` while
 preserving the outer `at`: it cannot renew stale agent records or prove closure.
@@ -154,8 +154,8 @@ host context. Use the same component encoder with the `rex-` prefix for new Rex 
 an owner's own qualified IDs for local lookups. The state store uses that normalization
 so `hc:<this-host>/t7` reads the existing `hc-<encoded t7>` file. It also reads and
 writes `rex-<encoded address>` keys without dropping the `block:` portion. Full Rex
-IDs parse now; Rex name and ambiguous suffix lookup, verified Rex ancestry, and
-qualified mail/spawn/receipt writers arrive in the adapter and mail/cleanup slices.
+IDs, unique name/suffix lookup and verified Rex ancestry are implemented by the
+adapter. Qualified mail/spawn/receipt writers remain in the mail/cleanup slice.
 
 For example, a spawn from `hc:proteus/t7` with `--machine callisto` goes to
 callisto's vegad. It returns `rex:callisto/block:<uuid>` and records
@@ -214,19 +214,25 @@ operation has no authorized route to the owner, return `host execution unavailab
 
 ## State owned by the Rex host
 
-Decision 2 below has not been built. vegad is the single writer for files in
+The Rex adapter serializes owner-local writers with a bounded advisory lock for files in
 `$XDG_STATE_HOME/vega/mux-meta/` (default `~/.local/state/vega/mux-meta/`).
 Use one `rex-<encoded full block ID>.json` per terminal on its owner. Store the
 qualified ID, Rex host ID, server instance, start identity when known, vega keys,
-launch cwd and verified parent. Reuse existing spawn records for launch arguments,
-session and brief. Exclude credentials and explicit environment values. A native Rex
+launch cwd and verified parent. The sidecar also retains direct launch argv so native
+argv0-only details do not erase it. Existing spawn records hold harness session and
+brief. Exclude credentials and explicit environment values. A native Rex
 block initially has empty metadata and no known parent. Its label remains a display name.
 
-Serialize updates per ID and replace files by atomic rename. Journal a spawn intent
-before creating the block, then bind the returned full ID before reporting success.
-Retry within Rex's idempotency window using the same key. If the result is still
-ambiguous after that window, report an unresolved spawn and reconcile it before
-creating another. A metadata write failure after creation must surface the created
+Use one owner lock across CLI processes as well as vegad. Owner dispatch can later
+centralize writes without changing the file contract. Replace files by atomic rename,
+fsync the file and containing directory, and serialize read-modify-write under the lock.
+Journal a spawn intent before creating the block, then bind its full ID before success.
+Revision 31 describes a short-lived idempotency key but gives no duration. The adapter
+sends each creation request once with its journaled key and retains an uncertain
+intent rather than retrying beyond an unverified window. An unresolved intent blocks
+subsequent spawns on this owner until reconciled, including uncertain session creation.
+The session ID is stored separately with its host and server instance.
+A metadata write failure after creation must surface the created
 ID for recovery. Never adopt a block by matching its label alone.
 
 `server.status` exposes host and instance IDs. Revision 31's block description has
@@ -238,6 +244,42 @@ Keep the last typed row for list/get/wait, including any known exit result. Omit
 from live inventory. Clear the active metadata and parent link when the block closes.
 Explicit remove forgets the finished record and emits Removed. A closed native block
 with no retained record emits Removed directly.
+
+### Implemented Rex transport and recovery
+
+The adapter uses the account-local CLI with `REX_AUTOSTART=0`, `--autostart=false`
+and no inherited server, client, session, window or block selector. It checks that
+`server.version` supports API revision 31, then reads `server.status` identity.
+One monotonic deadline covers CLI startup, resolution, detail calls, one session-move
+retry and lock acquisition. Each subprocess is isolated and killed at expiry.
+Mutations use `rex do - --json` and verify the host and server instance on that
+same connection before creating, closing or writing a block. Direct sends then use
+sequential `rex.call("block.event", ...)` calls. Paste and Enter are acknowledged separately;
+uncertain input requires inspection, with no automatic replay.
+
+`rex events --all --json` exposes raw sequence numbers but no attach acknowledgement
+or snapshot sequence. Its process starts before enumeration. The adapter emits an
+initial Snapshot, reconciles each event with a complete scan, and also reconciles
+once per second while a consumer waits. That periodic scan covers metadata writes
+and the CLI startup race; this is eventual reconciliation, not an atomic subscribe/list
+barrier. A sequence gap emits Missed followed by a fresh Snapshot. A disconnect
+fails the stream; resubscription starts with a new Snapshot. Heartbeats are generated
+every ten seconds while connected. Short event-read deadlines can report `rex_timeout`
+if reconciliation cannot complete in their remaining budget.
+
+A complete scan enumerates all sessions twice around detail reads and checks the
+server incarnation again. Changed membership, missing classification or host proof,
+failed sessions and malformed rows fail the scan. Native nonterminals are skipped
+only by a positive creator name. Confirmed absence of a tracked ID retains a Finished
+row and clears active metadata and parentage; no transport error proves absence.
+Old-instance records are quarantined before a new occupant receives any sidecar state.
+The schema supplies no block creation timestamp, so a same-instance ID that reappears
+after confirmed closure is refused. No start identity is invented.
+
+Internal `Mux::exec` runs direct argv with pipes on the owner, preserving binary
+stdin and separate byte streams. Each output stream is capped at 8 MiB while its
+pipe continues to drain. It reports exit code, signal, elapsed time, timeout and
+truncation. Remote execution needs an authorized owner route and is refused here.
 
 ## Rex host behavior
 
@@ -419,7 +461,8 @@ Phase B adds `Terminal.keep` (default false) and `resume::record_terminals` for 
 Extend [the existing mux contract](../../crates/vega-herdr/tests/mux.rs). Run the same
 typed assertions in two isolated subprocesses, each with a temporary host config, state
 directory and fake binary first on PATH. Keep the fake `hc connect` wire checks. Add a
-fake `rex` using revision 31 JSON from the described schemas. Set `REX_AUTOSTART=0`
+fake `rex` using JSON from the described revision 31 schemas (read-only build 2275
+`api describe` output, reduced to structural fields in `tests/fixtures/rex/schemas.json`). Set `REX_AUTOSTART=0`
 and reject unexpected server or client commands. Exercise differences by capability.
 
 | Case | Required observations |
@@ -436,7 +479,24 @@ retention, restart identity and login-service recovery. Then onboard one host at
 The design survey verified CLI help, published documentation and read-only server
 schemas on macOS. It did not exercise terminal input, spawn, exit, event streams,
 Linux services, either target host, or OSC 7501/7577 support in individual harnesses.
-The contract tests above are planned work.
+The adapter's fake contracts cover terminal lifecycle, input/status, bounded reads
+and waits, metadata updates, restart quarantine, uncertain spawn replies, event
+gaps/disconnect/resubscription and direct owner execution. The original hc wire
+assertions share the lifecycle/input helpers and keep the same requests. Cleanup,
+mail, janitor, land and prune caller ports remain [vega-105f.19.3](vega-bead:vega-105f.19.3).
+
+Read-only schema verification used the bundled macOS CLI (build 2275): `api list
+--json`, `api describe` for six terminal detail/read methods, and the parent's dump
+of server/session/target methods. These confirmed `undoable: false` for `block.close`,
+`format.content`, byte-offset `blob_read.data` and complete keyboard record fields.
+Newer published docs use `undoable_for_secs`; this adapter follows the captured
+boolean schema. No real terminal, input, event subscription, session or block was
+created or closed. [vega-105f.19.4](vega-bead:vega-105f.19.4) must verify the live
+event envelope and sequence baseline, CLI/Lua same-connection input and partial
+failure, actual shell flavor options, physical screen rows after wrapping/resize/
+alternate-screen changes, immediate exit retention, actual idempotency duration and
+unresolved-intent reconciliation, restart identity, OSC reporter ownership in each
+harness, Linux process/signal behavior and login-service recovery before onboarding.
 
 ### Proposed bead titles in order
 
