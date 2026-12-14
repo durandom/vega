@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "# vega orchestration\n\nProject waiting evidence and explicit wait lifecycle; no scheduler or second task database.\n\n    vega orchestration\n    vega orchestration --parent <bead>\n    vega orchestration --skill\n    vega orchestration waiting --on Slayer --for \"decision pending\" --bead <id>\n    vega orchestration clear <wait-id> --evidence \"<inspected resolution>\"\n\nFlags: --parent <bead> filters waits to that bead and all descendants, including\nclosed beads; readiness uses bd ready descendants (default: project).\nEvidence without a known bead is omitted after successful scope resolution.\nMissing parents or failed reads show unknown scope and unfiltered project waits;\nreadiness remains unknown.\n--help/-h prints this help; --version/-v/-V prints the stamped version.\n\nSources: explicit wait records, registry attention/transcript questions, local and\npublished post asks (including unanswered expired threads), local UAC parks,\nexisting local CI receipts and bd ready. Totals describe observed rows, not\nproof that unavailable sources are empty. Unpublished remote parks/CI stay unknown.\nUnanswered ask metadata expires seven days after its gather deadline; post mail\nremains available, and retention expiry is not evidence of an answer.\nQuestion owners come from matching local mode records (headed: Slayer; headless:\nparent). Missing/remote mode records leave ownership unknown. Saved machine aliases\nare resolved through their SSH targets; unresolved question/park sources stay unknown.\nA read acknowledgement never proves an answer, approval, or resolved wait.\n\nMissing/corrupt ask or wait state is unknown; an existing readable empty source\nis empty. The home view creates no state, watch or reminder. Explicit waits live\nin the coordinator's local SQLite ledger; the registry is a projection. Rows join\nby pane@host, bead or thread, without a parallel project-ID protocol.\nSee waiting --help and clear --help for ownership checks and remote updates.\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-orchestration\ndescription: Shows project waiting evidence and guides supervised coordination. Use when coordinating sentinels, inspecting unanswered questions or checking who owns the next action.\n---\n\n# Supervised coordination\n\n`vega orchestration` joins waiting evidence for the current project.\n`--parent <bead>` scopes waits and readiness; unassociated evidence is omitted\nafter scope resolution. An unresolved parent shows unknown scope and unfiltered\nproject evidence, with readiness unknown.\nInspect source freshness before acting. Missing or stale observations prove nothing.\n\nRecord a wait with `vega orchestration waiting --on Slayer --for \"<reason>\"`\n(optional `--bead`/`--thread`). The recorded local parent coordinates it, otherwise\nthe caller does; `--coordinator <pane>@<host>` names a remote coordinator explicitly.\nClear its returned ID with `vega orchestration clear <id> --evidence \"<inspection>\"`.\nOnly the waiter session or recorded coordinator may clear it. Duplicate clears\nkeep the original evidence. No inbox acknowledgement or CI observation clears a wait.\nState is local/registry runtime data, never committed under `.vega/`.\n\nKeep tasks, dependencies and decisions in beads. Use `bd ready` for work,\n`bd dep add` for ordering, and a decision bead blocking the dependent work for\nSlayer decisions. Park the sentinel with `vega uac park <pane> --bead <id>`;\ninspect the closed decision before resuming. Machine mail never supplies consent.\n\nUse `vega mux spawn` for a brief with acceptance, validation and report destination.\nSentinels report with `vega post done`; use `vega post ask` for asynchronous\nquestions. Inspect the actual reply and evidence; reading an inbox is not an answer.\nKeep headed questions with the person in that pane. Existing `vega ci watch`\nowns CI notifications; this view creates no watcher and sends no reminders.\nAn idle sentinel owing an unresolved post ask raises one existing attention\ntransition; headed routing stays with the Slayer. Ask deadlines release gathered\nmail but keep unanswered threads visible for seven more days. Matching replies\nresolve them; retention expiry removes metadata without implying an answer.\n\nOn completion, the UAC checks the diff, gates and validation against the final\nintegrated source, records the permanent bead handoff, and explicitly decides\nreuse, retention or cleanup. A worker report alone never authorizes landing,\napproval, retry, deletion or closure. Attempt accounting and automatic dispatch\nare deferred; this plugin does not schedule work or maintain another DAG.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-orchestration <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"unknown command, flag or missing value\",\"valid commands: waiting, clear; home flags: --parent <bead>, --help; vega orchestration --help\"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"unknown command, flag or missing value\",\"valid commands: waiting, clear; home flags: --parent <bead>, --help; vega orchestration --help\"\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "# vega orchestration\n\nProject waiting evidence and explicit wait lifecycle; no scheduler or second task database.\n\n    vega orchestration\n    vega orchestration --parent <bead>\n    vega orchestration --skill\n    vega orchestration waiting --on Slayer --for \"decision pending\" --bead <id>\n    vega orchestration clear <wait-id> --evidence \"<inspected resolution>\"\n\nFlags: --parent <bead> filters waits to that bead and all descendants, including\nclosed beads; readiness uses bd ready descendants (default: project).\nEvidence without a known bead is omitted after successful scope resolution.\nMissing parents or failed reads show unknown scope and unfiltered project waits;\nreadiness remains unknown.\n--help/-h prints this help; --version/-v/-V prints the stamped version.\n\nSources: explicit wait records, registry attention/transcript questions, local and\npublished post asks (including unanswered expired threads), local UAC parks,\nexisting local CI receipts and bd ready. Totals describe observed rows, not\nproof that unavailable sources are empty. Unpublished remote parks/CI stay unknown.\nUnanswered ask metadata expires seven days after its gather deadline; post mail\nremains available, and retention expiry is not evidence of an answer.\nQuestion owners come from matching local mode records (headed: Slayer; headless:\nparent). Missing/remote mode records leave ownership unknown. Saved machine aliases\nare resolved through their SSH targets; unresolved question/park sources stay unknown.\nA read acknowledgement never proves an answer, approval, or resolved wait.\n\nMissing/corrupt ask or wait state is unknown; an existing readable empty source\nis empty. The home view creates no state, watch or reminder. Explicit waits live\nin the coordinator's local SQLite ledger; the registry is a projection. Rows join\nby pane@host, bead or thread, without a parallel project-ID protocol.\nSee waiting --help and clear --help for ownership checks and remote updates.\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-orchestration\ndescription: Shows project waiting evidence and guides supervised coordination. Use when coordinating sentinels, inspecting unanswered questions or checking who owns the next action.\n---\n\n# Supervised coordination\n\n`vega orchestration` joins waiting evidence for the current project.\n`--parent <bead>` scopes waits and readiness; unassociated evidence is omitted\nafter scope resolution. An unresolved parent shows unknown scope and unfiltered\nproject evidence, with readiness unknown.\nInspect source freshness before acting. Missing or stale observations prove nothing.\n\nRecord a wait with `vega orchestration waiting --on Slayer --for \"<reason>\"`\n(optional `--bead`/`--thread`). The recorded local parent coordinates it, otherwise\nthe caller does; `--coordinator <pane>@<host>` names a remote coordinator explicitly.\nClear its returned ID with `vega orchestration clear <id> --evidence \"<inspection>\"`.\nOnly the waiter session or recorded coordinator may clear it. Duplicate clears\nkeep the original evidence. No inbox acknowledgement or CI observation clears a wait.\nState is local/registry runtime data, never committed under `.vega/`.\n\nKeep tasks, dependencies and decisions in beads. Use `bd ready` for work,\n`bd dep add` for ordering, and a decision bead blocking the dependent work for\nSlayer decisions. Park the sentinel with `vega uac park <pane> --bead <id>`;\ninspect the closed decision before resuming. Machine mail never supplies consent.\n\nUse `vega mux spawn` for a brief with acceptance, validation and report destination.\nSentinels report with `vega post done`; use `vega post ask` for asynchronous\nquestions. Inspect the actual reply and evidence; reading an inbox is not an answer.\nKeep headed questions with the person in that pane. Existing `vega ci watch`\nowns CI notifications; this view creates no watcher and sends no reminders.\nAn idle sentinel owing an unresolved post ask raises one existing attention\ntransition; headed routing stays with the Slayer. Ask deadlines release gathered\nmail but keep unanswered threads visible for seven more days. Matching replies\nresolve them; retention expiry removes metadata without implying an answer.\n\nOn completion, the UAC checks the diff, gates and validation against the final\nintegrated source, records the permanent bead handoff, and explicitly decides\nreuse, retention or cleanup. A worker report alone never authorizes landing,\napproval, retry, deletion or closure. Attempt accounting and automatic dispatch\nare deferred; this plugin does not schedule work or maintain another DAG.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-orchestration <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"unknown command, flag or missing value\",\"valid commands: waiting, clear; home flags: --parent <bead>, --help; vega orchestration --help\"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"unknown command, flag or missing value\",\"valid commands: waiting, clear; home flags: --parent <bead>, --help; vega orchestration --help\"\n",
+      "stderr": ""
+    }
+  }
+}

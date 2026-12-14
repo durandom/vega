@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Usage: vega skills [NAME]\n       vega skills lib [COMMAND]\n\nWithout NAME: the index of the vega plugin guides (no bodies).\nWith NAME: that plugin's guide (`vega-NAME --skill`).\n\n  lib   the skills library: index, show, list, install, remove, sync,\n        doctor, add, update; run `vega skills lib --help`\n\nExamples:\n  vega skills            # which guides exist\n  vega skills mux        # the vega mux guide\n  vega skills lib        # which library skills exist\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-skills\ndescription: Lists and loads the vega plugin guides, and manages the personal skills library (show a library skill without installing, install or remove it in a project or globally via skills.sh, vendor new skills into the library). Use when looking for a guide or skill that is not loaded, when asked to install, remove, add or update a skill, or to check skill installs for drift.\n---\n\n# vega skills: guides and the skills library\n\n- `vega skills`: index of the vega plugin guides.\n- `vega skills NAME`: one plugin guide.\n\nLibrary skills live under `vega skills lib`:\n\n- `vega skills lib`: index of library skills with where each is installed (`project`, `global`, `both`, `no`).\n- `vega skills lib show NAME`: print a library skill, headed by its read-only dir in the library clone; relative paths resolve there. No install needed.\n- `vega skills lib install NAME... [-g]`: install from the library clone; its commit is the pin. Project scope copies into `.agents/skills` with a `.claude/skills` link; commit both and `skills-lock.json`. `-g` installs globally and records the name in `~/.config/vega/skills-global`.\n- `vega skills lib remove NAME... [-g]`: uninstall.\n- `vega skills lib list [-g]`: installed skills, origins, dirs, drift and suggested actions; changes nothing.\n- `vega skills lib sync`: clone or pull the library, restore the global set.\n- `vega skills lib doctor [--fix]`: drift, missing Claude links and shadowing copies in pi/codex dirs; exit 1 on findings. `--fix` removes links and identical shadow copies; differing copies need manual comparison.\n- `vega skills lib add OWNER -s NAME...`: vendor skills into the library clone; never install from upstream directly.\n- `vega skills lib update [NAME...]`: re-vendor from the owners in the library's `skills-lock.json`.\n\n`add` and `update` commit in the clone, never push (run the printed `git -C <clone> push`), and refuse a dirty clone. Libraries can provide an executable `scripts/vega-skills-regenerate` (for example, a wrapper running `scripts/readme-index`); it runs from the clone root without arguments after vendoring, before all changes are staged. Generator and commit failures report their output and leave changes staged; fix the failure, regenerate if needed, stage and commit by hand.\n\nThe library remote is the first line of `~/.config/vega/skills-remote`; without it the index names the command that sets it.\n\nEvery skill has one owner repo. A project that owns a skill keeps its source in `skills/<name>/`, links `.agents/skills/<name>` -> `../../skills/<name>` (origin `own`) and the library vendors it with `vega skills lib add <owner/repo> -s <name>`. There `vega skills lib install <name>` is refused (`owned_here`): edit `skills/<name>` instead; `doctor` reports `library_stale` when the library copy is behind (push, then `vega skills lib update <name>`).\n\nErrors print `error{code,message,hint}`: exit 1 runtime, exit 2 usage. Follow the hint.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-skills <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  unknown_guide,no plugin guide named contract-unknown-command; valid names: bd browser capacity ci config deploy gate history janitor lanista mux notify onboard orchestration post project review secrets service skills theme tui uac uber upgrade window,\"run `vega skills` for the guides, `vega skills lib` for library skills\"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown flag --contract-bad-flag,run `vega skills` or `vega skills <name>`\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Usage: vega skills [NAME]\n       vega skills lib [COMMAND]\n\nWithout NAME: the index of the vega plugin guides (no bodies).\nWith NAME: that plugin's guide (`vega-NAME --skill`).\n\n  lib   the skills library: index, show, list, install, remove, sync,\n        doctor, add, update; run `vega skills lib --help`\n\nExamples:\n  vega skills            # which guides exist\n  vega skills mux        # the vega mux guide\n  vega skills lib        # which library skills exist\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-skills\ndescription: Lists and loads the vega plugin guides, and manages the personal skills library (show a library skill without installing, install or remove it in a project or globally via skills.sh, vendor new skills into the library). Use when looking for a guide or skill that is not loaded, when asked to install, remove, add or update a skill, or to check skill installs for drift.\n---\n\n# vega skills: guides and the skills library\n\n- `vega skills`: index of the vega plugin guides.\n- `vega skills NAME`: one plugin guide.\n\nLibrary skills live under `vega skills lib`:\n\n- `vega skills lib`: index of library skills with where each is installed (`project`, `global`, `both`, `no`).\n- `vega skills lib show NAME`: print a library skill, headed by its read-only dir in the library clone; relative paths resolve there. No install needed.\n- `vega skills lib install NAME... [-g]`: install from the library clone; its commit is the pin. Project scope copies into `.agents/skills` with a `.claude/skills` link; commit both and `skills-lock.json`. `-g` installs globally and records the name in `~/.config/vega/skills-global`.\n- `vega skills lib remove NAME... [-g]`: uninstall.\n- `vega skills lib list [-g]`: installed skills, origins, dirs, drift and suggested actions; changes nothing.\n- `vega skills lib sync`: clone or pull the library, restore the global set.\n- `vega skills lib doctor [--fix]`: drift, missing Claude links and shadowing copies in pi/codex dirs; exit 1 on findings. `--fix` removes links and identical shadow copies; differing copies need manual comparison.\n- `vega skills lib add OWNER -s NAME...`: vendor skills into the library clone; never install from upstream directly.\n- `vega skills lib update [NAME...]`: re-vendor from the owners in the library's `skills-lock.json`.\n\n`add` and `update` commit in the clone, never push (run the printed `git -C <clone> push`), and refuse a dirty clone. Libraries can provide an executable `scripts/vega-skills-regenerate` (for example, a wrapper running `scripts/readme-index`); it runs from the clone root without arguments after vendoring, before all changes are staged. Generator and commit failures report their output and leave changes staged; fix the failure, regenerate if needed, stage and commit by hand.\n\nThe library remote is the first line of `~/.config/vega/skills-remote`; without it the index names the command that sets it.\n\nEvery skill has one owner repo. A project that owns a skill keeps its source in `skills/<name>/`, links `.agents/skills/<name>` -> `../../skills/<name>` (origin `own`) and the library vendors it with `vega skills lib add <owner/repo> -s <name>`. There `vega skills lib install <name>` is refused (`owned_here`): edit `skills/<name>` instead; `doctor` reports `library_stale` when the library copy is behind (push, then `vega skills lib update <name>`).\n\nErrors print `error{code,message,hint}`: exit 1 runtime, exit 2 usage. Follow the hint.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-skills <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  unknown_guide,no plugin guide named contract-unknown-command; valid names: bd browser capacity ci config deploy gate history janitor lanista mux notify onboard orchestration post project review secrets service skills theme tui uac uber upgrade window,\"run `vega skills` for the guides, `vega skills lib` for library skills\"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown flag --contract-bad-flag,run `vega skills` or `vega skills <name>`\n",
+      "stderr": ""
+    }
+  }
+}

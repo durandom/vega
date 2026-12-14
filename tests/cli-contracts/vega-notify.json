@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "vega notify — blocking asks for the operator\n\nvega notify info|action|urgent \"<project>: <what> -> <pane>\"\n            [--bead <id>] [--cmd \"<cmd>\"] [--key <key>] [--pane <pane>] [--project <key>]\nvega notify [list]                   Open asks from every available host\nvega notify resolve [<host>=<id> | --key <key> | --pane <pane>]\nvega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder\nvega notify test <channel>          Probe local macos delivery\n\nDefaults: pane = caller, project = checkout, key = <project>/<pane>.\nOne sentence, at most 120 characters. Never include secrets.\nnotify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome.\nEngaged Uber receives notification-only mail for the phone step; answer in the origin pane.\n\nExamples:\n  vega notify action \"orrery: please test apply -> w43:p1\" --bead orrery-1\n  vega notify resolve --key github.com/durandom/orrery/w43:p1\n  vega notify ack proteus=1800000000000\nvega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON.\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-notify\ndescription: Raises and settles blocking asks for the operator. Use when a UAC waits for a go, approval, login, command or device test, or to inspect, acknowledge or resolve those asks.\n---\n\n# vega notify\n\nRaise: `vega notify action \"<project>: <what> -> <pane>\" [--bead <id>] [--cmd \"<cmd>\"]`.\nUse `urgent` only for production or data at risk. Never put secrets in the line or command.\n`--pane` defaults to the caller, `--project` to the checkout; `--key` defaults to `<project>/<pane>`.\nAn open key keeps its original clock on re-raise. A lower level changes nothing.\n\n`vega notify` or `vega notify list` lists open asks from every available host.\n`vega notify resolve` settles this checkout/pane's default key when the UAC continues.\nResolve a specific ask with `<host>=<id>`, `--key <key>` or `--pane <pane>`.\nKey/pane selectors are local to the origin host; qualified ids support remote updates.\n`vega notify ack <host>=<id>` records that it was seen, keeping it open.\nPane/bead closure resolves asks on the origin's next metadata refresh.\n\nvegad delivers on the host with the newest human input; failed or suppressed sends retry.\nWithout config, UI is primary and ntfy is fallback. `ui` calls vegad's registered toast UIs within 5s,\nindependently of api.ui; `toast` remains a config alias. No registered UI or fresh projection reader means unavailable.\nWith notify.toml, info uses UI then ntfy; action uses UI + desktop then ntfy if both fail.\nUrgent uses UI + desktop + ntfy at once. `channels` fan out; `fallback` runs if no primary delivers.\nSuppression, host ownership and quiet hours still apply. Config controls routes and project reminders.\nThe herdr-app read-model mod offers toast with a fresh lease and display acknowledgement.\nntfy is unbuilt. A failed route stays in the inbox;\n`vega notify list` shows its recorded `no channel available` outcome.\nAction escalates to configured phone channels at 15m and reminds once at 1h; urgent reminds at 15m.\nQuiet hours 22:30–07:30 defer phone sends, except PagerDuty high. Ack stops both later steps.\nAn engaged Uber receives notification-only mail instead of phone delivery; answer in the origin pane.\n`vega notify test ui` probes the registry; `test toast` is its alias. `test macos` probes the local desktop without creating an ask.\nActual phone adapters land separately.\nEach command accepts `--help`.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-notify <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"invalid contract-unknown-command arguments; vega notify — blocking asks for the operator  vega notify info|action|urgent \\\"<project>: <what> -> <pane>\\\"             [--bead <id>] [--cmd \\\"<cmd>\\\"] [--key <key>] [--pane <pane>] [--project <key>] vega notify [list]                   Open asks from every available host vega notify resolve [<host>=<id> | --key <key> | --pane <pane>] vega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder vega notify test <channel>          Probe local macos delivery  Defaults: pane = caller, project = checkout, key = <project>/<pane>. One sentence, at most 120 characters. Never include secrets. notify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome. Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.  Examples:   vega notify action \\\"orrery: please test apply -> w43:p1\\\" --bead orrery-1   vega notify resolve --key github.com/durandom/orrery/w43:p1   vega notify ack proteus=1800000000000 vega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON. \",vega notify --help\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"invalid --contract-bad-flag arguments; vega notify — blocking asks for the operator  vega notify info|action|urgent \\\"<project>: <what> -> <pane>\\\"             [--bead <id>] [--cmd \\\"<cmd>\\\"] [--key <key>] [--pane <pane>] [--project <key>] vega notify [list]                   Open asks from every available host vega notify resolve [<host>=<id> | --key <key> | --pane <pane>] vega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder vega notify test <channel>          Probe local macos delivery  Defaults: pane = caller, project = checkout, key = <project>/<pane>. One sentence, at most 120 characters. Never include secrets. notify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome. Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.  Examples:   vega notify action \\\"orrery: please test apply -> w43:p1\\\" --bead orrery-1   vega notify resolve --key github.com/durandom/orrery/w43:p1   vega notify ack proteus=1800000000000 vega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON. \",vega notify --help\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "vega notify — blocking asks for the operator\n\nvega notify info|action|urgent \"<project>: <what> -> <pane>\"\n            [--bead <id>] [--cmd \"<cmd>\"] [--key <key>] [--pane <pane>] [--project <key>]\nvega notify [list]                   Open asks from every available host\nvega notify resolve [<host>=<id> | --key <key> | --pane <pane>]\nvega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder\nvega notify test <channel>          Probe local macos delivery\n\nDefaults: pane = caller, project = checkout, key = <project>/<pane>.\nOne sentence, at most 120 characters. Never include secrets.\nnotify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome.\nEngaged Uber receives notification-only mail for the phone step; answer in the origin pane.\n\nExamples:\n  vega notify action \"orrery: please test apply -> w43:p1\" --bead orrery-1\n  vega notify resolve --key github.com/durandom/orrery/w43:p1\n  vega notify ack proteus=1800000000000\nvega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON.\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-notify\ndescription: Raises and settles blocking asks for the operator. Use when a UAC waits for a go, approval, login, command or device test, or to inspect, acknowledge or resolve those asks.\n---\n\n# vega notify\n\nRaise: `vega notify action \"<project>: <what> -> <pane>\" [--bead <id>] [--cmd \"<cmd>\"]`.\nUse `urgent` only for production or data at risk. Never put secrets in the line or command.\n`--pane` defaults to the caller, `--project` to the checkout; `--key` defaults to `<project>/<pane>`.\nAn open key keeps its original clock on re-raise. A lower level changes nothing.\n\n`vega notify` or `vega notify list` lists open asks from every available host.\n`vega notify resolve` settles this checkout/pane's default key when the UAC continues.\nResolve a specific ask with `<host>=<id>`, `--key <key>` or `--pane <pane>`.\nKey/pane selectors are local to the origin host; qualified ids support remote updates.\n`vega notify ack <host>=<id>` records that it was seen, keeping it open.\nPane/bead closure resolves asks on the origin's next metadata refresh.\n\nvegad delivers on the host with the newest human input; failed or suppressed sends retry.\nWithout config, UI is primary and ntfy is fallback. `ui` calls vegad's registered toast UIs within 5s,\nindependently of api.ui; `toast` remains a config alias. No registered UI or fresh projection reader means unavailable.\nWith notify.toml, info uses UI then ntfy; action uses UI + desktop then ntfy if both fail.\nUrgent uses UI + desktop + ntfy at once. `channels` fan out; `fallback` runs if no primary delivers.\nSuppression, host ownership and quiet hours still apply. Config controls routes and project reminders.\nThe herdr-app read-model mod offers toast with a fresh lease and display acknowledgement.\nntfy is unbuilt. A failed route stays in the inbox;\n`vega notify list` shows its recorded `no channel available` outcome.\nAction escalates to configured phone channels at 15m and reminds once at 1h; urgent reminds at 15m.\nQuiet hours 22:30–07:30 defer phone sends, except PagerDuty high. Ack stops both later steps.\nAn engaged Uber receives notification-only mail instead of phone delivery; answer in the origin pane.\n`vega notify test ui` probes the registry; `test toast` is its alias. `test macos` probes the local desktop without creating an ask.\nActual phone adapters land separately.\nEach command accepts `--help`.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-notify <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"invalid contract-unknown-command arguments; vega notify — blocking asks for the operator  vega notify info|action|urgent \\\"<project>: <what> -> <pane>\\\"             [--bead <id>] [--cmd \\\"<cmd>\\\"] [--key <key>] [--pane <pane>] [--project <key>] vega notify [list]                   Open asks from every available host vega notify resolve [<host>=<id> | --key <key> | --pane <pane>] vega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder vega notify test <channel>          Probe local macos delivery  Defaults: pane = caller, project = checkout, key = <project>/<pane>. One sentence, at most 120 characters. Never include secrets. notify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome. Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.  Examples:   vega notify action \\\"orrery: please test apply -> w43:p1\\\" --bead orrery-1   vega notify resolve --key github.com/durandom/orrery/w43:p1   vega notify ack proteus=1800000000000 vega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON. \",vega notify --help\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,\"invalid --contract-bad-flag arguments; vega notify — blocking asks for the operator  vega notify info|action|urgent \\\"<project>: <what> -> <pane>\\\"             [--bead <id>] [--cmd \\\"<cmd>\\\"] [--key <key>] [--pane <pane>] [--project <key>] vega notify [list]                   Open asks from every available host vega notify resolve [<host>=<id> | --key <key> | --pane <pane>] vega notify ack <host>=<id>          Seen; keep open, stop future escalation/reminder vega notify test <channel>          Probe local macos delivery  Defaults: pane = caller, project = checkout, key = <project>/<pane>. One sentence, at most 120 characters. Never include secrets. notify.toml controls levels, channels, reminders and quiet hours. No config uses UI with ntfy fallback. Missing UI/ntfy records no channel available; list shows the outcome. Engaged Uber receives notification-only mail for the phone step; answer in the origin pane.  Examples:   vega notify action \\\"orrery: please test apply -> w43:p1\\\" --bead orrery-1   vega notify resolve --key github.com/durandom/orrery/w43:p1   vega notify ack proteus=1800000000000 vega notify [list] [--json] [--project <project-id>]: read open asks as one schema-1 JSON object or TOON. \",vega notify --help\n",
+      "stderr": ""
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "The coding agents', herdr's and dcg's config, owned by vega: status, diff, apply\n\nUsage: vega config [OPTIONS] [UNITS]...\n       vega config <COMMAND>\n\nCommands:\n  diff   Unified diff of every target apply would change\n  apply  Write the units (default: all); a unit chezmoi manages is left alone\n  print  Print the rendered file of a single-file unit\n  init   Copy a repo default to ~/.config/vega/config/ for local editing\n  infra  The infra vega needs on this host: level, state, what it enables, next step [alias: check]\n  help   Print this message or the help of the given subcommand(s)\n\nArguments:\n  [UNITS]...  Units or groups to show (default: all)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: each unit's target, ownership and state, and the local sources.\nService endpoints: first-line files under $XDG_CONFIG_HOME/vega (normally ~/.config/vega):\nnats.url, bd.remote, bd.sql, janitor-embed.url. Environment overrides win; no endpoint defaults.\nSee docs/design/config.md, Service endpoints, before upgrading existing estate hosts.\n\nExamples:\n  vega config                 # status\n  vega config diff codex.md   # what apply would change\n  vega config apply           # every unit\n  vega config apply hooks     # the agent hooks only\n  vega config init instructions/vega.md\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-config\ndescription: Shows, diffs and applies the coding agents', herdr-app's and dcg's config that vega owns (instructions, output styles, settings, hooks, global skills, herdr-app config, dcg config and packs), rendered from repo defaults or local overrides in ~/.config/vega/config. Use when these instructions, hooks or configs drift, to change them, or to check what a deploy would write.\n---\n\n# vega config: agent, herdr-app and dcg config from one source\n\n```\nvega config                  # per unit: target, ownership, state; local sources\nvega config diff [UNIT...]   # what apply would change, as unified diffs\nvega config apply [UNIT...]  # write; refuses units chezmoi still manages\nvega config print UNIT       # the rendered file of a single-file unit\nvega config init SOURCE      # copy a repo default to ~/.config/vega/config/ to edit it\nvega config check            # dcg version and per-agent guard registration\nvega config infra            # the infra vega needs: required/optional, state, next step\n```\n\n- `vega config` lists units; groups: instructions, hooks, herdr-app.\n- `mise run install-dcg` installs checksum-pinned dcg 0.16.0 and rolls back on strict doctor failure.\n- `pi.dcg` (in `hooks`) manages `~/.pi/agent/extensions/dcg-guard.ts`; restart pi after apply.\n  `claude.settings` and `codex.hooks` merge dcg PreToolUse from `dcg/hook.json`.\n- Guards require `~/.local/bin/dcg`; absent binaries remove managed guards. Bootstrap with\n  `mise run install-dcg -- --configure-hooks` (`claude.dcg` preserves preferences).\n- `dcg.config` and `dcg.packs` replace config.toml and their YAML pack targets;\n  `allowlist.toml` stays user-owned. Preview: `vega config diff dcg.config dcg.packs`.\n- Sources in `~/.config/vega/config/` override `config/` at the same relative path.\n  Edit sources; whole-file apply keeps `<file>.vega-bak`.\n- Shared JSON is key-merged. Seeded preferences preserve local choices until their source changes.\n- `claude.hooks` installs/enables `vega-hooks@vega-local` through Claude's CLI in user scope.\n  Verified installation precedes legacy hook removal. Restart Claude sessions.\n- `managed (chezmoi)`: the dotfiles still own the target; apply leaves it until they drop it.\n- `vega deploy apply` runs `vega config apply` on every host; install-cli.sh applies only `hooks`.\n- Apply retains 256 redacted results in `$XDG_STATE_HOME/vega/config-evidence.json`:\n  phases, targets, operations and presence, never values.\n- `infra`: 50k deps warning (`mise run target-sweep`), BatchMode Git SSH auth.\n  `--fleet`: auth on hc machines and registry-name checks; failures exit 1.\n  Name fix: `hc machine rename <old> <host>`; SSH setup: docs/design/ssh-agent.md.\n- Apply `herdr-app` together: checked mods precede layout. Decisions open the inbox;\n  status or scale reopens it.\n\nService endpoints are explicit local config, outside the rendered config units.\nNATS needs `VEGA_NATS_URL` or `vega/nats.url`; Dolt needs `VEGA_BD_REMOTE` or\n`vega/bd.remote`, and database creation also needs `VEGA_BD_SQL` or `vega/bd.sql`.\nFiles are first-line values under `$XDG_CONFIG_HOME` (normally `~/.config`);\nenvironment overrides win. A tailnet alone does not configure either service.\nJanitor embeddings similarly need `VEGA_JANITOR_EMBED_ENDPOINT` or\n`vega/janitor-embed.url`. Preserve host endpoints when upgrading.\n\n`vegad-start` checks login service installation; `vega post relay status` reports runtime.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-config <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown unit contract-unknown-command (known: dcg.config dcg.packs claude.md codex.md pi.md claude.styles claude.settings claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg hc.config skills agentsview herdr-app.keys herdr-app.themes herdr-app.vega-inbox herdr-app.vega-window-tabs herdr-app.vega-sidebar herdr-app.mods herdr-app.vega-tabs herdr-app.vega-pane herdr-app.vega-services herdr-app.layouts herdr-app.profiles herdr-app.settings browser.agent-browser instructions hooks herdr-app),vega config lists the units\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nThe coding agents', herdr's and dcg's config, owned by vega: status, diff, apply\n\nUsage: vega config [OPTIONS] [UNITS]...\n       vega config <COMMAND>\n\nCommands:\n  diff   Unified diff of every target apply would change\n  apply  Write the units (default: all); a unit chezmoi manages is left alone\n  print  Print the rendered file of a single-file unit\n  init   Copy a repo default to ~/.config/vega/config/ for local editing\n  infra  The infra vega needs on this host: level, state, what it enables, next step [alias: check]\n  help   Print this message or the help of the given subcommand(s)\n\nArguments:\n  [UNITS]...  Units or groups to show (default: all)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: each unit's target, ownership and state, and the local sources.\nService endpoints: first-line files under $XDG_CONFIG_HOME/vega (normally ~/.config/vega):\nnats.url, bd.remote, bd.sql, janitor-embed.url. Environment overrides win; no endpoint defaults.\nSee docs/design/config.md, Service endpoints, before upgrading existing estate hosts.\n\nExamples:\n  vega config                 # status\n  vega config diff codex.md   # what apply would change\n  vega config apply           # every unit\n  vega config apply hooks     # the agent hooks only\n  vega config init instructions/vega.md\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "The coding agents', herdr's and dcg's config, owned by vega: status, diff, apply\n\nUsage: vega config [OPTIONS] [UNITS]...\n       vega config <COMMAND>\n\nCommands:\n  diff   Unified diff of every target apply would change\n  apply  Write the units (default: all); a unit chezmoi manages is left alone\n  print  Print the rendered file of a single-file unit\n  init   Copy a repo default to ~/.config/vega/config/ for local editing\n  infra  The infra vega needs on this host: level, state, what it enables, next step [alias: check]\n  help   Print this message or the help of the given subcommand(s)\n\nArguments:\n  [UNITS]...  Units or groups to show (default: all)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: each unit's target, ownership and state, and the local sources.\nService endpoints: first-line files under $XDG_CONFIG_HOME/vega (normally ~/.config/vega):\nnats.url, bd.remote, bd.sql, janitor-embed.url. Environment overrides win; no endpoint defaults.\nSee docs/design/config.md, Service endpoints, before upgrading existing estate hosts.\n\nExamples:\n  vega config                 # status\n  vega config diff codex.md   # what apply would change\n  vega config apply           # every unit\n  vega config apply hooks     # the agent hooks only\n  vega config init instructions/vega.md\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-config\ndescription: Shows, diffs and applies the coding agents', herdr-app's and dcg's config that vega owns (instructions, output styles, settings, hooks, global skills, herdr-app config, dcg config and packs), rendered from repo defaults or local overrides in ~/.config/vega/config. Use when these instructions, hooks or configs drift, to change them, or to check what a deploy would write.\n---\n\n# vega config: agent, herdr-app and dcg config from one source\n\n```\nvega config                  # per unit: target, ownership, state; local sources\nvega config diff [UNIT...]   # what apply would change, as unified diffs\nvega config apply [UNIT...]  # write; refuses units chezmoi still manages\nvega config print UNIT       # the rendered file of a single-file unit\nvega config init SOURCE      # copy a repo default to ~/.config/vega/config/ to edit it\nvega config check            # dcg version and per-agent guard registration\nvega config infra            # the infra vega needs: required/optional, state, next step\n```\n\n- `vega config` lists units; groups: instructions, hooks, herdr-app.\n- `mise run install-dcg` installs checksum-pinned dcg 0.16.0 and rolls back on strict doctor failure.\n- `pi.dcg` (in `hooks`) manages `~/.pi/agent/extensions/dcg-guard.ts`; restart pi after apply.\n  `claude.settings` and `codex.hooks` merge dcg PreToolUse from `dcg/hook.json`.\n- Guards require `~/.local/bin/dcg`; absent binaries remove managed guards. Bootstrap with\n  `mise run install-dcg -- --configure-hooks` (`claude.dcg` preserves preferences).\n- `dcg.config` and `dcg.packs` replace config.toml and their YAML pack targets;\n  `allowlist.toml` stays user-owned. Preview: `vega config diff dcg.config dcg.packs`.\n- Sources in `~/.config/vega/config/` override `config/` at the same relative path.\n  Edit sources; whole-file apply keeps `<file>.vega-bak`.\n- Shared JSON is key-merged. Seeded preferences preserve local choices until their source changes.\n- `claude.hooks` installs/enables `vega-hooks@vega-local` through Claude's CLI in user scope.\n  Verified installation precedes legacy hook removal. Restart Claude sessions.\n- `managed (chezmoi)`: the dotfiles still own the target; apply leaves it until they drop it.\n- `vega deploy apply` runs `vega config apply` on every host; install-cli.sh applies only `hooks`.\n- Apply retains 256 redacted results in `$XDG_STATE_HOME/vega/config-evidence.json`:\n  phases, targets, operations and presence, never values.\n- `infra`: 50k deps warning (`mise run target-sweep`), BatchMode Git SSH auth.\n  `--fleet`: auth on hc machines and registry-name checks; failures exit 1.\n  Name fix: `hc machine rename <old> <host>`; SSH setup: docs/design/ssh-agent.md.\n- Apply `herdr-app` together: checked mods precede layout. Decisions open the inbox;\n  status or scale reopens it.\n\nService endpoints are explicit local config, outside the rendered config units.\nNATS needs `VEGA_NATS_URL` or `vega/nats.url`; Dolt needs `VEGA_BD_REMOTE` or\n`vega/bd.remote`, and database creation also needs `VEGA_BD_SQL` or `vega/bd.sql`.\nFiles are first-line values under `$XDG_CONFIG_HOME` (normally `~/.config`);\nenvironment overrides win. A tailnet alone does not configure either service.\nJanitor embeddings similarly need `VEGA_JANITOR_EMBED_ENDPOINT` or\n`vega/janitor-embed.url`. Preserve host endpoints when upgrading.\n\n`vegad-start` checks login service installation; `vega post relay status` reports runtime.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-config <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown unit contract-unknown-command (known: dcg.config dcg.packs claude.md codex.md pi.md claude.styles claude.settings claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg hc.config skills agentsview herdr-app.keys herdr-app.themes herdr-app.vega-inbox herdr-app.vega-window-tabs herdr-app.vega-sidebar herdr-app.mods herdr-app.vega-tabs herdr-app.vega-pane herdr-app.vega-services herdr-app.layouts herdr-app.profiles herdr-app.settings browser.agent-browser instructions hooks herdr-app),vega config lists the units\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nThe coding agents', herdr's and dcg's config, owned by vega: status, diff, apply\n\nUsage: vega config [OPTIONS] [UNITS]...\n       vega config <COMMAND>\n\nCommands:\n  diff   Unified diff of every target apply would change\n  apply  Write the units (default: all); a unit chezmoi manages is left alone\n  print  Print the rendered file of a single-file unit\n  init   Copy a repo default to ~/.config/vega/config/ for local editing\n  infra  The infra vega needs on this host: level, state, what it enables, next step [alias: check]\n  help   Print this message or the help of the given subcommand(s)\n\nArguments:\n  [UNITS]...  Units or groups to show (default: all)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: each unit's target, ownership and state, and the local sources.\nService endpoints: first-line files under $XDG_CONFIG_HOME/vega (normally ~/.config/vega):\nnats.url, bd.remote, bd.sql, janitor-embed.url. Environment overrides win; no endpoint defaults.\nSee docs/design/config.md, Service endpoints, before upgrading existing estate hosts.\n\nExamples:\n  vega config                 # status\n  vega config diff codex.md   # what apply would change\n  vega config apply           # every unit\n  vega config apply hooks     # the agent hooks only\n  vega config init instructions/vega.md\n",
+      "stderr": ""
+    }
+  }
+}

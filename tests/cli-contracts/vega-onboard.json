@@ -1,0 +1,86 @@
+{
+  "direct": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Onboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-onboard\ndescription: Onboards a host to vega and shows what changed after an upgrade. Lists the required and optional infra (mise, cargo, an agent; NATS, tailnet, Dolt, gh and more) with the next step per gap, applies the default agent config without replacing the user's own files, and lists the changelog entries since this host's last look. Use when vega was just installed or upgraded on a host, or when a vega feature does not work there.\n---\n\n# vega onboard: set up a host, catch up after an upgrade\n\n```\nvega onboard                   # mode, changes since last seen, infra, what apply would do\nvega onboard apply             # write the defaults, record the changelog as seen\nvega onboard changes [--all]   # changelog entries since last seen (or all)\n```\n\n- Modes: `first run` (never applied here), `upgrade` (changelog blocks newer than the last seen),\n  `current`. The view never writes.\n- Required gaps first: each row carries its next command. Ask the user before installing anything.\n- dcg is recommended: the view checks its binary and Claude/Codex PreToolUse hooks.\n  Follow dcg's install/doctor guidance; onboard does not install the binary or register its hooks.\n- Optional parts are feature sets (NATS: `vega post` and vegad; Dolt: `vega bd` sync; gh/tea:\n  `vega ci`); without them the core still works.\n- `vega post relay install` once per host, also without a broker: vegad then runs in local mode\n  (sidebar, attention, upgrade proposals typed into the vega session; cross-host mail off).\n- `apply`: hooks and skills always (they only add vega's entries); whole files (CLAUDE.md,\n  AGENTS.md, output styles, dcg.config and dcg.packs) and settings keys\n  only where the user has none. Missing dcg config/packs are written; differing ones are kept.\n  A `kept` unit is the user's own: `vega config diff <unit>` shows the default, `vega config apply\n  <unit>` takes it.\n- Act on `migration` entries in the changes; tell the user about `feature` entries.\n- Upgrade: `vega upgrade` (pull, install, moshi-hook, then this view of the new binary).\n\nNATS and Dolt need explicit endpoint configuration; Tailscale alone does not\nconfigure them. Before upgrading hosts, preserve their existing addresses in\n`VEGA_NATS_URL` / `vega/nats.url`, `VEGA_BD_REMOTE` / `vega/bd.remote`, and (for\ndatabase creation) `VEGA_BD_SQL` / `vega/bd.sql`. Files are first-line values under\n`$XDG_CONFIG_HOME` (normally `~/.config`); environment overrides win.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-onboard <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nOnboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nOnboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    }
+  },
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Onboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-onboard\ndescription: Onboards a host to vega and shows what changed after an upgrade. Lists the required and optional infra (mise, cargo, an agent; NATS, tailnet, Dolt, gh and more) with the next step per gap, applies the default agent config without replacing the user's own files, and lists the changelog entries since this host's last look. Use when vega was just installed or upgraded on a host, or when a vega feature does not work there.\n---\n\n# vega onboard: set up a host, catch up after an upgrade\n\n```\nvega onboard                   # mode, changes since last seen, infra, what apply would do\nvega onboard apply             # write the defaults, record the changelog as seen\nvega onboard changes [--all]   # changelog entries since last seen (or all)\n```\n\n- Modes: `first run` (never applied here), `upgrade` (changelog blocks newer than the last seen),\n  `current`. The view never writes.\n- Required gaps first: each row carries its next command. Ask the user before installing anything.\n- dcg is recommended: the view checks its binary and Claude/Codex PreToolUse hooks.\n  Follow dcg's install/doctor guidance; onboard does not install the binary or register its hooks.\n- Optional parts are feature sets (NATS: `vega post` and vegad; Dolt: `vega bd` sync; gh/tea:\n  `vega ci`); without them the core still works.\n- `vega post relay install` once per host, also without a broker: vegad then runs in local mode\n  (sidebar, attention, upgrade proposals typed into the vega session; cross-host mail off).\n- `apply`: hooks and skills always (they only add vega's entries); whole files (CLAUDE.md,\n  AGENTS.md, output styles, dcg.config and dcg.packs) and settings keys\n  only where the user has none. Missing dcg config/packs are written; differing ones are kept.\n  A `kept` unit is the user's own: `vega config diff <unit>` shows the default, `vega config apply\n  <unit>` takes it.\n- Act on `migration` entries in the changes; tell the user about `feature` entries.\n- Upgrade: `vega upgrade` (pull, install, moshi-hook, then this view of the new binary).\n\nNATS and Dolt need explicit endpoint configuration; Tailscale alone does not\nconfigure them. Before upgrading hosts, preserve their existing addresses in\n`VEGA_NATS_URL` / `vega/nats.url`, `VEGA_BD_REMOTE` / `vega/bd.remote`, and (for\ndatabase creation) `VEGA_BD_SQL` / `vega/bd.sql`. Files are first-line values under\n`$XDG_CONFIG_HOME` (normally `~/.config`); environment overrides win.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-onboard <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unrecognized subcommand 'contract-unknown-command',valid usage below\nOnboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unexpected argument '--contract-bad-flag' found,valid usage below\nOnboard this host to vega; after an upgrade, what changed since the last look\n\nUsage: vega onboard [OPTIONS]\n       vega onboard <COMMAND>\n\nCommands:\n  apply    Write the default config (never over your own files) and record the changelog as seen\n  changes  Changelog entries since the last seen block\n  help     Print this message or the help of the given subcommand(s)\n\nOptions:\n      --skill    Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)\n  -V, --version  Print the bare version\n  -h, --help     Print help\n\nWithout a command: mode (first run, upgrade, current), the changes since the last seen changelog block,\nthe required and optional infra with next steps, and what apply would do per config unit. Never writes.\n\nExamples:\n  vega onboard\n  vega onboard apply\n  vega onboard changes --all\n",
+      "stderr": ""
+    }
+  }
+}
