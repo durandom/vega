@@ -53,7 +53,11 @@ pub fn ask_parent() {
     let name = if t.name.is_empty() { "-" } else { &t.name };
     let parent = vega_herdr::state::parent_of(&pane, name).or_else(|| {
         t.parent.as_ref().map(|p| Parent {
-            pane: p.record_address(),
+            pane: {
+                let mut local = p.clone();
+                local.machine = None;
+                local.record_address()
+            },
             host: p
                 .machine
                 .clone()

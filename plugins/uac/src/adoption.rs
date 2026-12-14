@@ -79,12 +79,13 @@ pub fn receive(args: &[String]) -> Result<(), Failure> {
         return Err(invalid());
     };
     let r: Request = serde_json::from_str(payload).map_err(|_| invalid())?;
-    let address = vega_herdr::mux::TerminalId::parse(&r.target)
+    let address = vega_herdr::mux::TerminalId::parse_target(&r.target)
         .filter(|a| a.machine.is_none())
         .ok_or_else(invalid)?;
     if r.schema != 1
         || r.parent.host.is_empty()
-        || vega_herdr::mux::TerminalId::parse(&r.parent.pane).is_none_or(|p| p.machine.is_some())
+        || vega_herdr::mux::TerminalId::parse_target(&r.parent.pane)
+            .is_none_or(|p| p.machine.is_some())
         || st::Mode::parse(&r.mode).is_none()
     {
         return Err(invalid());

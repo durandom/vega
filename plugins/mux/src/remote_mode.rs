@@ -3,7 +3,7 @@ use super::*;
 use vega_herdr::mux::TerminalId;
 
 pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Failure> {
-    let address = TerminalId::parse(target);
+    let address = TerminalId::parse_target(target);
     let qualified = address.as_ref().and_then(|p| p.machine.as_deref());
     if let (Some(scope), Some(host)) = (machine(), qualified) {
         if scope != host {

@@ -313,7 +313,7 @@ pub fn spawn(
     );
     let undelivered = prompt.filter(|_| v.first_message_sent == Some(false)
         || (!mux.caps().first_turn_wait && v.first_message_sent.is_none()));
-    if let Some(text) = undelivered {
+    let mut brief_retained = undelivered.is_some_and(|text| {
         keep_brief(
             &pane,
             &KeptBrief {
@@ -323,10 +323,11 @@ pub fn spawn(
                 brief: text.into(),
                 no_parent,
             },
-        );
-    }
+        )
+    });
     if let Some(host) = machine() {
         remote_spawn::save(host, &record, undelivered)?;
+        brief_retained |= undelivered.is_some();
     }
     if let Some(dialog) = startup_dialog(mux, &v, kind) {
         let hint = if undelivered.is_some() {
@@ -349,7 +350,7 @@ pub fn spawn(
     );
     if prompt.is_some() {
         println!("prompt: passed to harness at launch; use show to inspect startup");
-        if v.first_message_sent.is_none() {
+        if v.first_message_sent.is_none() && brief_retained {
             println!("delivery: consumption unknown; brief retained; inspect startup before any explicit send");
         }
     }

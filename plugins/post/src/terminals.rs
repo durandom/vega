@@ -23,7 +23,7 @@ pub fn is_local_hc(pane: &str) -> bool {
 
 /// Any supported full terminal address, including Rex's backend prefix.
 pub fn is_terminal(pane: &str) -> bool {
-    TerminalId::parse(pane).is_some()
+    TerminalId::parse_target(pane).is_some()
 }
 
 /// Snapshot authority belongs only to the configured backend and local owner.
@@ -199,7 +199,7 @@ pub fn prompt(pane: &str, text: &str) -> Result<(), Failure> {
 /// The qualified hc machine name is the registry host by convention.
 /// No SSH target, hostname heuristic, or persistent alias mapping participates.
 pub fn machine_host(pane: &str) -> Option<String> {
-    TerminalId::parse(pane)?.machine
+    TerminalId::parse_target(pane)?.machine
 }
 
 pub fn mail_target(
@@ -207,7 +207,11 @@ pub fn mail_target(
     host: Option<&str>,
     local: &str,
 ) -> Result<(String, String), Failure> {
-    if let Some(id) = TerminalId::parse(pane) {
+    // Legacy prose normalization applied to machine-qualified hc targets.
+    let id = TerminalId::parse(pane).or_else(|| {
+        TerminalId::parse_target(pane).filter(|id| id.machine.is_some())
+    });
+    if let Some(id) = id {
         if let Some(machine) = id.machine.as_deref() {
             if machine != vega_herdr::state::host_token(machine)
                 || machine != vega_registry::token(machine)
@@ -302,6 +306,20 @@ mod tests {
         assert_eq!(agents[1]["agent"], "codex");
         assert_eq!(agents[1]["space_folder"], "/repo");
     }
+    #[test]
+    fn hc_targets_pasted_from_prose_keep_the_remote_owner() {
+        for target in ["io/t7.", "`io/t7`", "(`hc:io/t7`).", "ask `io/t7`."] {
+            assert!(is_terminal(target), "{target}");
+            assert_eq!(machine_host(target).as_deref(), Some("io"), "{target}");
+            assert_eq!(mail_target(target, None, "here").unwrap(), ("t7".into(), "io".into()), "{target}");
+            assert_eq!(mail_target(target, Some("io"), "here").unwrap(), ("t7".into(), "io".into()), "{target}");
+            assert_eq!(mail_target(target, Some("other"), "here").unwrap_err().code, "machine_host_mismatch");
+        }
+        for target in ["t7.", "`hc:t7`"] {
+            assert_eq!(mail_target(target, None, "here").unwrap(), (target.into(), "here".into()));
+        }
+    }
+
     #[test]
     fn qualified_targets_use_the_machine_host_convention() {
         assert_eq!(

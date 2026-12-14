@@ -31,7 +31,7 @@ pub struct LiveState {
 
 impl LiveState {
     pub fn snapshot(&mut self, panes: impl Iterator<Item = String>) {
-        self.panes.retain(|p| !crate::terminals::is_terminal(p));
+        self.panes.retain(|p| !crate::terminals::is_local_terminal(p));
         self.panes.extend(panes);
         self.hc = true;
     }

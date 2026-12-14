@@ -73,6 +73,18 @@ impl TerminalId {
         })
     }
 
+    /// CLI targets keep hc's prose parsing; stored/wire identities use strict `parse`.
+    pub fn parse_target(target: &str) -> Option<Self> {
+        Self::parse(target).or_else(|| {
+            let pane = crate::pane::parse(target)?;
+            Some(Self {
+                backend: Backend::Hc,
+                machine: pane.machine,
+                id: pane.pane,
+            })
+        })
+    }
+
     /// Fill the owner at a host boundary. Never reinterpret an already qualified ID.
     pub fn on_owner(&self, machine: &str) -> Self {
         let mut id = self.clone();
