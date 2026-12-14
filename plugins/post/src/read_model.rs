@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use vega_api::ApiError;
 use vega_herdr::notes::{newest, Note, Store};
@@ -13,18 +13,130 @@ fn now_ms() -> u64 {
     crate::now_ms() as u64
 }
 
-#[derive(Clone, Default)]
+#[path = "read_model_demand.rs"]
+mod demand;
+use demand::{Demand, Interest, Schedule, Source, BEAT_GAP, FAST_GAP};
+
+#[derive(Default)]
+struct Control {
+    demand: Demand,
+    stopped: bool,
+}
+#[derive(Clone)]
 pub struct Shared {
     snapshot: Arc<Mutex<Value>>,
+    metadata: Arc<Mutex<Value>>,
     marks: Arc<Mutex<()>>,
+    control: Arc<(Mutex<Control>, Condvar)>,
+    epoch: Arc<Instant>,
+}
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            snapshot: Default::default(),
+            metadata: Default::default(),
+            marks: Default::default(),
+            control: Default::default(),
+            epoch: Arc::new(Instant::now()),
+        }
+    }
 }
 impl Shared {
     pub fn snapshot(&self) -> Value {
-        self.snapshot.lock().unwrap().clone()
+        let mut snapshot = self.snapshot.lock().unwrap().clone();
+        overlay_metadata(&mut snapshot, &self.metadata.lock().unwrap());
+        snapshot
     }
     pub(super) fn publish(&self, value: Value) {
+        *self.metadata.lock().unwrap() = metadata(&value);
         *self.snapshot.lock().unwrap() = value;
     }
+    fn elapsed(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+    fn notify(&self) {
+        self.control.1.notify_all();
+    }
+    fn active(&self) -> Option<(Interest, u64)> {
+        let mut control = self.control.0.lock().unwrap();
+        if control.stopped {
+            None
+        } else {
+            control.demand.active(self.elapsed())
+        }
+    }
+    fn wait(&self, duration: Duration) -> bool {
+        let guard = self.control.0.lock().unwrap();
+        if guard.stopped {
+            return false;
+        }
+        let (guard, _) = self.control.1.wait_timeout(guard, duration).unwrap();
+        !guard.stopped
+    }
+    fn wait_active(&self) -> Option<(Interest, u64)> {
+        let mut guard = self.control.0.lock().unwrap();
+        loop {
+            if guard.stopped {
+                return None;
+            }
+            if let Some(active) = guard.demand.active(self.elapsed()) {
+                return Some(active);
+            }
+            REGISTRY_WANTED.store(false, Ordering::Release);
+            guard = self.control.1.wait(guard).unwrap();
+        }
+    }
+    pub fn want(&self, params: &Value) -> Result<Value, ApiError> {
+        let (ttl, interest) = self
+            .control
+            .0
+            .lock()
+            .unwrap()
+            .demand
+            .want(self.elapsed(), params)?;
+        REGISTRY_WANTED.store(self.active().is_some(), Ordering::Release);
+        self.notify();
+        Ok(demand::lease_reply(ttl, &interest, now_ms()))
+    }
+    pub fn request(&self, method: &str, params: &Value) -> Result<Value, ApiError> {
+        if method == "project.overview" && params["project"].as_str().is_none_or(|p| p.is_empty()) {
+            return Err(error("invalid_params", "project must be a nonempty string"));
+        }
+        for field in ["project", "host"] {
+            if params.get(field).is_some_and(|v| !v.is_string()) {
+                return Err(error(
+                    "invalid_params",
+                    "project and host filters must be strings",
+                ));
+            }
+        }
+        self.control
+            .0
+            .lock()
+            .unwrap()
+            .demand
+            .read(self.elapsed(), method, params);
+        REGISTRY_WANTED.store(true, Ordering::Release);
+        self.notify();
+        self.get(method, params)
+    }
+    pub fn watch(&self, connection: u64, method: &str, params: &Value) {
+        self.control
+            .0
+            .lock()
+            .unwrap()
+            .demand
+            .watch(connection, method, params);
+        REGISTRY_WANTED.store(true, Ordering::Release);
+        self.notify();
+    }
+    pub fn connection(&self, id: u64) -> Watching {
+        Watching {
+            shared: self.clone(),
+            id,
+        }
+    }
+
     pub fn get(&self, method: &str, params: &Value) -> Result<Value, ApiError> {
         for name in ["project", "host"] {
             if params.get(name).is_some_and(|v| !v.is_string()) {
@@ -94,6 +206,23 @@ impl Shared {
         Ok(result)
     }
 }
+pub struct Watching {
+    shared: Shared,
+    id: u64,
+}
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.shared
+            .control
+            .0
+            .lock()
+            .unwrap()
+            .demand
+            .disconnect(self.id);
+        self.shared.notify();
+    }
+}
+
 fn error(code: &str, message: &str) -> ApiError {
     ApiError {
         code: code.into(),
@@ -111,7 +240,11 @@ fn registry() -> &'static Mutex<Registry> {
     static CACHE: OnceLock<Mutex<Registry>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
+static REGISTRY_WANTED: AtomicBool = AtomicBool::new(false);
 pub fn observe_registry(view: &vega_registry::View) {
+    if !REGISTRY_WANTED.load(Ordering::Acquire) {
+        return;
+    }
     *registry().lock().unwrap() = Registry {
         entries: view.entries.clone(),
         at_ms: now_ms(),
@@ -124,70 +257,96 @@ pub fn allow_sources(ready: bool) {
 }
 
 pub struct Worker {
-    stops: Vec<std::sync::mpsc::Sender<()>>,
+    shared: Shared,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        for stop in &self.stops {
-            let _ = stop.send(());
-        }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
+        self.shared.control.0.lock().unwrap().stopped = true;
+        self.shared.notify();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
         }
     }
 }
 pub fn start(root: PathBuf, shared: Shared) -> std::io::Result<Worker> {
-    let (slow_stop, slow_receiver) = std::sync::mpsc::channel();
-    let (update, updates) = std::sync::mpsc::sync_channel(1);
+    let updates = Arc::new(Mutex::new(None));
+    let update = updates.clone();
+    let slow_shared = shared.clone();
     let slow = std::thread::Builder::new()
         .name("vegad-ui-sources".into())
         .spawn(move || {
             let mut cache = Cache::default();
-            loop {
-                if SOURCES_READY.load(Ordering::Acquire) {
-                    cache.refresh();
-                }
-                // Only the latest complete refresh is needed. There is one worker,
-                // no request-driven jobs and no unbounded queue.
-                let _ = update.try_send(cache.clone());
-                if slow_receiver.recv_timeout(Duration::from_secs(15))
-                    != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            let mut schedule = Schedule::default();
+            let mut sources = worker::DemandedSources {
+                shared: slow_shared.clone(),
+            };
+            while let Some((interest, _)) = slow_shared.wait_active() {
+                if SOURCES_READY.load(Ordering::Acquire)
+                    && worker::refresh_sources(
+                        &mut schedule,
+                        slow_shared.elapsed(),
+                        Some(&interest),
+                        &mut cache,
+                        &mut sources,
+                    )
                 {
+                    *update.lock().unwrap() = Some(cache.clone());
+                    slow_shared.notify();
+                }
+                if !slow_shared.wait(Duration::from_secs(1)) {
                     break;
                 }
             }
         })?;
-    let (stop, receiver) = std::sync::mpsc::channel();
+    let fast_shared = shared.clone();
     let fast = std::thread::Builder::new()
         .name("vegad-read-model".into())
         .spawn(move || {
             let mut cache = Cache::default();
-            loop {
-                if let Ok(slow) = updates.try_recv() {
-                    cache.sources = slow.sources;
-                    cache.machines = slow.machines;
-                    cache.capacity = slow.capacity;
-                    cache.ci = slow.ci;
-                    cache.sync = slow.sync;
-                    cache.beads = slow.beads;
-                    cache.remote_notes = slow.remote_notes;
+            let mut writer = ProjectionWriter::default();
+            while let Some((_, until)) = fast_shared.wait_active() {
+                let now = fast_shared.elapsed();
+                if SOURCES_READY.load(Ordering::Acquire) {
+                    if let Some(slow) = updates.lock().unwrap().take() {
+                        cache.sources = slow.sources;
+                        cache.machines = slow.machines;
+                        cache.capacity = slow.capacity;
+                        cache.ci = slow.ci;
+                        cache.sync = slow.sync;
+                        cache.beads = slow.beads;
+                        cache.remote_notes = slow.remote_notes;
+                    }
+                    let mut output = Files {
+                        root: &root,
+                        shared: &fast_shared,
+                    };
+                    let result = writer.tick(
+                        Some(until.saturating_sub(now)),
+                        now,
+                        now_ms(),
+                        || {
+                            let reg = registry().lock().unwrap().clone();
+                            cache.snapshot(&root, &reg)
+                        },
+                        &mut output,
+                    );
+                    if let Err(e) = result {
+                        crate::log(&format!("UI projection: {e}"));
+                    }
                 }
-                let reg = registry().lock().unwrap().clone();
-                let snapshot = cache.snapshot(&root, &reg);
-                shared.publish(snapshot.clone());
-                if let Err(e) = write_projection(&root.join("ui/state.json"), &snapshot) {
-                    crate::log(&format!("UI projection: {e}"));
-                }
-                if receiver.recv_timeout(Duration::from_secs(2))
-                    != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                {
+                let delay = if SOURCES_READY.load(Ordering::Acquire) {
+                    writer.wait_ms(now)
+                } else {
+                    FAST_GAP
+                };
+                if !fast_shared.wait(Duration::from_millis(delay)) {
                     break;
                 }
             }
         })?;
     Ok(Worker {
-        stops: vec![stop, slow_stop],
+        shared,
         threads: vec![fast, slow],
     })
 }
@@ -224,83 +383,48 @@ struct Cache {
     attention: BTreeMap<String, Value>,
 }
 impl Cache {
-    fn measure<T>(&mut self, name: &str, f: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let value = f();
-        self.sources.insert(
-            name.into(),
-            json!({"at_ms":now_ms(),"elapsed_ms":start.elapsed().as_millis() as u64}),
-        );
-        value
-    }
-    fn refresh(&mut self) {
-        let previous_sources = self.sources.clone();
-        let machines = self.measure("machines", || {
-            vega_herdr::mux::current().and_then(|m| m.machines())
-        });
-        match machines {
-            Ok(rows) => self.machines = rows.into_iter().map(|m| json!({"name":m.name,"state":m.state,"target":m.target,"host":m.host,"via":m.via})).collect(),
-            Err(e) => { self.sources.get_mut("machines").unwrap()["error"] = json!(e.message); }
-        }
-        if registry().lock().unwrap().at_ms > 0 {
-            let notes = self.measure("notes", || {
-                vega_registry::read_notes_blocking(Duration::from_secs(4))
-            });
-            match notes {
-                Ok(notes) => self.remote_notes = notes,
-                Err(e) => {
-                    self.sources.get_mut("notes").unwrap()["error"] = json!(e);
+    fn refresh(&mut self, due: &[Source], sources: &mut impl Sources) {
+        for source in due {
+            let name = source.name();
+            let previous = self.sources.get(&name).cloned();
+            let started = Instant::now();
+            let value = sources.read(source);
+            let mut observed =
+                json!({"at_ms":now_ms(),"elapsed_ms":started.elapsed().as_millis() as u64});
+            match value {
+                Ok(value) => match source {
+                    Source::Machines => {
+                        self.machines = value.as_array().cloned().unwrap_or_default()
+                    }
+                    Source::Notes => {
+                        self.remote_notes = value
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Note::from_json)
+                            .collect()
+                    }
+                    Source::Capacity => {
+                        if let Some(error) = value["source_error"].as_str() {
+                            observed["error"] = json!(error);
+                        }
+                        self.capacity = value;
+                    }
+                    Source::Ci => self.ci = value,
+                    Source::Sync => self.sync = value,
+                    Source::Beads(project) => {
+                        self.beads.insert(project.clone(), value);
+                    }
+                },
+                Err(error) => {
+                    observed["error"] = json!(error);
                 }
             }
-        }
-        self.capacity = self.measure("capacity", capacity);
-        self.ci = self.measure("ci", ci);
-        let projects = self.measure("beads_sync", vega_bd_sync::store::projects);
-        self.sync = json!(projects.iter().map(|p| {
-            let s = vega_bd_sync::store::state(&p.key, &p.common);
-            json!({"project":p.key,"state":s.label(p),"last_pull":s.pulled,"last_push":s.pushed,"sync":s})
-        }).collect::<Vec<_>>());
-        for p in &projects {
-            if p.validate_location().is_err() {
-                continue;
+            if !observed["error"].is_null() {
+                observed["attempt_at_ms"] = observed["at_ms"].clone();
+                observed["at_ms"] = previous.map(|p| p["at_ms"].clone()).unwrap_or(Value::Null);
             }
-            // Bounded background work. Never start bd from an API request.
-            let summary = self.measure(&format!("beads:{}", p.key), || {
-                let mut command = vega_bd_sync::bd::bd(p, "ui-read-model");
-                command.args(["status", "--json"]);
-                let result = vega_bd_sync::bd::run(command, Duration::from_secs(3));
-                result
-                    .ok
-                    .then(|| {
-                        result.out.find('{').and_then(|at| {
-                            serde_json::Deserializer::from_str(&result.out[at..])
-                                .into_iter::<Value>()
-                                .next()
-                                .and_then(Result::ok)
-                        })
-                    })
-                    .flatten()
-                    .map(|v| v["summary"].clone())
-                    .filter(|v| !v.is_null())
-            });
-            if let Some(summary) = summary {
-                self.beads.insert(p.key.clone(), summary);
-            } else {
-                self.sources.get_mut(&format!("beads:{}", p.key)).unwrap()["error"] =
-                    json!("bd status unavailable");
-            }
-        }
-        if let Some(error) = self.capacity["source_error"].as_str() {
-            self.sources.get_mut("capacity").unwrap()["error"] = json!(error);
-        }
-        for (name, source) in &mut self.sources {
-            if !source["error"].is_null() {
-                source["attempt_at_ms"] = source["at_ms"].clone();
-                source["at_ms"] = previous_sources
-                    .get(name)
-                    .map(|s| s["at_ms"].clone())
-                    .unwrap_or(Value::Null);
-            }
+            self.sources.insert(name, observed);
         }
     }
     fn snapshot(&mut self, root: &Path, reg: &Registry) -> Value {
@@ -499,6 +623,10 @@ fn strip_times(v: &mut Value) {
                 "registry_at_ms",
                 "attempt_at_ms",
                 "sample_age",
+                "observed_at",
+                "polled",
+                "resets_in",
+                "runs_out_in",
                 "last_loop_at_ms",
                 "last_loop_ms",
             ] {
@@ -595,3 +723,7 @@ pub fn mark(root: &Path, shared: &Shared, method: &str, params: &Value) -> Resul
 #[cfg(test)]
 #[path = "read_model_test.rs"]
 mod tests;
+
+#[path = "read_model_worker.rs"]
+mod worker;
+use worker::{metadata, overlay_metadata, Files, ProjectionWriter, Sources};

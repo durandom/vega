@@ -247,6 +247,7 @@ async fn serve(stream: UnixStream, state: &State) {
         id: state.next_connection.fetch_add(1, Ordering::Relaxed),
         registry: state.uis.clone(),
     };
+    let _watching = state.model.connection(connection.id);
     let (ui_sender, mut ui_commands) = mpsc::channel::<ui_registry::Command>(16);
     let mut registered = false;
     let mut pending = BTreeMap::<u64, ui_registry::Command>::new();
@@ -367,6 +368,12 @@ async fn serve(stream: UnixStream, state: &State) {
                             last_loop_at_ms, last_loop_ms,
                         }).unwrap()
                     }
+                    "ui.want" => {
+                        match state.model.want(&request.params) {
+                            Ok(mut value) => {value["stream"]=json!(state.model_root.join("ui/state.json"));value},
+                            Err(error) => {if !send(&mut io,json!({"id":id,"error":error})).await {return;} continue;}
+                        }
+                    }
                     "notes.read" | "notes.clear" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
@@ -381,10 +388,11 @@ async fn serve(stream: UnixStream, state: &State) {
                         continue;
                     }
                     "attention.get" | "attention.watch" | "machines.get" | "project.overview" | "notes.list" | "notes.watch" => {
-                        match state.model.get(&request.method, &request.params) {
+                        match state.model.request(&request.method, &request.params) {
                             Ok(value) => {
                                 if request.method.ends_with(".watch") {
                                     let sub = if request.method == "attention.watch" {3} else {4};
+                                    state.model.watch(connection.id,&request.method,&request.params);
                                     model_watches.insert(request.method.clone(), (request.params.clone(), value["rev"].clone()));
                                     last_event = Instant::now(); json!({"sub":sub,"snapshot":value})
                                 } else { value }

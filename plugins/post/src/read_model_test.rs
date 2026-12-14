@@ -1,3 +1,4 @@
+use super::worker::LiveSources;
 use super::*;
 
 #[test]
@@ -169,6 +170,7 @@ fn scratch_views_fixture() {
     let mut client = vega_api::Client::connect(&socket).unwrap();
     let hello = client.call("hello", json!({})).unwrap();
     for method in [
+        "ui.want",
         "attention.get",
         "attention.watch",
         "machines.get",
@@ -184,6 +186,15 @@ fn scratch_views_fixture() {
             .iter()
             .any(|m| m == method));
     }
+    let lease = client
+        .call(
+            "ui.want",
+            json!({"client":"fixture","ttl_s":120,"projects":["org/project"]}),
+        )
+        .unwrap();
+    assert_eq!(lease["ttl_s"], 120);
+    assert!(lease["stream"].as_str().unwrap().ends_with("ui/state.json"));
+    assert!(client.call("ui.want", json!({"ttl_s":301})).is_err());
     let attention = client
         .call("attention.watch", json!({"project":"org/project"}))
         .unwrap();
@@ -235,4 +246,215 @@ fn scratch_views_fixture() {
     write_projection(&root.join("ui/state.json"), &expired).unwrap();
     assert_eq!(read(&root.join("ui/state.json")).unwrap(), expired);
     assert!(Shared::default().get("attention.get", &json!({})).is_err());
+    demanded_source_processes(&root);
+}
+
+#[derive(Default)]
+struct CountingOutput {
+    state: usize,
+    beats: Vec<u64>,
+    observations: usize,
+}
+impl worker::ProjectionOutput for CountingOutput {
+    fn observe(&mut self, _: &Value) {
+        self.observations += 1;
+    }
+    fn write(&mut self, file: worker::ProjectionFile, value: &Value) -> std::io::Result<()> {
+        match file {
+            worker::ProjectionFile::State => self.state += 1,
+            worker::ProjectionFile::Heartbeat => self.beats.push(value["at_ms"].as_u64().unwrap()),
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct CountingSources {
+    calls: Vec<Source>,
+}
+impl worker::Sources for CountingSources {
+    fn read(&mut self, source: &Source) -> Result<Value, String> {
+        self.calls.push(source.clone());
+        Ok(json!([]))
+    }
+}
+#[test]
+fn idle_minute_has_no_sources_builds_publications_or_writes() {
+    let mut schedule = Schedule::default();
+    let mut sources = CountingSources::default();
+    let mut cache = Cache::default();
+    let mut writer = ProjectionWriter::default();
+    let mut output = CountingOutput::default();
+    for now in (0..60_000).step_by(100) {
+        worker::refresh_sources(&mut schedule, now, None, &mut cache, &mut sources);
+        writer
+            .tick(
+                None,
+                now,
+                now,
+                || panic!("idle model was built"),
+                &mut output,
+            )
+            .unwrap();
+    }
+    assert!(sources.calls.is_empty());
+    assert_eq!(output.state, 0);
+    assert!(output.beats.is_empty());
+    assert_eq!(output.observations, 0);
+}
+#[test]
+fn unchanged_projection_only_beats_and_material_changes_are_spaced() {
+    let mut writer = ProjectionWriter::default();
+    let mut output = CountingOutput::default();
+    for now in (0..60_000).step_by(100) {
+        writer
+            .tick(
+                Some(120_000 - now),
+                now,
+                now,
+                || json!({"schema":1,"rev":"same","at_ms":now}),
+                &mut output,
+            )
+            .unwrap();
+    }
+    assert_eq!(output.state, 1);
+    assert_eq!(output.beats, (0..60_000).step_by(5000).collect::<Vec<_>>());
+    let count = output.state;
+    writer
+        .tick(
+            Some(60_000),
+            60_000,
+            60_000,
+            || json!({"rev":"changed","at_ms":60_000}),
+            &mut output,
+        )
+        .unwrap();
+    writer
+        .tick(
+            Some(60_000),
+            60_100,
+            60_100,
+            || panic!("scanned twice inside two seconds"),
+            &mut output,
+        )
+        .unwrap();
+    assert_eq!(output.state, count + 1);
+    writer
+        .tick(
+            None,
+            120_000,
+            120_000,
+            || panic!("expired lease built model"),
+            &mut output,
+        )
+        .unwrap();
+    assert_eq!(output.state, count + 1);
+}
+#[test]
+fn leases_reads_and_watch_lifetimes_bound_project_work() {
+    let mut demand = Demand::default();
+    demand
+        .want(
+            0,
+            &json!({"client":"first","ttl_s":120,"projects":["org/active"]}),
+        )
+        .unwrap();
+    let mut schedule = Schedule::default();
+    let interest = demand.active(0).unwrap().0;
+    assert!(schedule
+        .due(0, Some(&interest))
+        .contains(&Source::Beads("org/active".into())));
+    assert!(schedule.due(59_999, Some(&interest)).is_empty());
+    assert!(schedule
+        .due(60_000, Some(&interest))
+        .contains(&Source::Beads("org/active".into())));
+    assert!(demand.active(120_000).is_none());
+    demand.read(120_000, "project.overview", &json!({"project":"org/other"}));
+    assert_eq!(
+        demand.active(120_000).unwrap().0.projects,
+        BTreeSet::from(["org/other".into()])
+    );
+    assert!(demand.active(150_000).is_none());
+    demand.watch(1, "attention.watch", &json!({}));
+    assert!(demand.active(500_000).is_some());
+    demand.disconnect(1);
+    assert!(demand.active(500_000).is_none());
+    assert!(demand.want(0, &json!({"ttl_s":301})).is_err());
+}
+
+fn demanded_source_processes(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("source-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let scripts=[
+        ("hc","#!/bin/sh\nIFS= read -r request\nprintf 'hc\\n' >> \"$VEGA_SOURCE_LOG\"\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"machines\":[]}}\\n'\n"),
+        ("token-burn","#!/bin/sh\nprintf 'quota\\n' >> \"$VEGA_SOURCE_LOG\"\nprintf '[]\\n'\n"),
+        ("bd","#!/bin/sh\nprintf 'bd:%s\\n' \"$PWD\" >> \"$VEGA_SOURCE_LOG\"\nprintf '{\"summary\":{\"open_issues\":2}}\\n'\n")];
+    for (name, body) in scripts {
+        let path = bin.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let log = root.join("source-processes");
+    std::env::set_var("PATH", &bin);
+    std::env::set_var("VEGA_SOURCE_LOG", &log);
+    std::env::set_var("VEGA_TOKEN_BURN", bin.join("token-burn"));
+    for name in ["active", "unrequested"] {
+        let dir = root.join(name);
+        let common = dir.join(".git");
+        fs::create_dir_all(&common).unwrap();
+        let project = vega_bd_sync::store::Project {
+            key: format!("org/{name}"),
+            common,
+            dir: dir.clone(),
+            database: name.into(),
+            remote: String::new(),
+            bd: bin.join("bd"),
+            data: dir.join(".beads/dolt"),
+            since: 0,
+            resumed: 0,
+        };
+        assert!(vega_bd_sync::store::save_project(&project));
+    }
+    let mut schedule = Schedule::default();
+    let mut cache = Cache::default();
+    let mut sources = LiveSources;
+    for now in (0..60_000).step_by(1000) {
+        worker::refresh_sources(&mut schedule, now, None, &mut cache, &mut sources);
+    }
+    assert!(!log.exists());
+    let mut guarded = worker::DemandedSources {
+        shared: Shared::default(),
+    };
+    assert!(worker::Sources::read(&mut guarded, &Source::Machines).is_err());
+    assert!(!log.exists());
+    let mut demand = Demand::default();
+    demand
+        .want(60_000, &json!({"ttl_s":120,"projects":["org/active"]}))
+        .unwrap();
+    for now in (60_000..180_000).step_by(1000) {
+        let interest = demand.active(now).map(|d| d.0);
+        worker::refresh_sources(
+            &mut schedule,
+            now,
+            interest.as_ref(),
+            &mut cache,
+            &mut sources,
+        );
+    }
+    let lines = fs::read_to_string(&log).unwrap();
+    let lines: Vec<_> = lines.lines().collect();
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| **l == "hc").count(), 2);
+    assert_eq!(lines.iter().filter(|l| **l == "quota").count(), 4);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("bd:")).count(), 2);
+    assert!(lines.iter().all(|l| !l.contains("unrequested")));
+    assert_eq!(cache.beads.len(), 1);
+}
+
+#[test]
+fn freshness_and_countdowns_do_not_change_material_revision() {
+    let first = json!({"at":1,"at_ms":1,"polled":1,"sample_age":1,"resets_in":100,"runs_out_in":50,"value":1});
+    let next = json!({"at":2,"at_ms":2,"polled":2,"sample_age":2,"resets_in":99,"runs_out_in":49,"value":1});
+    assert_eq!(revision(&first), revision(&next));
+    assert_ne!(revision(&first), revision(&json!({"value":2})));
 }

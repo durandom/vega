@@ -44,6 +44,7 @@ Examples:
   vega api call ui.toast '{"title":"Ready","body":"Review the result"}'
 
 Read model methods:
+  ui.want {ttl_s, projects?: [<project>], client?: <lease name>}
   attention.get / attention.watch {project?, host?}
   machines.get {}
   project.overview {project}
@@ -54,3 +55,9 @@ Reads use the background cache and report age_ms and per-source timings/errors.
 Notes mutations advance this viewing host's watermarks; omitted upto uses the
 cached list. Attention and notes watches use sub 3 and 4, with a snapshot first.
 Changes share the inventory connection's maximum event rate of one per 2 s.
+Read-model workers are idle without demand. A read holds demand for 30 s;
+an open read-model watch holds it until disconnect. ui.want leases last at most
+300 s; ttl_s 0 revokes the named lease. Omitted projects requests no bd status.
+Mods renew 120 s leases once per minute. Host and project sources refresh at
+most once per 60 s. The state.json projection changes only on a material
+revision; state.rev provides a 5 s heartbeat and an availability deadline.

@@ -18,6 +18,7 @@ pub const METHODS: &[&str] = &[
     "notes.read",
     "notes.clear",
     "notes.watch",
+    "ui.want",
     "ui.register",
     "ui.event",
     "ui.toast",

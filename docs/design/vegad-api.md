@@ -282,12 +282,18 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   IDs. They advance this viewing host's watermarks. Open asks stay visible.
   Changes appear on the next projection refresh. Remote history refreshes in
   the background and retains its last good cache on failure.
-- Fast sources and the projection refresh every 2 s. A separate worker refreshes
-  expensive sources, then waits 15 s. It cannot stall fast sources or API health.
+- Workers sleep with no demand: no source calls, model builds, publications or
+  writes. Demand is an open attention/notes watch, a read in the last 30 s, or
+  `ui.want {ttl_s, projects?, client?}`. Leases last at most 300 s; zero revokes
+  that client's lease. Omitted projects means no per-project source work.
+- With demand, fast sources are sampled at most every 2 s. A separate worker
+  refreshes each requested host-wide source at most once per 60 s. Per-project
+  bd status runs only for projects named by overview reads or leases, also at
+  most once per 60 s. It cannot stall fast sources or API health.
   Process and broker sources stay disabled until identity startup passes.
   `sources` reports successful observation time, attempted time on error, elapsed
   milliseconds and errors. API reads calculate source ages; projections expose
-  the same timestamps. Missing observations stay null/unknown. CI's `polled`,
+  the same timestamps through heartbeat metadata. Missing observations stay null/unknown. CI's `polled`,
   quota `sample_age` and badge `at` retain source age. No read request starts a
   process, reads source files or connects to the broker. Notes mutations write
   watermarks in a bounded blocking task.
@@ -300,14 +306,26 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   change on a material revision or availability change. Projected badges are
   marked as already aged by vegad, avoiding a shared broadcast just to renew a
   timestamp. A projection outage clears them. The existing inventory writer and
-  publication cadence stay unchanged; timer recovery reads files with no process.
+  publication cadence stay unchanged. Data timers read only the small
+  `ui/state.rev` heartbeat; the full snapshot is parsed only when its revision
+  changes. Each active reader renews a 120 s lease with one CLI process per
+  minute, naming the focused project or its open project window. Closing a view
+  cancels its renewal timer; its demand expires without a shutdown process.
+- The projection writer follows inventory's material-change rule: `state.json`
+  changes only when material data changes, at most every 2 s. Timestamps, ages,
+  poll times and countdowns live in heartbeat metadata. `state.rev` is replaced
+  every 5 s while demanded. Its deadline marks availability; when demand expires,
+  both files are left untouched and the reader shows unavailable after that
+  deadline. No inactive marker write or periodic idle heartbeat is needed.
 - The persistent shared mod setting `vega.read-model: true` enables the status
   line and project Overview at the next app start. Missing/false keeps their old
   commands. Rollback: false, then restart the app. No live reload is needed or
   performed. Legacy starter and dismiss jobs stay in the old path. The opt-in
   reader requires an already running vegad. Other tabs and actions retain their
   commands. The inventory path comes from its existing startup call, including
-  XDG overrides; subsequent reads start no processes.
+  XDG overrides. The lease reply can also supply the projection path after a
+  daemon restart. Data reads start no processes; lease renewals are the explicit
+  one-minute exception.
 
 Project quota, CI and bead counts are local observations. For a project seen only
 on a remote host these fields are null, with `local: false`, rather than the
@@ -317,9 +335,34 @@ asks and UAC records remain available. Remote telemetry needs its own publisher.
 After deploying, the Slayer should enable at a planned app start. Check badges,
 a remote waiting pane, focused-project status segments, keychain state, and the
 Overview's asks, CI, quota and bead counts against the old views. Check that the
-two consumers start no vega/bd/hc/python processes on timer ticks. A stale or
+5/15 s data timers start no vega/bd/hc/python processes, and each reader starts
+only one ui.want renewal per minute. A stale or
 missing projection must show unavailable/unknown and recover when fresh. Toggle
 false and restart to check the old path. This switch is independent of `api.ui`.
+
+### Steady-state cost
+
+With the switch off and no other read/watch/lease demand, this read model adds
+zero child processes and zero file writes per minute. After disabling, outstanding
+mod leases expire within 120 s; direct API reads expire after 30 s. Existing
+inventory and legacy mod work are independent of this count.
+
+With V active readers and P distinct requested local projects, direct process
+starts are bounded by V lease renewals plus three host-wide children (one hc
+discovery and two quota reads) plus P bd status children per minute. Registry
+notes use at most one broker read batch per minute; CI and sync use Rust stores.
+A scratch test with one demanded project and another registered but unrequested
+project counts four vegad children per minute, and no status call for the other
+project. One status reader therefore costs five direct processes per minute;
+status plus Overview for the same project costs six. Startup discovery and
+the commands' own internal work are outside these steady-state direct-child counts.
+
+For unchanged material data there are zero state.json replacements per minute
+after the first snapshot, and twelve small heartbeat replacements per minute.
+Actual material changes can cause at most thirty snapshot replacements per minute.
+A simulated minute without demand asserts zero source calls, builds, publications
+and writes; another asserts one initial snapshot and twelve heartbeats for an
+unchanged model. These checks use the production scheduler and writer.
 
 ### Source cost measurement
 

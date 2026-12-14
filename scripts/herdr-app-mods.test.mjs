@@ -3794,15 +3794,22 @@ with p.open('a') as f:
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-test('read model switch keeps status timers process free and legacy commands when off', async () => {
+function projectionFiles(h, path, data) {
+  h.files.set(path, JSON.stringify(data));
+  const attention_at=Object.fromEntries((data.attention?.rows??[]).map(r=>[`${r.machine??""}/${r.project}`,r.at]));
+  h.files.set(path.replace(/state\.json$/, 'state.rev'), JSON.stringify({schema:1,active:true,rev:data.rev,
+    at_ms:data.at_ms,valid_until_ms:data.at_ms+15000,metadata:{attention_at,sources:data.sources}}));
+}
+
+test('read model switch keeps data timers process free and renews one lease per minute', async () => {
   for (const enabled of [false, true]) {
     const h = load('vega', {readModel: enabled});
     const now = Date.now(), stream = '/scratch/state/vega/mux/inventory.json';
     h.state.set('vega.mux.inventory.v1', {stream});
-    h.files.set('/scratch/state/vega/ui/state.json', JSON.stringify({schema:1, at_ms:now, rev:1,
+    projectionFiles(h, '/scratch/state/vega/ui/state.json', {schema:1, at_ms:now, rev:1,
       stream:'/scratch/state/vega/ui/state.json', attention:{rows:[{...row(), decisions:0, decision_texts:[]}]},
       machines:{rows:[{name:'fixture',state:'connected'}],keychains:{at:now/1000,local:'fixture',rows:[]}},
-      projects:{'project-a':{asks:[],ci:[],capacity:{windows:[]},sync:[{state:'ok'}],beads:{open:2}}}}));
+      projects:{'project-a':{asks:[],ci:[],capacity:{windows:[]},sync:[{state:'ok'}],beads:{open:2}}}});
     h.mod.init({}, h.cx);
     await h.flush();
     h.api.terminals = () => [{address:'t7',state:'live',cwd:'/repo',meta:{'vega.role':'uac','vega.project-id':'project-a'}}];
@@ -3820,6 +3827,12 @@ test('read model switch keeps status timers process free and legacy commands whe
       assert.equal(h.mod.ctxData.sync,'ok');
       assert.equal(h.mod.ctxData.beads.open,2);
       assert.equal(h.state.get('vega.badges')[0].project,'project-a');
+      for (const [ms,tick] of h.timers) if(ms===60000) tick(h.cx);
+      await h.flush();
+      const renewals=h.calls.filter(c=>c[0]==='exec');
+      assert.equal(renewals.length,1);
+      assert.deepEqual(Array.from(renewals[0][2]).slice(0,3),['api','call','ui.want']);
+      assert.deepEqual(JSON.parse(renewals[0][2][3]).projects,['project-a']);
     } else {
       assert(processes.some(c=>c[1]==='python3'));
       assert(processes.some(c=>c[1]==='vega' && c[2][0]==='capacity'));
@@ -3863,14 +3876,19 @@ test('projection heartbeats do not publish shared state, material updates and ou
   const path='/scratch/state/vega/ui/state.json';
   h.state.set('vega.mux.inventory.v1',{stream:'/scratch/state/vega/mux/inventory.json'});
   let sets=0;
+  let stateReads=0;
+  const readFile=h.api.fs.readFile;
+  h.api.fs.readFile=async (file,...args)=>{if(file===path)stateReads++;return readFile(file,...args);};
   h.api.setShared=(key,value)=>{sets++;h.state.set(key,value);};
-  const write=(rev,at_ms=Date.now())=>h.files.set(path,JSON.stringify({schema:1,rev,at_ms,stream:path,projects:{}}));
+  const write=(rev,at_ms=Date.now())=>projectionFiles(h,path,{schema:1,rev,at_ms,stream:path,projects:{}});
   write(1);await h.api.refreshReadModel(h.cx);
   assert.equal(sets,2);
   write(1,Date.now()+1000);await h.api.refreshReadModel(h.cx);
   assert.equal(sets,2);
+  assert.equal(stateReads,1,'heartbeat renewals only read the small revision file');
   write(2);await h.api.refreshReadModel(h.cx);
   assert.equal(sets,4);
+  assert.equal(stateReads,2);
   write(2,Date.now()-20000);await h.api.refreshReadModel(h.cx);
   assert.equal(sets,6);
   assert.equal(h.api.readModel(),null);
@@ -3892,12 +3910,12 @@ test('projected badge heartbeat renewal avoids shared writes and an outage clear
   const h=load('vega',{readModel:true}), file='/scratch/state/vega/ui/state.json';
   h.state.set('vega.mux.inventory.v1',{stream:'/scratch/state/vega/mux/inventory.json'});
   const snapshot={schema:1,rev:1,stream:file,at_ms:Date.now(),attention:{rows:[{...row(),decision_texts:[]}]},machines:{rows:[],keychains:{rows:[]}},projects:{}};
-  h.files.set(file,JSON.stringify(snapshot));h.mod.init({},h.cx);await h.flush();
+  projectionFiles(h,file,snapshot);h.mod.init({},h.cx);await h.flush();
   const previous=h.state.get('vega.badges');assert.equal(previous[0].read_model,true);
   snapshot.attention.rows[0].at++;snapshot.at_ms++;
-  h.files.set(file,JSON.stringify(snapshot));await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
+  projectionFiles(h,file,snapshot);await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
   assert.equal(h.state.get('vega.badges'),previous);
-  snapshot.at_ms=Date.now()-20000;h.files.set(file,JSON.stringify(snapshot));
+  snapshot.at_ms=Date.now()-20000;projectionFiles(h,file,snapshot);
   await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
   assert.equal(h.state.get('vega.badges').length,0);
 });

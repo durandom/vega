@@ -301,7 +301,12 @@ host switch is part of development verification.
 QuickJS exposes TCP sockets but no Unix socket path or streaming child output.
 The shared `vega/read-model.js` adapter watches the projection, parses outside
 render, and publishes shared values only on material changes or availability.
-The two consumers start no timer data processes with the setting enabled. Other
+The 5/15 s data timers start no processes with the setting enabled. Each active
+reader renews a 120 s ui.want lease with one CLI process per minute. The reader
+uses the small state.rev heartbeat and reads state.json only on a material
+revision. With no demand, vegad does no read-model work and leaves the heartbeat
+stale; the UI then shows unavailable. Per-project sources run only for demanded
+projects, no more than once a minute. Other
 tabs and actions keep their commands. The old starter stays in the old path;
 the new reader requires an already running vegad. See
 [API step 4](vegad-api.md#step-4-implementation-vega-105f25) for cache ages,

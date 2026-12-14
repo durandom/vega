@@ -484,7 +484,7 @@ export default class Agents extends View {
         // A window does not take the keyboard when it opens: own a focus handle so Esc works.
         this.focusHandle = cx.focus_handle?.();
         this.focusHandle?.focus();
-        if (readModelEnabled()) startReadModel(cx, cx => { this.readOverview(cx); });
+        if (readModelEnabled()) startReadModel(cx, cx => { this.readOverview(cx); }, () => [props()?.projectConfig]);
         cx.spawn(cx => this.readOverview(cx));
         cx.spawn(cx => this.readAsks(cx));
         if (this.currentTab() === "models") cx.spawn(cx => this.readModels(cx));

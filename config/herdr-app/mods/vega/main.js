@@ -126,7 +126,7 @@ export default class Vega extends View {
     this.started = new Map(); // machine -> {next: ms, fails}
     this.starting = false;
     this.seen = new Set(shared("vega.seen-decisions") ?? []);
-    if (this.useReadModel) startReadModel(cx, cx => { this.applyReadModel(cx); });
+    if (this.useReadModel) startReadModel(cx, cx => { this.applyReadModel(cx); }, () => [this.context().project]);
     cx.spawn(async (cx) => { await this.readKeychains(cx); });
     cx.timer.every(5000, (cx) => { cx.spawn(async (cx) => { await this.readKeychains(cx); }); });
     cx.spawn(async (cx) => {
