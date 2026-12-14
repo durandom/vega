@@ -480,13 +480,16 @@ mod tests {
     #[test]
     fn watches_coalesce_changes_and_heartbeat_without_new_producer() {
         let (_dir, path, shared, _server) = fixture();
+        // The server starts its gap before the client sees the reply or event, so the
+        // client clock may measure slightly less than the gap.
+        let slack = Duration::from_millis(250);
         let mut client = vega_api::Client::connect(&path).unwrap();
         client.call("inventory.watch", json!({})).unwrap();
         let start = Instant::now();
         shared.publish(view("second"));
         shared.publish(view("third"));
         let event = client.event().unwrap();
-        assert!(start.elapsed() >= CHANGE_GAP);
+        assert!(start.elapsed() + slack >= CHANGE_GAP);
         assert_eq!(event.event, "inventory.changed");
         assert_eq!(event.sub, 1);
         assert_eq!(event.data["rev"], "third");
@@ -494,11 +497,11 @@ mod tests {
         let start = Instant::now();
         shared.publish(view("fourth"));
         let next = client.event().unwrap();
-        assert!(start.elapsed() >= CHANGE_GAP);
+        assert!(start.elapsed() + slack >= CHANGE_GAP);
         assert_eq!(next.data["rev"], "fourth");
         let start = Instant::now();
         let beat = client.event().unwrap();
-        assert!(start.elapsed() >= HEARTBEAT);
+        assert!(start.elapsed() + slack >= HEARTBEAT);
         assert_eq!(beat.event, "heartbeat");
         assert_eq!(beat.sub, 1);
         assert_eq!(beat.data["rev"], next.data["rev"]);
