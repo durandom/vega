@@ -91,13 +91,15 @@ fn inbox_only_broker_tool_mail_is_local_and_holds_busy_panes_and_drafts() {
             d.status("invalid", "idle");
             let prompt_file =
                 std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("prompts");
+            let draft_screen =
+                std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("hc-screen-t2");
             for host in ["deimos", "puck"] {
                 let mut stream = js.create_stream(crate::stream_config(host)).await.unwrap();
                 let mut drafts = Drafts::default();
-                let now = std::time::Instant::now();
-                drafts
-                    .seen
-                    .insert("t2".into(), ("draft".into(), now, now));
+                // A seeded cache entry expires after DRAFT_RECHECK: the five
+                // t1 sends can outlast it under load. Keep the actual screen
+                // drafted, so the first read or any refresh holds t2.
+                std::fs::write(&draft_screen, "done\n› draft\n  GPT-6 · Ready\n").unwrap();
                 let mut mail: Vec<_> = [
                     crate::hygiene::AGENT,
                     crate::ci::AGENT,
@@ -135,7 +137,10 @@ fn inbox_only_broker_tool_mail_is_local_and_holds_busy_panes_and_drafts() {
                 );
 
                 // A later pass releases the held mail through the same local route.
-                drafts.seen.clear();
+                std::fs::remove_file(&draft_screen).unwrap();
+                // Make the next pass refresh the cleared input without waiting
+                // for the cache interval in wall time.
+                drafts.seen.get_mut("t2").unwrap().2 -= crate::DRAFT_RECHECK;
                 d.status("t3", "done");
                 let left = crate::deliver_tool_mail(&js, host, left, &d, &mut drafts).await;
                 assert!(left.is_empty());

@@ -42,7 +42,8 @@ elif args[0] == 'label':
     with (home/'labels').open('a') as f: f.write(json.dumps({'pane':args[1],'labels':p.get('labels')})+'\n')
     emit(get(args[1]))
 elif args[0] == 'read':
-    screen = home/'hc-screen'
+    screen = home/('hc-screen-'+args[1].replace('/','_'))
+    if not screen.exists(): screen = home/'hc-screen'
     emit({'text':screen.read_text() if screen.exists() else 'completed work', 'complete':True, 'how':'screen'})
 elif args[0] == 'send':
     assert '--force' not in args
