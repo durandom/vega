@@ -27,6 +27,7 @@ for mod in "$mods"/*; do
         cp -R "$mod" "$staged/$name" || exit 1
         mod="$staged/$name"
         cp "$mods/vega/terminals.js" "$mod/terminals.js" || exit 1
+        cp "$mods/vega/read-model.js" "$mod/read-model.js" || exit 1
     fi
     if [ "$mod" = "$staged/vega" ]; then
         cp "$mods/vega-sidebar/project-window.js" "$mod/" || exit 1

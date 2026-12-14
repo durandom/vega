@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
+function load(name, {allowFocus=false,crlf=false,consoleKind=null,readModel=false}={}) {
   const state = new Map(), storage = new Map(), calls = [], tasks = [], commands = [];
   const files = new Map(), fsCalls = [];
   const fakeFs = {
@@ -14,6 +14,7 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
     readFile: async (p, enc) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p); },
     writeFile: async (p, text) => { fsCalls.push(['write', p]); files.set(p, text); },
   };
+  if (readModel) state.set("vega.read-model", true);
   let props = {}, rendering = false, background = false;
   function el() {
     const obj={items:[],handlers:{}};let proxy;
@@ -27,12 +28,13 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
       return ()=>proxy;
     }});return proxy;
   }
-  const cx={notify(){},open_url:url=>calls.push(['open-url',url]),write_to_clipboard:text=>calls.push(['clipboard',text]),stop_propagation(){calls.push(['stop']);},timer:{every(){}},sleep(){background=true;return new Promise(()=>{});},spawn(f){background=false;const p=f(cx);if(!background)tasks.push(p);return p;}};
+  const timers = [];
+  const cx={notify(){},open_url:url=>calls.push(['open-url',url]),write_to_clipboard:text=>calls.push(['clipboard',text]),stop_propagation(){calls.push(['stop']);},timer:{every(ms, tick){timers.push([ms, tick]);}},sleep(){background=true;return new Promise(()=>{});},spawn(f){background=false;const p=f(cx);if(!background)tasks.push(p);return p;}};
   const api={View:class {},div:el,h_flex:el,v_flex:el,svg:source=>Object.assign(el(),{svgSource:source}),image:el,
     InputState:{new(options={}){assert.equal(rendering,false,'input state created in render');let value=options.value??'';return {handlers:{},on(event,f){this.handlers[event]=f;},value:()=>value,set_value:v=>{value=v;},focus(){assert(allowFocus,'focus stolen');calls.push(['focus']);}};}},
     Input:{new:el},ScrollHandle:{new:()=>({scroll_to_item:i=>calls.push(['scroll',i])})},
     Scrollbar:{vertical:el},v_virtual_list:(id,count,height,key,render)=>el().id(id).children(render({start:0,end:count})),
-    settings:()=>({zoom:1}),theme:()=>({}),shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),
+    settings:()=>({zoom:1,"vega.read-model":readModel}),theme:()=>({}),shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),
     props:()=>props,home:()=>'/scratch',terminals:()=>[{address:'t7',state:'live'}],
     agents:()=>[],panes:()=>[],spaces:()=>[],focused:()=>null,layout:()=>null,window:()=>null,
     setAgentOrder:a=>calls.push(['order',a]),
@@ -63,9 +65,14 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null}={}) {
       .replace('const CONSOLE_KIND = "popup"', consoleKind ? `const CONSOLE_KIND = ${JSON.stringify(consoleKind)}` : '$&');
     vm.runInContext(helper, context);
   }
+  if (name === 'vega' || name === 'vega-sidebar') {
+    const helper = fs.readFileSync(new URL('../config/herdr-app/mods/vega/read-model.js', import.meta.url), 'utf8')
+      .replace(/^import .*;\r?\n/gm, '').replaceAll('export async function', 'async function').replaceAll('export function', 'function');
+    vm.runInContext(helper, context);
+  }
   vm.runInContext(code,context);
   const mod=new context.Mod();
-  return {mod,state,storage,calls,cx,api:context,commands,files,fsCalls,newCopy:()=>new context.Mod(),setProps:p=>{props=p;},render(){rendering=true;try{return mod.render(cx);}finally{rendering=false;}},async flush(){await Promise.all(tasks.filter(p=>p));}};
+  return {mod,state,storage,calls,cx,timers,api:context,commands,files,fsCalls,newCopy:()=>new context.Mod(),setProps:p=>{props=p;},render(){rendering=true;try{return mod.render(cx);}finally{rendering=false;}},async flush(){await Promise.all(tasks.filter(p=>p));}};
 }
 const row=()=>({schema:2,project:'project-a',checkout:'/repo with spaces',at:Date.now()/1000,decisions:1,
   decision_texts:[{id:'b-1',title:'Choose',question:'What next?',project:'project-a'}],waiting_panes:[]});
@@ -77,6 +84,7 @@ function inventoryRuntime() {
     shared: key => state.get(key), setShared: (key, value) => { sets.push(key); state.set(key, value); },
     appHome: () => '/app', checking: () => false, appPanes: () => [], appAgents: () => [], appPrograms: () => [],
     exec: async (program, args) => { calls.push([program, [...args]]); if (response instanceof Error) throw response; return response; },
+    readModelEnabled: () => false,
     fs: {readFile: async path => { reads.push(path); if (!files.has(path)) throw Error('missing'); return files.get(path); }},
     watchFolder: path => { calls.push(['watch', path]); return new Promise(resolve => {wake = resolve;}); },
   };
@@ -3784,4 +3792,112 @@ with p.open('a') as f:
  assert r.returncode==1 and 'opening on this machine' in r.stderr,r.stderr
 `,script],{env,encoding:'utf8'});assert.equal(locked.status,0,locked.stderr);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('read model switch keeps status timers process free and legacy commands when off', async () => {
+  for (const enabled of [false, true]) {
+    const h = load('vega', {readModel: enabled});
+    const now = Date.now(), stream = '/scratch/state/vega/mux/inventory.json';
+    h.state.set('vega.mux.inventory.v1', {stream});
+    h.files.set('/scratch/state/vega/ui/state.json', JSON.stringify({schema:1, at_ms:now, rev:1,
+      stream:'/scratch/state/vega/ui/state.json', attention:{rows:[{...row(), decisions:0, decision_texts:[]}]},
+      machines:{rows:[{name:'fixture',state:'connected'}],keychains:{at:now/1000,local:'fixture',rows:[]}},
+      projects:{'project-a':{asks:[],ci:[],capacity:{windows:[]},sync:[{state:'ok'}],beads:{open:2}}}}));
+    h.mod.init({}, h.cx);
+    await h.flush();
+    h.api.terminals = () => [{address:'t7',state:'live',cwd:'/repo',meta:{'vega.role':'uac','vega.project-id':'project-a'}}];
+    h.api.focused = () => ({terminal:'t7'});
+    h.mod.ctx = h.mod.context();
+    h.calls.length = 0;
+    await h.mod.readContext(h.cx);
+    await h.mod.readKeychains(h.cx);
+    await h.mod.refresh(h.cx);
+    for (const [ms, tick] of h.timers) if ([1500, 5000, 15000].includes(ms)) tick(h.cx);
+    await h.flush();
+    const processes = h.calls.filter(c=>c[0]==='exec');
+    if (enabled) {
+      assert.equal(processes.length,0,JSON.stringify(processes));
+      assert.equal(h.mod.ctxData.sync,'ok');
+      assert.equal(h.mod.ctxData.beads.open,2);
+      assert.equal(h.state.get('vega.badges')[0].project,'project-a');
+    } else {
+      assert(processes.some(c=>c[1]==='python3'));
+      assert(processes.some(c=>c[1]==='vega' && c[2][0]==='capacity'));
+      assert(processes.some(c=>c[1]==='bd'));
+    }
+  }
+});
+
+test('read model Overview uses cached asks, CI, capacity and beads without tab timer processes', async () => {
+  for (const enabled of [false, true]) {
+    const h = load('vega-sidebar',{readModel:enabled});
+    h.setProps({projectConfig:'project-a',uac:'t7'});
+    h.api.agents=()=>[{address:'t7',state:'live',role:'uac',project:'project-a',cwd:'/repo'}];
+    h.state.set('vega.badges',[{...row(),decision_texts:[]}]);
+    const at = Date.now();
+    h.state.set('vega.read-model.rev','one');
+    h.state.set('vega.read-model.data',{schema:1,at_ms:at,projects:{'project-a':{
+      asks:[{line:'Review'}],ci:[{target:'main',verdict:'pass'}],capacity:{windows:[{binding:true,provider:'codex'}]},
+      beads:{open:3},uac:[],sync:[]}}});
+    // Avoid unrelated project preferences and input setup; exercise the same
+    // Overview reads that init schedules, with process calls recorded.
+    await h.mod.readOverview(h.cx); await h.mod.readAsks(h.cx);
+    const processes=h.calls.filter(c=>c[0]==='exec');
+    if(enabled) {
+      assert.equal(processes.length,0);
+      assert.equal(h.mod.beads.open,3);
+      assert.equal(h.mod.asks.list[0].line,'Review');
+      assert.equal(h.mod.ov.watches[0].verdict,'pass');
+      h.api.Date = class extends Date {static now(){return at+16000;}};
+      await h.mod.readOverview(h.cx);
+      assert.equal(h.mod.asks,'vegad not running');
+    } else {
+      assert.equal(processes.length,5);
+      assert(processes.some(c=>c[1]==='bd'));
+    }
+  }
+});
+
+test('projection heartbeats do not publish shared state, material updates and outages do', async () => {
+  const h=load('vega',{readModel:true});
+  const path='/scratch/state/vega/ui/state.json';
+  h.state.set('vega.mux.inventory.v1',{stream:'/scratch/state/vega/mux/inventory.json'});
+  let sets=0;
+  h.api.setShared=(key,value)=>{sets++;h.state.set(key,value);};
+  const write=(rev,at_ms=Date.now())=>h.files.set(path,JSON.stringify({schema:1,rev,at_ms,stream:path,projects:{}}));
+  write(1);await h.api.refreshReadModel(h.cx);
+  assert.equal(sets,2);
+  write(1,Date.now()+1000);await h.api.refreshReadModel(h.cx);
+  assert.equal(sets,2);
+  write(2);await h.api.refreshReadModel(h.cx);
+  assert.equal(sets,4);
+  write(2,Date.now()-20000);await h.api.refreshReadModel(h.cx);
+  assert.equal(sets,6);
+  assert.equal(h.api.readModel(),null);
+  assert.equal(h.calls.filter(c=>c[0]==='exec').length,0);
+});
+
+test('opted-in inventory recovery does not start commands on outage timers', async () => {
+  const h=inventoryRuntime(); h.api.readModelEnabled=()=>true;
+  h.files.set('/app/mods/vega/mod.json','{}'); h.response(new Error('core unavailable'));
+  h.api.startTerminals(h.cx,'vega');
+  for(let i=0;i<4;i++)await h.tick();
+  const starts=()=>h.calls.filter(c=>c[0]==='vega').length;
+  assert.equal(starts(),1,'one existing startup discovery attempt');
+  for(let i=0;i<3;i++){h.timers[0][1](h.cx);await h.tick();await h.tick();}
+  assert.equal(starts(),1,'recovery timers only read files');
+});
+
+test('projected badge heartbeat renewal avoids shared writes and an outage clears badges', async () => {
+  const h=load('vega',{readModel:true}), file='/scratch/state/vega/ui/state.json';
+  h.state.set('vega.mux.inventory.v1',{stream:'/scratch/state/vega/mux/inventory.json'});
+  const snapshot={schema:1,rev:1,stream:file,at_ms:Date.now(),attention:{rows:[{...row(),decision_texts:[]}]},machines:{rows:[],keychains:{rows:[]}},projects:{}};
+  h.files.set(file,JSON.stringify(snapshot));h.mod.init({},h.cx);await h.flush();
+  const previous=h.state.get('vega.badges');assert.equal(previous[0].read_model,true);
+  snapshot.attention.rows[0].at++;snapshot.at_ms++;
+  h.files.set(file,JSON.stringify(snapshot));await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
+  assert.equal(h.state.get('vega.badges'),previous);
+  snapshot.at_ms=Date.now()-20000;h.files.set(file,JSON.stringify(snapshot));
+  await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
+  assert.equal(h.state.get('vega.badges').length,0);
 });

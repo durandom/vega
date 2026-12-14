@@ -302,6 +302,15 @@ impl Store {
 
     /// Raises the watermarks (see `Seen::mark`) and saves them.
     pub fn mark(&self, upto: &BTreeMap<String, u64>, clear: bool) -> std::io::Result<Seen> {
+        // CLI actions and API mutations share one monotonic watermark store.
+        std::fs::create_dir_all(&self.dir)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("seen.lock"))?;
+        lock.lock()?;
         let mut seen = self.seen();
         seen.mark(upto, clear);
         std::fs::create_dir_all(&self.dir)?;
@@ -511,5 +520,33 @@ mod tests {
         assert_eq!(got.resolved, Some(1_800_000_100));
         assert!(!seen.is_unread(got));
         assert_eq!(seen.unread_of(&l, &[], "h").len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod concurrent_watermarks {
+    use super::*;
+    #[test]
+    fn parallel_viewer_updates_keep_every_watermark() {
+        let root = tempfile::tempdir().unwrap();
+        std::thread::scope(|scope| {
+            for id in 1..=8u64 {
+                let root = root.path();
+                scope.spawn(move || {
+                    Store { dir: root.into() }
+                        .mark(&BTreeMap::from([(format!("host-{id}"), id)]), id % 2 == 0)
+                        .unwrap();
+                });
+            }
+        });
+        let seen = Store {
+            dir: root.path().into(),
+        }
+        .seen();
+        assert_eq!(seen.read.len(), 8);
+        assert_eq!(seen.cleared.len(), 4);
+        for id in 1..=8u64 {
+            assert_eq!(seen.read[&format!("host-{id}")], id);
+        }
     }
 }

@@ -1,8 +1,9 @@
+import { readModelEnabled, startReadModel, readModel, refreshReadModel, projectOverview } from "./read-model.js";
 import { agents, terminals, startTerminals } from "./terminals.js";
 import { toggleConsole, renderConsole, consoleClosed, consoleCommand } from "./console.js";
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, focused, props } from "herdr";
+import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, focused, props, checking } from "herdr";
 import { openProjectWindow } from "./project-window.js";
 
 // The capacity provider behind an agent kind (vega lanista lanes: pi runs zai).
@@ -113,20 +114,23 @@ const START_OK_MS = 300000, START_RETRY_MS = 60000;
 
 export default class Vega extends View {
   init(_props, cx) {
+    if (checking()) return;
     startTerminals(cx, "vega");
     const p = _props ?? props() ?? {};
     if (p.consoleMachine) return;
     if (p.keychainTitle) { this.keychainTitle = p.keychainTitle; this.overlay = p.overlay; return; }
+    this.useReadModel = readModelEnabled();
     this.state = "checking";
     this.keychains = [];
-    cx.spawn(async (cx) => { await this.readKeychains(cx); });
-    cx.timer.every(5000, (cx) => { cx.spawn(async (cx) => { await this.readKeychains(cx); }); });
     this.refreshing = false;
     this.started = new Map(); // machine -> {next: ms, fails}
     this.starting = false;
     this.seen = new Set(shared("vega.seen-decisions") ?? []);
+    if (this.useReadModel) startReadModel(cx, cx => { this.applyReadModel(cx); });
+    cx.spawn(async (cx) => { await this.readKeychains(cx); });
+    cx.timer.every(5000, (cx) => { cx.spawn(async (cx) => { await this.readKeychains(cx); }); });
     cx.spawn(async (cx) => {
-      try { await exec("python3", ["-c", startRelay, `${home()}/.local/bin/vega-post`, "relay", "start"]); } catch (_) {}
+      try { if (!this.useReadModel) await exec("python3", ["-c", startRelay, `${home()}/.local/bin/vega-post`, "relay", "start"]); } catch (_) {}
       await this.refresh(cx);
     });
     cx.timer.every(15000, (cx) => {
@@ -152,6 +156,7 @@ export default class Vega extends View {
   }
 
   async readKeychains(cx) {
+    if (this.useReadModel) { this.applyReadModel(cx); return; }
     if (this.readingKeychains) return;
     this.readingKeychains = true;
     try {
@@ -295,6 +300,7 @@ export default class Vega extends View {
 
   // vega's --json views for the context project; local checkouts only (remote ones show badges).
   async readContext(cx) {
+    if (this.useReadModel) { this.applyReadModel(cx); return; }
     const ctx = this.ctx;
     if (!ctx?.project || this.readingContext) return;
     this.readingContext = true;
@@ -372,9 +378,14 @@ export default class Vega extends View {
   }
 
   async badges(cx) {
+    if (this.useReadModel) { await refreshReadModel(cx); this.applyReadModel(cx); return; }
     const result = await exec("python3", ["-c", readBadges, JSON.stringify(this.machines ?? []), JSON.stringify([...this.windowsMachines()])]);
     if (result.code !== 0) throw new Error("badge reader unavailable");
     const data = JSON.parse(result.stdout);
+    this.applyBadges(data, cx);
+  }
+
+  applyBadges(data, cx) {
     this.machines = data.machines ?? this.machines;
     // A host with no starter has no supported badge runtime yet either (native
     // Windows may lack python3). Keep its diagnostic in the provisioning state.
@@ -386,9 +397,9 @@ export default class Vega extends View {
     const received = new Set(data.rows.map(key));
     data.rows.push(...(shared("vega.badges") ?? []).filter(r => failed.has(r.machine || "local") && !received.has(key(r))));
     const now = Date.now()/1000;
-    const rows = data.rows.filter(r => now-r.at <= 60);
+    const rows = data.rows.filter(r => now-r.at <= 60).map(r => this.useReadModel ? {...r, read_model: true} : r);
     // A changed timestamp renews freshness, but never reopens an old decision.
-    const serialized = JSON.stringify(rows);
+    const serialized = JSON.stringify(this.useReadModel ? rows.map(({at, ...row}) => row) : rows);
     if (serialized !== this.lastBadges) {
       this.lastBadges = serialized;
       setShared("vega.badges", rows);
@@ -404,7 +415,7 @@ export default class Vega extends View {
       notify({title: `${fresh.length} new decision${fresh.length === 1 ? "" : "s"}`,
         body: fresh[0].title, action: {name: "vega.inbox"}});
     }
-    if (!this.watching) {
+    if (!this.useReadModel && !this.watching) {
       this.watching = true;
       cx.spawn(async (cx) => {
         try {
@@ -413,6 +424,27 @@ export default class Vega extends View {
         finally { this.watching = false; }
       });
     }
+  }
+
+  applyReadModel(cx) {
+    const data = readModel();
+    const live = data && Date.now() - data.at_ms <= 15000;
+    this.state = live ? "running" : "stopped";
+    this.machines = live ? data.machines?.rows ?? [] : [];
+    const keys = live ? data.machines?.keychains : null;
+    this.localKeychainHost = keys?.local;
+    this.applyKeychains(keys?.rows ?? [], keys?.at, cx);
+    this.applyBadges({rows: live ? [...(data.attention?.rows ?? [])] : [], machines: this.machines,
+      errors: live ? [...(data.attention?.errors ?? []), ...Object.entries(data.sources ?? {})
+        .filter(([name, source]) => source.error && (!name.startsWith("beads:") || name === `beads:${this.ctx?.project}`))
+        .map(([source, value]) => ({source, message: `${source}: ${value.error}`}))]
+        : [{source: "vegad", message: "vegad not running"}]}, cx);
+    const project = projectOverview(this.ctx?.project);
+    const value = {asks: project?.asks?.length ?? null, ci: project?.ci ?? null,
+      capacity: project?.capacity?.windows?.filter(w => w.binding) ?? [],
+      sync: project?.sync?.[0]?.state ?? null, beads: project?.beads ?? null};
+    const sig = JSON.stringify(value);
+    if (sig !== this.ctxSig) { this.ctxSig = sig; this.ctxData = value; cx.notify(); }
   }
 
   readErrors(errors, cx) {
@@ -425,6 +457,7 @@ export default class Vega extends View {
   }
 
   async refresh(cx) {
+    if (this.useReadModel) { await refreshReadModel(cx); this.applyReadModel(cx); return; }
     if (this.refreshing) return;
     this.refreshing = true;
     let state = "unavailable";

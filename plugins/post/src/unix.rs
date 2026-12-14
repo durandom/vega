@@ -19,6 +19,7 @@ include!("client_common.rs");
 // and may only touch the JetStream API of `VEGA_INBOX_<self>`.
 
 mod api;
+mod read_model;
 mod ui_registry;
 mod agents;
 mod archive;
@@ -1457,6 +1458,7 @@ async fn wait_for_identity(
     upgrade: &mut service::Upgrade,
     carry: &Carry,
 ) {
+    read_model::allow_sources(false);
     let mut last = None;
     loop {
         match identity::startup().await {
@@ -1464,6 +1466,7 @@ async fn wait_for_identity(
                 if last.is_some() {
                     log("identity: ready; leaving quiesced startup");
                 }
+                read_model::allow_sources(true);
                 service::write_mode("identity ready; starting workers");
                 return;
             }
@@ -4481,6 +4484,7 @@ impl Registry {
         self.dead_subjects.run(kv, host, &view.keys).await?;
         human::seen(host, &view);
         keychain::cache(&view, host);
+        read_model::observe_registry(&view);
         self.view = Some(view);
         Ok(RegistryUpdate::Synced(n))
     }

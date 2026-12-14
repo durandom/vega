@@ -113,6 +113,23 @@ it:
 The first gain needs no socket in the mods at all: `project.overview` and `machines.get` replace many
 process starts by one, and the attention projection removes the Python that parses the badge folder.
 
+### Mod runtime check (vega-105f.25)
+
+The generated `gpui-kit.d.ts` from `herdr-app check` on 2026-12-14 exposes
+`net.connect(host, port)` for TCP and `websocket.WebSocket.connect(url)`.
+Neither accepts a Unix socket path. `process.run` and `herdr.exec` return a
+promise of complete stdout/stderr after exit; there is no child stdout reader.
+`cx.spawn` schedules an async task, rather than a child process. The Claude
+mods research describes a different runtime and its `socketPath` is not present
+in these types. No running app was used to probe capabilities.
+
+Use the projection adapter at `$XDG_STATE_HOME/vega/ui/state.json`. One owner
+watches the folder, with a timer for recovery. Parse and compare in async tasks,
+never render. The shared terminal inventory remains owned by its existing
+producer. The opt-in mod setting is `vega.read-model` (boolean, default false) in
+herdr-app shared state (`shared.json`), sampled at app start. `settings()` only
+exposes app settings; it does not expose arbitrary mod keys. Set it false and restart the app to return to the old path.
+
 ### The CLI and vegad
 
 The CLI keeps calling the mux directly for terminal primitives (`vega mux spawn`, `send`, `read`, `live`).
@@ -243,6 +260,88 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   verify selection and toast fanout. With no UI, focus must report `ui_unavailable` while spawn succeeds.
   Verify the existing project/space hints in the sidebar. Restart-free rollback is `ui = false`.
 
+## Step 4 implementation (vega-105f.25)
+
+- `attention.get` / `attention.watch` return `{schema, rev, rows, errors, age_ms,
+  sources, stream}`. Optional `project` and `host` filter the rows. Original badge
+  timestamps, decisions and waiting panes stay intact. Remote panes are qualified
+  with their machine. Failed sources retain good rows until their original 60 s
+  expiry. A successful empty source clears its rows.
+- `machines.get` returns name, label, mux backend, vegad observation, paused and
+  keychain state, plus the keychain projection. Stale keychains become unknown.
+  Machine discovery runs once per background refresh. This adapter uses the
+  current hc backend. A missing peer beat means unknown, not stopped.
+- `project.overview {project}` returns asks, CI, capacity, beads sync, UAC/agent
+  records and bead counts. CI and sync use their existing Rust stores. Asks and
+  UAC records use vegad's cached registry view and note history. Capacity uses
+  the existing source adapter and resets ledger. Counts use background
+  `bd status --json` per provisioned local checkout, with a 3 s deadline.
+- `notes.list` / `notes.watch` return note rows with unread state and source
+  errors. Optional project/host filters match exact values. `notes.read` and
+  `notes.clear` accept `upto: {host: id}`; omission uses the cached list's newest
+  IDs. They advance this viewing host's watermarks. Open asks stay visible.
+  Changes appear on the next projection refresh. Remote history refreshes in
+  the background and retains its last good cache on failure.
+- Fast sources and the projection refresh every 2 s. A separate worker refreshes
+  expensive sources, then waits 15 s. It cannot stall fast sources or API health.
+  Process and broker sources stay disabled until identity startup passes.
+  `sources` reports successful observation time, attempted time on error, elapsed
+  milliseconds and errors. API reads calculate source ages; projections expose
+  the same timestamps. Missing observations stay null/unknown. CI's `polled`,
+  quota `sample_age` and badge `at` retain source age. No read request starts a
+  process, reads source files or connects to the broker. Notes mutations write
+  watermarks in a bounded blocking task.
+- Attention and notes watches snapshot first (sub 3 and 4), then coalesce to the
+  latest revision. Events share the inventory connection's 2 s minimum spacing.
+  Heartbeats continue every 5 s. Section revisions ignore sample timestamps;
+  capacity changes do not invalidate attention subscriptions.
+- `read-model.js` is staged into each mod beside `terminals.js`. It watches the
+  projection with timer recovery and keeps parsing outside render. Shared values
+  change on a material revision or availability change. Projected badges are
+  marked as already aged by vegad, avoiding a shared broadcast just to renew a
+  timestamp. A projection outage clears them. The existing inventory writer and
+  publication cadence stay unchanged; timer recovery reads files with no process.
+- The persistent shared mod setting `vega.read-model: true` enables the status
+  line and project Overview at the next app start. Missing/false keeps their old
+  commands. Rollback: false, then restart the app. No live reload is needed or
+  performed. Legacy starter and dismiss jobs stay in the old path. The opt-in
+  reader requires an already running vegad. Other tabs and actions retain their
+  commands. The inventory path comes from its existing startup call, including
+  XDG overrides; subsequent reads start no processes.
+
+Project quota, CI and bead counts are local observations. For a project seen only
+on a remote host these fields are null, with `local: false`, rather than the
+app host's quota presented as that remote project's quota. Registry attention,
+asks and UAC records remain available. Remote telemetry needs its own publisher.
+
+After deploying, the Slayer should enable at a planned app start. Check badges,
+a remote waiting pane, focused-project status segments, keychain state, and the
+Overview's asks, CI, quota and bead counts against the old views. Check that the
+two consumers start no vega/bd/hc/python processes on timer ticks. A stale or
+missing projection must show unavailable/unknown and recover when fresh. Toggle
+false and restart to check the old path. This switch is independent of `api.ui`.
+
+### Source cost measurement
+
+Measured on 2026-12-14 with the installed CLI, `nice -n 10`, an empty scratch Git
+checkout, private HOME/XDG directories and HC_SESSION, an unreachable fake broker
+address and empty capacity fixtures. No live app, core or provider was used.
+These are cold empty/error path costs, not estimates of a populated host:
+
+| Existing command | Milliseconds | Exit |
+| --- | ---: | ---: |
+| `vega notify list --project <id> --json` | 20 | 0 |
+| `vega ci --project <id> --json` | 80 | 0 |
+| `vega capacity --json` | 13 | 0 |
+| `vega bd status --project <id> --json` | 14 | 0 |
+| `vega uac --json` | 42 | 1 (no UAC in scratch checkout) |
+| `bd status --json` | 128 | 1 (no scratch Beads database) |
+
+Capacity can wait 3 s for each parallel token-burn child; notes can wait 4 s for
+the broker. Populated bd costs depend on the database; its background deadline
+here is 3 s. None belongs in a synchronous API read. Live timings remain visible
+in `sources` for the deployed workload.
+
 ## Migration
 
 Each step is one bead under vega-105f, lands alone and has a switch with a way back.
@@ -283,11 +382,11 @@ that follows in vega-105f.25. The built-in adapter still advertises focus/place 
 
 ## Not verified
 
-- Whether a herdr-app mod can open a socket or read a long-running process line by line.
+- Unix sockets and streaming child output are absent from the checked mod runtime; see above.
 - What `watchFolder` uses on Windows, and the non-Unix branch of `herdr_app::reachable()`.
 - Passing a listening socket across exec is not used. Step 2 tests rebind and reconnect with the real
   service lock and self-exec function in scratch XDG directories.
-- The cost of `project.overview` inside vegad: today each part is a separate command with its own cache.
+- Populated-host source costs: scratch costs and deadlines are above; deployed timings are reported per source.
 
 ## Decisions
 

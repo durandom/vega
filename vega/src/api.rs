@@ -54,11 +54,11 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             (method, params, false)
         }
         Operation::Watch { method } => {
-            if method != "inventory.watch" {
+            if !["inventory.watch", "attention.watch", "notes.watch"].contains(&method.as_str()) {
                 return error(
                     "usage",
                     "unsupported watch method",
-                    "vega api watch inventory.watch",
+                    "vega api watch inventory.watch|attention.watch|notes.watch",
                     2,
                 );
             }

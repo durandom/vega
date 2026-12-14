@@ -168,13 +168,13 @@ pub fn app_error(file: &Path, since: SystemTime, wait: Duration) -> Option<Strin
 }
 
 /// The vega mod owns its entire folder; local overrides resolve per shipped file.
-const MOD_FILES: [&str; 3] = ["main.js", "mod.json", "terminals.js"];
+const MOD_FILES: [&str; 4] = ["main.js", "mod.json", "terminals.js", "read-model.js"];
 
 /// Herdr resolves imports inside each mod directory, so shared modules are
 /// copied from the mod that owns them into every mod that imports them.
 pub(crate) fn source_path(mod_name: &str, file: &str) -> String {
     let source_mod = match file {
-        "terminals.js" => "vega",
+        "terminals.js" | "read-model.js" => "vega",
         "project-window.js" => "vega-sidebar",
         "console.js" => "vega-window-tabs",
         _ => mod_name,
@@ -196,6 +196,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "mod.json",
             "lock.svg",
             "project-window.js",
@@ -205,6 +206,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "link.js",
             "mod.json",
             "pin.svg",
@@ -214,6 +216,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "mod.json",
             "navigation.js",
             "console.js",
@@ -230,6 +233,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "mod.json",
             "UPSTREAM.md",
             "win-min.svg",
@@ -241,6 +245,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "link.js",
             "model.js",
             "helper.py",
@@ -251,6 +256,7 @@ pub(crate) fn mod_files(name: &str) -> &'static [&'static str] {
         &[
             "main.js",
             "terminals.js",
+            "read-model.js",
             "mod.json",
             "UPSTREAM.md",
             "close.svg",

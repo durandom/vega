@@ -1,3 +1,4 @@
+import { readModelEnabled, startReadModel, projectOverview } from "./read-model.js";
 import { agents, terminals, panes, startTerminals, terminalsSignature } from "./terminals.js";
 // Manually ordered projects and spaces; project preferences belong to vega.
 
@@ -483,11 +484,12 @@ export default class Agents extends View {
         // A window does not take the keyboard when it opens: own a focus handle so Esc works.
         this.focusHandle = cx.focus_handle?.();
         this.focusHandle?.focus();
+        if (readModelEnabled()) startReadModel(cx, cx => { this.readOverview(cx); });
         cx.spawn(cx => this.readOverview(cx));
         cx.spawn(cx => this.readAsks(cx));
         if (this.currentTab() === "models") cx.spawn(cx => this.readModels(cx));
-        cx.timer.every(15000, cx => { this.readOverview(cx); this.readAsks(cx); if (this.currentTab() === "board") this.readBoard(cx); this.readNotes(cx); if (this.currentTab() === "models") this.readModels(cx); });
-        cx.spawn(cx => this.readNotes(cx));
+        cx.timer.every(15000, cx => { this.readOverview(cx); this.readAsks(cx); if (this.currentTab() === "board") this.readBoard(cx); if (!readModelEnabled() || this.currentTab() !== "overview") this.readNotes(cx); if (this.currentTab() === "models") this.readModels(cx); });
+        if (!readModelEnabled() || this.currentTab() !== "overview") cx.spawn(cx => this.readNotes(cx));
         if (props()?.follow) cx.timer.every(1000, () => this.followFocus());
         this.decisionInputs = new Map(); this.decisionBusy = new Set(); this.decisionResults = new Map(); this.decisionDone = new Set();
         // InputState cannot be created during render: make one per open decision here and on a timer.
@@ -620,7 +622,7 @@ export default class Agents extends View {
   }
 
   freshBadges(now, badges = shared("vega.badges") ?? []) {
-    return badges.map(r => Number(now / 1000 - r.at <= 60)).join("");
+    return badges.map(r => Number((r.read_model || now / 1000 - r.at <= 60))).join("");
   }
 
   async refreshPreferences(cx) {
@@ -902,6 +904,7 @@ export default class Agents extends View {
   // Open asks (vega notify) of this project from every host. Read locally for every project:
   // `notify list` queries the registry, and ack/resolve reach the origin host over NATS.
   async readAsks(cx) {
+    if (readModelEnabled() && this.currentTab() === "overview") { this.applyOverview(cx); return; }
     if (this.readingAsks || !props()?.projectConfig) return;
     this.readingAsks = true;
     let asks;
@@ -944,7 +947,7 @@ export default class Agents extends View {
     const dismissals = [];
     const all = new Map(visibleTerminals().map(t => [t.address, t]));
     for (const row of shared("vega.badges") ?? []) {
-      if (Date.now()/1000 - row.at > 60) continue;
+      if (!row.read_model && Date.now()/1000 - row.at > 60) continue;
       for (const w of row.waiting_panes ?? []) {
         const key = waitingKey(row, w); active.add(key);
         const term = all.get(w.pane.replace(/^hc:/, ""));
@@ -1082,6 +1085,7 @@ export default class Agents extends View {
   // Overview data the terminal labels do not carry. Beads counts come from `bd status --json`
   // in the UAC's checkout; remote projects wait for the corp-host check (vega-0h4c.50.2).
   async readOverview(cx) {
+    if (readModelEnabled()) { this.applyOverview(cx); return; }
     const uac = visibleTerminals().find(x => x.address === props()?.uac);
     if (!uac || this.readingOverview) return;
     if (uac.address.includes("/")) {
@@ -1111,6 +1115,17 @@ export default class Agents extends View {
     // Redraw only on a change: the window polls, most reads are equal.
     const sig = JSON.stringify([beads, ov]);
     if (sig !== this.beadsSig) { this.beadsSig = sig; this.beads = beads; this.ov = ov; cx.notify(); }
+  }
+
+  applyOverview(cx) {
+    const data = projectOverview(props()?.projectConfig);
+    const beads = data?.beads ?? "vegad overview unavailable";
+    const ov = {watches: data?.ci ?? null, capacity: data?.capacity?.windows?.filter(w => w.binding) ?? null, agents: (data?.uac ?? []).map(a => { const pane = (a.pane ?? "").replace(/^hc:/, ""); return {...a, pane: a.host && a.host !== data.host && !pane.includes("/") ? `${a.host}/${pane}` : pane}; })};
+    const asks = data ? {list: data.asks ?? [], error: data.registry_error ?? null} : "vegad not running";
+    const error = data ? Object.entries(data.sources ?? {}).filter(([name, source]) => source.error &&
+      (!name.startsWith("beads:") || name === `beads:${props()?.projectConfig}`)).map(([name, source]) => `${name}: ${source.error}`).join("; ") : "vegad not running";
+    const sig = JSON.stringify([beads, ov, asks, error]);
+    if (sig !== this.beadsSig) { this.beadsSig = sig; this.beads = beads; this.ov = ov; this.asks = asks; this.overviewSourceError = error; cx.notify(); }
   }
 
   overviewTab(t) {
@@ -1169,6 +1184,7 @@ export default class Agents extends View {
         .child(tile("ready", "○", b.ready_issues ?? 0, "ready", t.done))
         .child(tile("blocked", "✗", b.blocked_issues ?? 0, "blocked", t.blocked));
     return v_flex().gap(12)
+      .when(Boolean(this.overviewSourceError), el => el.child(div().text_size(11).text_color(t.blocked).child(this.overviewSourceError)))
       .child(h_flex().gap(8).items_center()
         .child(div().w(8).h(8).rounded(4).flex_none().bg(statusColor(uac.status)))
         .child(div().font_semibold().child("UAC"))
@@ -2261,7 +2277,7 @@ export default class Agents extends View {
   vegaTotals(address, project) {
     const machine = address?.includes("/") ? address.split("/")[0] : "";
     const row = (shared("vega.badges") ?? []).find(r => r.project === project &&
-      (r.machine || "") === machine && Date.now()/1000-r.at <= 60);
+      (r.machine || "") === machine && (r.read_model || Date.now()/1000-r.at <= 60));
     if (!row) return;
     const waiting_panes = (row.waiting_panes ?? []).filter(w => !shared("vega.waiting-state")?.[waitingKey(row, w)]?.cleared);
     return { ...row, waiting_panes, waiting: waiting_panes.length };
@@ -2298,7 +2314,7 @@ export default class Agents extends View {
       ["waiting", "Waiting panes", focus], ["decisions", "Decisions", inbox],
       ["git", "Git changes", () => { focus(); run("layout.show", {id:"panel"}); run("layout.select", {stack:"panel-body", child:"changes"}); }],
     ];
-    const waiting = waitingRows ?? (shared("vega.badges") ?? []).flatMap(row => Date.now()/1000-row.at <= 60
+    const waiting = waitingRows ?? (shared("vega.badges") ?? []).flatMap(row => (row.read_model || Date.now()/1000-row.at <= 60)
       ? (row.waiting_panes ?? []).filter(w => w.pane.replace(/^hc:/, "") === address
         && !shared("vega.waiting-state")?.[waitingKey(row, w)]?.cleared) : []);
     return h_flex().gap(4).flex_none()
@@ -2442,11 +2458,11 @@ export default class Agents extends View {
     // Judge the status the row shows, including unread done sub-agents.
     const rowStatus = a => kids.has(a.address) ? kidStatus(a, model.listed) : this.topStatus(a);
     const waitingState = shared("vega.waiting-state");
-    const waitingAddresses = model.waitingAddresses = new Set(badges.flatMap(r => now / 1000 - r.at <= 60
+    const waitingAddresses = model.waitingAddresses = new Set(badges.flatMap(r => (r.read_model || now / 1000 - r.at <= 60)
       ? (r.waiting_panes ?? []).filter(w => !waitingState?.[waitingKey(r, w)]?.cleared).map(w => w.pane.replace(/^hc:/, "")) : []));
     model.waitingByAddress = new Map();
     for (const row of badges) {
-      if (now / 1000 - row.at > 60) continue;
+      if (!row.read_model && now / 1000 - row.at > 60) continue;
       for (const w of (row.waiting_panes ?? []).filter(w => !waitingState?.[waitingKey(row, w)]?.cleared)) {
         const pane = w.pane.replace(/^hc:/, "");
         const open = model.waitingByAddress.get(pane);

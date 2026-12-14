@@ -2,7 +2,7 @@ Call the local vegad API. This command never starts vegad.
 
 Usage:
   vega api call <method> [json]
-  vega api watch inventory.watch
+  vega api watch inventory.watch|attention.watch|notes.watch
 
 Replies and watch events are JSON lines. Watch prints the subscription reply
 (including the snapshot), then events. After a disconnect it reconnects with
@@ -42,3 +42,15 @@ Examples:
   vega api call ui.focus '{"terminal":"t7"}'
   vega api call ui.place '{"terminal":"t7","hint":{"kind":"tab","parent":"t6"}}'
   vega api call ui.toast '{"title":"Ready","body":"Review the result"}'
+
+Read model methods:
+  attention.get / attention.watch {project?, host?}
+  machines.get {}
+  project.overview {project}
+  notes.list / notes.watch {project?, host?}
+  notes.read / notes.clear {upto?: {<host>: <id>}}
+
+Reads use the background cache and report age_ms and per-source timings/errors.
+Notes mutations advance this viewing host's watermarks; omitted upto uses the
+cached list. Attention and notes watches use sub 3 and 4, with a snapshot first.
+Changes share the inventory connection's maximum event rate of one per 2 s.

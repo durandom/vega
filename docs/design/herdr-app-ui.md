@@ -289,6 +289,24 @@ The dashboard and path menu were dropped by decision vega-0h4c.11. Their plugin
 crates and TUI config are removed; the inbox, sidebar and project window are the
 supported UI. The old implementation is preserved at `herdr-tui-final`.
 
+## Optional vegad read model (vega-105f.25)
+
+The persistent shared mod setting `vega.read-model` defaults false. Set it true
+for the next app start to read the status line and project Overview from vegad's
+`ui/state.json` API projection. Set it false and restart to return to the old
+readers. `settings()` exposes app settings only, so this key lives in herdr-app
+shared state, alongside existing vega mod preferences. No live reload or real
+host switch is part of development verification.
+
+QuickJS exposes TCP sockets but no Unix socket path or streaming child output.
+The shared `vega/read-model.js` adapter watches the projection, parses outside
+render, and publishes shared values only on material changes or availability.
+The two consumers start no timer data processes with the setting enabled. Other
+tabs and actions keep their commands. The old starter stays in the old path;
+the new reader requires an already running vegad. See
+[API step 4](vegad-api.md#step-4-implementation-vega-105f25) for cache ages,
+source costs, note watermarks and the Slayer's checks after enabling.
+
 ## Limits of herdr-app mods
 
 - Toasts take one click action and no buttons, hence the window.

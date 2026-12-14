@@ -2,6 +2,7 @@
 // customizable programs.json descriptors (icons, display names and flags).
 import { exec, shared, setShared, watchFolder, appHome, panes as appPanes, agents as appAgents, terminals as appPrograms, checking } from "herdr";
 import * as fs from "fs/promises";
+import { readModelEnabled } from "./read-model.js";
 
 const INVENTORY = "vega.mux.inventory.v1";
 const INVENTORY_KEY = "vega.mux.inventory.key";
@@ -93,7 +94,7 @@ export function startTerminals(cx, mod) {
     cx.spawn(async cx => {
       try {
         if (await owner !== mod) return;
-        if (!stream) await refreshTerminals();
+        if (!stream && !readModelEnabled()) await refreshTerminals();
         cx.notify();
         if (!stream) return;
         const folder = stream.replace(/[\\/][^\\/]+$/, "");
@@ -117,6 +118,7 @@ export function startTerminals(cx, mod) {
       // vegad beats every 5 s. Recover a stalled worker through the CLI and
       // retain the last good snapshot during an outage.
       if (!beat || Date.now() - beat.at > 15000) {
+        if (readModelEnabled()) { await readStream(); return; }
         try { await refreshTerminals(); cx.notify(); } catch (_) {}
         return;
       }

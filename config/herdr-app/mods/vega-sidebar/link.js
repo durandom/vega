@@ -28,7 +28,7 @@ async function resolve(prefix, source, all) {
     readJson("vega", ["bd", "status", "--json"], { timeout: 5000 }),
   ]);
   const now = Date.now() / 1000;
-  const badges = (shared("vega.badges") ?? []).filter(row => now - row.at <= 60);
+  const badges = (shared("vega.badges") ?? []).filter(row => (row.read_model || now - row.at <= 60));
   const candidates = new Map();
   const locationKey = ({ on, cwd }) => JSON.stringify([on, cwd]);
   for (const row of [...(local?.projects ?? []), ...badges]) {

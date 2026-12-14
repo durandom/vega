@@ -25,6 +25,7 @@ pub struct Server {
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(test)]
     disconnected: std::sync::mpsc::Receiver<()>,
+    _model_worker: Option<crate::read_model::Worker>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -103,13 +104,20 @@ fn bind(path: &Path) -> io::Result<(std::os::unix::net::UnixListener, SocketPath
 }
 
 pub fn start(shared: Published) -> io::Result<Server> {
-    start_server(
+    let model = crate::read_model::Shared::default();
+    let root = crate::service::state_dir().map_err(|e| io::Error::other(e.message))?;
+    let worker = crate::read_model::start(root.clone(), model.clone())?;
+    let mut server = start_model_server(
         &vega_api::endpoint()?,
         shared,
         vega_build::version_line!().into(),
         health,
         true,
-    )
+        model,
+        root,
+    )?;
+    server._model_worker = Some(worker);
+    Ok(server)
 }
 
 fn health() -> (String, Option<u64>, Option<u64>) {
@@ -119,12 +127,20 @@ fn health() -> (String, Option<u64>, Option<u64>) {
 
 type HealthSource = fn() -> (String, Option<u64>, Option<u64>);
 
+#[cfg(test)]
 fn start_server(
     path: &Path,
     shared: Published,
     version: String,
     health: HealthSource,
     adapter: bool,
+) -> io::Result<Server> {
+    start_model_server(path, shared, version, health, adapter, Default::default(), path.parent().unwrap().into())
+}
+
+pub(super) fn start_model_server(
+    path: &Path, shared: Published, version: String, health: HealthSource, adapter: bool,
+    model: crate::read_model::Shared, model_root: PathBuf,
 ) -> io::Result<Server> {
     let (listener, cleanup) = bind(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -144,6 +160,8 @@ fn start_server(
                 let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
                 let state = Arc::new(State {
                     shared,
+                    model,
+                    model_root,
                     version,
                     started: Instant::now(),
                     health,
@@ -182,6 +200,7 @@ fn start_server(
         thread: Some(thread),
         #[cfg(test)]
         disconnected,
+        _model_worker: None,
     })
 }
 
@@ -191,6 +210,8 @@ fn allowed_peer(stream: &UnixStream, uid: u32) -> bool {
 
 struct State {
     shared: Published,
+    model: crate::read_model::Shared,
+    model_root: PathBuf,
     version: String,
     started: Instant,
     health: HealthSource,
@@ -233,6 +254,9 @@ async fn serve(stream: UnixStream, state: &State) {
     let mut requests = tokio::task::JoinSet::new();
     let mut hello = false;
     let mut watch = false;
+    let mut model_watches = BTreeMap::<String, (Value, Value)>::new();
+    let mut model_cursor = 0usize;
+    let mut prefer_inventory = false;
     let mut last_rev = None;
     let mut last_event = Instant::now();
     let mut last_request = Instant::now();
@@ -343,6 +367,31 @@ async fn serve(stream: UnixStream, state: &State) {
                             last_loop_at_ms, last_loop_ms,
                         }).unwrap()
                     }
+                    "notes.read" | "notes.clear" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
+                        } else {
+                            let root = state.model_root.clone(); let model = state.model.clone();
+                            requests.spawn(async move {
+                                let result = tokio::task::spawn_blocking(move || crate::read_model::mark(&root, &model, &request.method, &request.params)).await
+                                    .unwrap_or_else(|_| Err(ApiError {code:"write_failed".into(),message:"note worker failed".into(),hint:"retry".into()}));
+                                (id, result)
+                            });
+                        }
+                        continue;
+                    }
+                    "attention.get" | "attention.watch" | "machines.get" | "project.overview" | "notes.list" | "notes.watch" => {
+                        match state.model.get(&request.method, &request.params) {
+                            Ok(value) => {
+                                if request.method.ends_with(".watch") {
+                                    let sub = if request.method == "attention.watch" {3} else {4};
+                                    model_watches.insert(request.method.clone(), (request.params.clone(), value["rev"].clone()));
+                                    last_event = Instant::now(); json!({"sub":sub,"snapshot":value})
+                                } else { value }
+                            }
+                            Err(error) => { if !send(&mut io, json!({"id":id,"error":error})).await { return; } continue; }
+                        }
+                    }
                     "inventory.get" | "inventory.watch" => {
                         let p = state.shared.read();
                         let Some(snapshot) = p.snapshot else {
@@ -364,7 +413,8 @@ async fn serve(stream: UnixStream, state: &State) {
                 let mut reply = json!({"id": id, "result": result});
                 if reply.to_string().len() > MAX_LINE {
                     watch = false;
-                    reply = failure(id, "response_too_large", "inventory exceeds API line limit", "use the inventory file projection");
+                    model_watches.remove(&request.method);
+                    reply = failure(id, "response_too_large", "response exceeds API line limit", "narrow the project or host filter");
                 }
                 if !send(&mut io, reply).await { return; }
             }
@@ -374,13 +424,33 @@ async fn serve(stream: UnixStream, state: &State) {
                     if at.elapsed() >= Duration::from_secs(5) { return; }
                 }
                 pending.retain(|_, command| !command.reply.is_closed());
-                if !watch && !registered {
+                if !watch && !registered && model_watches.is_empty() {
                     if requests.is_empty() && last_request.elapsed() >= Duration::from_secs(5) { return; }
                     continue;
                 }
-                if registered && !watch {
+                let inventory_waiting = watch && state.shared.read().snapshot.as_ref().is_some_and(|s| Some(&s.rev) != last_rev.as_ref());
+                if !model_watches.is_empty() && last_event.elapsed() >= CHANGE_GAP && !(prefer_inventory && inventory_waiting) {
+                    let methods: Vec<_> = model_watches.keys().cloned().collect();
+                    let mut sent = false;
+                    for offset in 0..methods.len() {
+                        let index = (model_cursor + offset) % methods.len();
+                        let method = &methods[index];
+                        let (params, revision) = model_watches.get_mut(method).unwrap();
+                        let Ok(value) = state.model.get(method, params) else { continue };
+                        if value["rev"] == *revision { continue; }
+                        *revision = value["rev"].clone();
+                        let (event, sub) = if method == "attention.watch" {("attention.changed",3)} else {("notes.changed",4)};
+                        if !send(&mut io, json!({"event":event,"sub":sub,"data":value})).await {return;}
+                        model_cursor = (index + 1) % methods.len();
+                        prefer_inventory = true;
+                        sent = true;
+                        break; // One event per connection per interval, fairly across subscriptions.
+                    }
+                    if sent { last_event = Instant::now(); continue; }
+                }
+                if (registered || !model_watches.is_empty()) && !watch {
                     if last_event.elapsed() >= HEARTBEAT {
-                        if !send(&mut io, json!({"event":"heartbeat","sub":2,"data":{"at":crate::now_ms()}})).await { return; }
+                        if !send(&mut io, json!({"event":"heartbeat","sub":if registered {2} else if model_watches.contains_key("attention.watch") {3} else {4},"data":{"at":crate::now_ms()}})).await { return; }
                         last_event = Instant::now();
                     }
                     continue;
@@ -395,6 +465,7 @@ async fn serve(stream: UnixStream, state: &State) {
                     json!({"event": "heartbeat", "sub": 1, "data": {"rev": last_rev, "at": crate::now_ms()}})
                 } else { continue };
                 if !send(&mut io, event).await { return; }
+                prefer_inventory = false;
                 last_event = Instant::now();
             }
         }
@@ -598,6 +669,8 @@ mod tests {
         shared.publish(view("first"));
         let state = Arc::new(State {
             shared: shared.clone(),
+            model: Default::default(),
+            model_root: PathBuf::new(),
             version: "fixture".into(),
             started: Instant::now(),
             health: healthy,

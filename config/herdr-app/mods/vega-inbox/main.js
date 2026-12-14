@@ -35,7 +35,7 @@ export default class VegaInbox extends View {
 
   rows() {
     const project = shared("vega.inbox-project");
-    return (shared("vega.badges") ?? []).filter(r => Date.now()/1000-r.at <= 60 && (!project || r.project === project))
+    return (shared("vega.badges") ?? []).filter(r => (r.read_model || Date.now()/1000-r.at <= 60) && (!project || r.project === project))
       .map(r => ({...r, decision_texts: (r.decision_texts ?? []).filter(d => !this.completed.has(decisionKey(r, d.id)))}));
   }
 
