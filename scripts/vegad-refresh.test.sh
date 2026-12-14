@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests scripts/vegad-refresh.sh against a fake vega-post: a stale vegad is
-# restarted, a current, stopped or self-exec'ing one is left alone.
+# left pending, a current, stopped or self-exec'ing one is left alone.
 set -eu
 
 script=$(cd "$(dirname "$0")" && pwd)/vegad-refresh.sh
@@ -11,6 +11,7 @@ trap 'rm -rf "$tmp"' EXIT
 # (the last one repeats) and logs stop/start to $tmp/calls.
 cat >"$tmp/vega-post" <<EOF
 #!/bin/sh
+[ "\$1" != --version ] || { echo installed-test; exit 0; }
 case "\$2" in
 status)
 	n=\$(cat "$tmp/n" 2>/dev/null || echo 1)
@@ -24,7 +25,7 @@ EOF
 chmod +x "$tmp/vega-post"
 
 running='{"running":true,"binary":"current","pid":"1"}'
-stale='{"running":true,"binary":"stale","pid":"1"}'
+stale='{"running":true,"binary":"stale","pid":"1","version":"running-test"}'
 stopped='{"running":false,"binary":"-"}'
 
 fails=0
@@ -34,7 +35,7 @@ check() { # name, expected calls (space-separated), states...
 	printf '%s\n' "$@" >"$tmp/states"
 	: >"$tmp/calls"
 	rm -f "$tmp/n"
-	HOME="$tmp" VEGAD_REFRESH_WAIT=2 VEGAD_REFRESH_STEP=0.01 sh "$script" "$tmp/vega-post" 2>/dev/null
+	HOME="$tmp" VEGAD_REFRESH_WAIT=2 VEGAD_REFRESH_STEP=0.01 sh "$script" "$tmp/vega-post" 2>"$tmp/diagnostics"
 	got=$(tr '\n' ' ' <"$tmp/calls" | sed 's/ $//')
 	if [ "$got" = "$want" ]; then echo "ok   $name"; else
 		echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1))
@@ -44,7 +45,8 @@ check() { # name, expected calls (space-separated), states...
 check "current: nothing" "" "$running"
 check "stopped: never started" "" "$stopped"
 check "self-exec within the wait: nothing" "" "$stale" "$running"
-check "still stale: restarted" "stop start" "$stale"
+check "still stale: pending" "" "$stale"
+grep -q 'running version=running-test; installed version=installed-test' "$tmp/diagnostics"
 rm "$tmp/vega-post"
 HOME="$tmp" sh "$script" "$tmp/vega-post" && echo "ok   missing binary exits 0" ||
 	{ echo "FAIL missing binary"; fails=$((fails + 1)); }

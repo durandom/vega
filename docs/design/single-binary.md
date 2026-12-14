@@ -272,6 +272,158 @@ Scratch installer tests exercise a pre-receipt host, repeated install, build
 failure, custom XDG dirs, paths with spaces, shim placement, link targets,
 workstation append and an unrelated executable that must survive.
 
+## Step 2 implementation and operator review
+
+This changes the Unix installation layout. It must not land before the Slayer
+approves the switch. No plugin becomes a built-in in this step. The compile-time
+registry in `vega/src/resolver.rs` is empty; API and the new install administration
+entry are reserved umbrella controls. The existing contract fixtures stay unchanged.
+`vega install --help` embeds the operator page at `vega/help/install.md`.
+
+Overrides apply to foreign names too, so developers can use and test them before
+the first registration. Environment wins over `[plugins.overrides]` in
+`$XDG_CONFIG_HOME/vega/plugins.toml`, then the registry, then PATH. A selected bad
+override fails without fallback. Selection prints one stderr diagnostic, including
+`vega NAME --skill`. The environment key is `VEGA_PLUGIN_<UPPERCASE_NAME>`, with
+hyphens replaced by underscores. `VEGA_INTERNAL_PLUGIN_STACK` bounds recursive
+wrapper delegation. File identity rejects self-links and hard links to the core.
+Foreign search skips those entries and continues in PATH order. The registry
+also owns historical parser names, guide accessors and command functions.
+Skills index integration is step 3; its standalone executable is unchanged here.
+Installed cores consult the selection receipt for registered names: a rollback
+executes that name's previous real executable or previous core image, without a
+developer-override diagnostic. Selecting this core invokes its compiled entry.
+Worktree cores use their own registry unless explicitly overridden. Publication
+maps registered compatibility names to the staged core artifact, so later
+registrations inherit the same basename and rollback behavior without extra copies.
+Basename dispatch accepts registered names only. With the empty registry a renamed
+or linked `vega-NAME` core fails with `unknown_entry`; all installed compatibility
+names still select their real legacy executables.
+
+The before/after tree, using default XDG paths, is:
+
+```text
+before:
+~/.local/bin/{vega,vega-mux,vega-post,...}                 regular executables
+~/.local/share/vega/shims/bin/{git,bd,gh,tea,agent-browser} regular executables
+
+after:
+~/.local/bin/vega      -> ~/.local/share/vega/install/current/vega
+~/.local/bin/vega-mux  -> ~/.local/share/vega/install/current/vega-mux
+~/.local/bin/vega-post                                    regular executable
+  (hard link to generations/<id>/vega-post, or verified copy across filesystems)
+~/.local/share/vega/shims/bin/git -> .../install/current/shims/git
+~/.local/share/vega/shims/activate.sh                     same path and activation
+~/.local/share/vega/install.lock                         prefix-wide lock
+~/.local/share/vega/install/
+  current -> selections/<selection-id>
+  journal.json                                         only during publication
+  generations/<build-id>/{vega,vega-mux,vega-post,...,shims/git,...}
+  generations/legacy-<id>/{previous flat executables,...}
+  selections/<selection-id>/receipt.json                targets, hashes, revisions
+  selections/<selection-id>/vega-mux -> .../generations/<build-id>/vega-mux
+  selections/<selection-id>/shims/git -> .../generations/<build-id>/shims/git
+```
+
+`XDG_DATA_HOME` relocates `vega/install`; public executable and shim paths stay
+fixed. The prefix lock stays under `~/.local/share/vega` even with custom XDG,
+so installers with different environments serialize changes to the same prefix.
+Each immutable selection records current entries, per-name predecessors, the
+previous whole-install snapshot, and current/previous `install.json` records.
+Its receipt is authoritative for generation selection. The Python receipt from
+step 1 remains optional evidence for ancillary files and the latest install;
+it is not rewritten by a rollback. Selected artifact hashes and revisions live
+in the selection receipt. No new Python requirement is added to installation.
+
+The portable script builds once, then invokes that newly built umbrella's
+private `install publish` operation. It verifies ownership before replacement,
+copies immutable artifacts, checks modes and SHA-256, and probes version/help/
+guide in scratch HOME/XDG with five-second deadlines. Shims are not executed by
+the probes. Service help is skipped if its existing Python runtime is absent.
+A first migration saves verified flat files into a legacy generation and seeds
+the old selection before public files become indirections. Each conversion still
+selects the old bytes until the atomic current-pointer switch. **vega-post is the
+exception:** `ls -l ~/.local/bin/vega-post` shows a regular executable with no arrow,
+normally with link count two. Other public names and all shims show symlinks.
+After switching current, publication atomically replaces this one public file with
+a hard link to its selected artifact. Across filesystems it uses a verified copy
+to a fresh inode. It never unlinks the old public entry first. This refinement was
+approved during implementation: pre-step-2 daemons use canonical `current_exe` and
+would watch an immutable generation forever if rollback launched them through a
+symlink. Keeping the public inode path preserves their watcher in both directions.
+Receipts must match the existing hash/link target. Pre-receipt installs can use
+Cargo's exact installed-bin list or an exact match to the new artifact. An
+unidentifiable or changed file blocks publication and is preserved. Retired
+`vega-skill`, `vega-board`, `vega-open` and the old herdr shim are removed only
+with matching ownership evidence; unproven paths are left and reported.
+A host that never runs this installer keeps its flat layout and behavior.
+
+The durable journal records old/new selections and expected public-file identities
+before conversion. Retry finishes publication after validating the entire pending
+generation and public paths again. `vega install recover` does the same without a
+build. Recovery accepts both sides of the atomic switch, including a switched
+current with the previous public vega-post inode still in place. Missing/changed artifacts
+or an operator-modified public path leave the journal in place with an actionable
+error. After a successful switch, `install.json` is atomically restored or updated.
+`vega install rollback --all` can instead abort a pending publication, including
+one with missing new artifacts. It verifies the old snapshot and public ownership,
+then journals restoration of the previous install and removes only proven newly
+introduced public paths. It does not need to activate the broken build first.
+Artifacts stay for seven days, with at least three recent generations; current,
+per-name previous, previous whole-install and recorded worker images remain pinned.
+Collection runs after successful publication. Old/malformed worker evidence defers
+it. A hard-linked worker records the immutable selected image separately from the
+public watch path. A cross-filesystem copied worker conservatively defers collection
+when its image cannot be identified. Small selection receipts remain
+as an audit journal; they are not all retained rollback targets.
+
+Exact rollback commands:
+
+```sh
+vega install rollback mux         # also accepts vega-mux
+vega install rollback shims/git   # one shim; bare bd still means the plugin
+vega install rollback vega        # umbrella alone
+vega install rollback --all       # core, plugins, capture helper and shims
+vega install recover              # finish an interrupted publication
+```
+
+A full rollback uses the previous install snapshot even after a one-name rollback.
+Names without any predecessor stay usable. Rollback restores the old dispatcher
+and executables through the stable links; it does not flatten paths again. This
+is a deliberate refinement of proposed bead 2: flattening would discard the
+indirection needed for future mixed generations. If the restored umbrella predates
+`vega install`, use the saved newer `generations/<id>/vega install ...` or reinstall
+to administer generations again. A repeated one-name rollback swaps that name's
+current and predecessor; full rollback swaps whole-install snapshots.
+
+The legacy daemon watches exactly its historical path on a flat host. In a
+generation it keeps watching `~/.local/bin/vega-post`, records its immutable running image
+separately, and re-execs the stable entry after the existing quiet/settle checks.
+The image ID is captured before following installation paths. Detached start and newly generated login
+units use the stable entry too. Existing units already pin that public flat path:
+**no service-unit reinstall is needed**. Tests use an actual exec with the lock FD,
+same PID and a queued pointer surviving even after the old image file is removed.
+Refresh now waits and reports running/installed versions when activation is pending;
+it never forces a restart or starts a stopped worker. Shell `VEGA_PLUGIN_*` and
+the recursion stack are stripped on detached launch and self-exec. Any future
+daemon-job override needs explicit daemon configuration, never the launching
+shell's environment. Compiled worker binding remains part of the post conversion.
+
+Operational risks: disk usage includes all programs for seven days and can grow
+when a worker stays pinned or its evidence is stale. An interrupted install can
+leave a safe mixture of old flat paths and links until recovery; the generation
+switch and `install.json` update are separate journaled writes. Ancillary hooks,
+config, skills, editor extensions and state-schema changes are not transactional
+with the executable switch and are not undone by rollback. A busy daemon can run
+older code indefinitely while CLI commands use the new build. The unchanged health
+check can return nonzero while that version difference is pending. Unidentified
+files on older hosts require ownership review before upgrading. Pre-receipt Cargo
+evidence has no historical digest to detect later manual changes. External code that
+canonicalizes a public executable can cache a generation path and must not assume
+that path lives forever. Changing HOME/XDG changes installation identity. No
+Windows generation layout ships in this step; its native installer stays intact.
+Live upgrades, service managers and external hooks were not exercised on this host.
+
 ## Test layout
 
 - Keep domain tests beside the crate or module. Keep standalone CLI subprocess tests and the five shim suites. Use temporary HOME/XDG directories, fake tools, fixture muxes and local test brokers. Keep byte-level stdout, stderr, status, stdin and no-args/invalid-args assertions at the outer boundary.

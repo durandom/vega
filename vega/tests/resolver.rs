@@ -1,0 +1,175 @@
+#![cfg(unix)]
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn fixture(dir: &Path, name: &str, body: &str) {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+fn cmd(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vega"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("PATH", home);
+    cmd
+}
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn foreign_path_order_streams_exit_and_original_non_utf8_arguments() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let second = root.path().join("second");
+    fs::create_dir(&second).unwrap();
+    fixture(
+        root.path(),
+        "vega-external",
+        "printf '%s' \"$1\"; echo diagnostic >&2; exit 19",
+    );
+    fixture(&second, "vega-external", "echo wrong");
+    let out = cmd(root.path())
+        .args([OsStr::new("external"), OsStr::from_bytes(b"byte\xff")])
+        .env(
+            "PATH",
+            std::env::join_paths([root.path(), &second]).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(19));
+    assert_eq!(out.stdout, b"byte\xff");
+    assert_eq!(out.stderr, b"diagnostic\n");
+    let out = cmd(root.path()).args(["../external"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn environment_config_precedence_diagnostic_once_and_override_off() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    fs::create_dir_all(home.join("config/vega")).unwrap();
+    fixture(home, "vega-external", "echo foreign");
+    fixture(home, "configured", "echo config");
+    fixture(home, "development", "echo environment");
+    fs::write(
+        home.join("config/vega/plugins.toml"),
+        format!(
+            "[plugins.overrides]\nexternal = {:?}\n",
+            home.join("configured")
+        ),
+    )
+    .unwrap();
+    let out = cmd(home).args(["external", "--skill"]).output().unwrap();
+    assert_eq!(stdout(&out), "config\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("override external:")
+            .count(),
+        1
+    );
+    let out = cmd(home)
+        .arg("external")
+        .env("VEGA_PLUGIN_EXTERNAL", home.join("development"))
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "environment\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("override external:")
+            .count(),
+        1
+    );
+    fs::remove_file(home.join("config/vega/plugins.toml")).unwrap();
+    let out = cmd(home).arg("external").output().unwrap();
+    assert_eq!(stdout(&out), "foreign\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn broken_overrides_never_fall_back_and_self_links_and_hardlinks_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), "vega-external", "echo should-not-run");
+    let alias = root.path().join("core-link");
+    symlink(env!("CARGO_BIN_EXE_vega"), &alias).unwrap();
+    let hard = root.path().join("core-hardlink");
+    fs::hard_link(env!("CARGO_BIN_EXE_vega"), &hard).unwrap();
+    let not_exec = root.path().join("nonexec");
+    fs::write(&not_exec, "no execute bit").unwrap();
+    for value in [
+        OsStr::new(""),
+        OsStr::new("relative"),
+        root.path().join("absent").as_os_str(),
+        alias.as_os_str(),
+        hard.as_os_str(),
+        not_exec.as_os_str(),
+    ] {
+        let out = cmd(root.path())
+            .arg("external")
+            .env("VEGA_PLUGIN_EXTERNAL", value)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stdout(&out).contains("invalid override"));
+        assert!(!stdout(&out).contains("should-not-run"));
+    }
+}
+
+#[test]
+fn recursive_override_wrapper_is_bounded_and_unknown_alias_cannot_rediscover_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let wrapper = root.path().join("wrapper");
+    fixture(
+        root.path(),
+        "wrapper",
+        &format!("exec '{}' external", env!("CARGO_BIN_EXE_vega")),
+    );
+    let out = cmd(root.path())
+        .arg("external")
+        .env("VEGA_PLUGIN_EXTERNAL", wrapper)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("recursive override for external"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("override external:")
+            .count(),
+        1
+    );
+    let alias = root.path().join("vega-mux");
+    symlink(env!("CARGO_BIN_EXE_vega"), &alias).unwrap();
+    let out = Command::new(&alias)
+        .env_clear()
+        .env("HOME", root.path())
+        .env("PATH", root.path())
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stdout(&out).contains("no compiled entry for vega-mux"));
+    let out = cmd(root.path()).output().unwrap();
+    assert!(!stdout(&out).lines().any(|l| l == "  mux"));
+    let out = cmd(root.path()).arg("mux").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stdout(&out).contains("unknown_plugin"));
+    // PATH lookup continues past a compatibility link to a real foreign program.
+    let foreign = root.path().join("foreign");
+    fs::create_dir(&foreign).unwrap();
+    fixture(&foreign, "vega-mux", "echo real foreign");
+    let out = cmd(root.path())
+        .arg("mux")
+        .env(
+            "PATH",
+            std::env::join_paths([root.path(), &foreign]).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "real foreign\n");
+}

@@ -37,7 +37,9 @@ const PINNED_ENV: [&str; 4] = [
 ];
 /// Env of the starting terminal that vegad must not inherit.
 fn terminal_env(key: &str) -> bool {
-    key.starts_with("HC_")
+    key.starts_with("VEGA_PLUGIN_")
+        || key == "VEGA_INTERNAL_PLUGIN_STACK"
+        || key.starts_with("HC_")
         || key.starts_with("REX_")
         || key.starts_with("HERDR_")
         || matches!(
@@ -305,6 +307,64 @@ fn state_path() -> Result<PathBuf, Failure> {
     Ok(state_dir()?.join(format!("post-relay-{}.json", host())))
 }
 
+/// Generation images are immutable. Watch the public compatibility entry instead.
+/// Flat installs retain precisely the historical current_exe path.
+fn installed_exe(image: &Path) -> PathBuf {
+    let Some(home) = env::var_os("HOME") else {
+        return image.into();
+    };
+    let home = PathBuf::from(home);
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    stable_generation_exe(
+        image,
+        &data.join("vega/install"),
+        &home.join(".local/bin/vega-post"),
+    )
+}
+
+fn stable_generation_exe(image: &Path, root: &Path, public: &Path) -> PathBuf {
+    let physical = root.canonicalize().unwrap_or_else(|_| root.into());
+    let physical_public = public
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| public.file_name().map(|name| p.join(name)));
+    let deleted = |path: &Path| {
+        let mut path = path.as_os_str().to_owned();
+        path.push(" (deleted)");
+        PathBuf::from(path)
+    };
+    if (image.starts_with(root.join("generations"))
+        || image.starts_with(physical.join("generations"))
+        || image == deleted(public)
+        || physical_public
+            .as_ref()
+            .is_some_and(|p| image == p || image == deleted(p)))
+        && root.join("current").is_symlink()
+    {
+        public.into()
+    } else {
+        image.into()
+    }
+}
+
+/// Preserve the immutable image separately from the legacy public watch path.
+fn installed_image(image: &Path, running: &Option<ExeId>) -> PathBuf {
+    let Some(home) = env::var_os("HOME") else {
+        return image.into();
+    };
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(home).join(".local/share"));
+    let selected = data.join("vega/install/current/vega-post");
+    if running.is_some() && *running == exe_id(&selected) {
+        selected.canonicalize().unwrap_or_else(|_| image.into())
+    } else {
+        image.into()
+    }
+}
+
 /// A replaced binary must stay unchanged this long before vegad execs it:
 /// the install is done.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -313,6 +373,7 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// image started from and has not changed for `settle`.
 pub struct Upgrade {
     exe: PathBuf,
+    image: PathBuf,
     running: Option<ExeId>,
     seen: Option<ExeId>,
     seen_at: Instant,
@@ -324,13 +385,23 @@ impl Upgrade {
     /// The path is taken now: on Linux `current_exe` of a replaced binary
     /// reads "<path> (deleted)".
     pub fn new() -> Self {
-        let exe = env::current_exe().unwrap_or_default();
-        Self::at(exe, SETTLE)
+        let image = env::current_exe().unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let running = exe_id(Path::new("/proc/self/exe"));
+        #[cfg(not(target_os = "linux"))]
+        let running = exe_id(&image);
+        let captured = installed_image(&image, &running);
+        let exe = installed_exe(&image);
+        let mut upgrade = Self::at(exe, SETTLE);
+        upgrade.image = captured;
+        upgrade.running = running;
+        upgrade
     }
 
     fn at(exe: PathBuf, settle: Duration) -> Self {
         let running = exe_id(&exe);
         Upgrade {
+            image: exe.clone(),
             seen: running.clone(),
             seen_at: Instant::now(),
             settle,
@@ -369,6 +440,7 @@ impl Upgrade {
             "pid": std::process::id(),
             "version": env!("VEGA_VERSION"),
             "exe": self.exe.display().to_string(),
+            "image": self.image.display().to_string(),
             "exe_id": self.running.as_ref().map(|i| i.0.clone()),
             "started_ms": now_ms(),
         });
@@ -411,10 +483,14 @@ pub fn reexec(lock: &RelayLock, exe: &Path) -> String {
         Ok(fd) => fd,
         Err(e) => return format!("lock fd: {e}"),
     };
-    let err = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .args(env::args_os().skip(1))
-        .env(LOCK_FD_ENV, fd.to_string())
-        .exec();
+        .env(LOCK_FD_ENV, fd.to_string());
+    for (key, _) in env::vars_os().filter(|(k, _)| k.to_str().is_some_and(terminal_env)) {
+        command.env_remove(key);
+    }
+    let err = command.exec();
     // SAFETY: our own fd; restore close-on-exec after the failed exec.
     unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     err.to_string()
@@ -494,7 +570,12 @@ fn is_shims(d: &Path) -> bool {
 /// Stable tool locations for both login and interactive starts. Never snapshot
 /// mise's versioned installs or the starter's agent-only shim directories.
 fn daemon_path(exe: &Path) -> Result<String, Failure> {
-    Ok(daemon_path_with(exe, &home()?, dir_of("vega"), Path::is_dir))
+    Ok(daemon_path_with(
+        exe,
+        &home()?,
+        dir_of("vega"),
+        Path::is_dir,
+    ))
 }
 
 // Keep host discovery at the boundary so both platform lists are testable.
@@ -558,7 +639,7 @@ fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
         .stdout(out)
         .stderr(err)
         .env("PATH", daemon_path(exe)?);
-    for (k, _) in env::vars().filter(|(k, _)| terminal_env(k)) {
+    for (k, _) in env::vars_os().filter(|(k, _)| k.to_str().is_some_and(terminal_env)) {
         cmd.env_remove(k);
     }
     for (k, v) in read_env_file() {
@@ -609,7 +690,7 @@ pub fn start() -> Result<(), Failure> {
     }
     let exe = env::current_exe()
         .map_err(|e| Failure::new("no_exe", e.to_string(), "run the installed vega-post"))?;
-    start_exe(&exe)
+    start_exe(&installed_exe(&exe))
 }
 
 fn start_exe(exe: &Path) -> Result<(), Failure> {
@@ -798,7 +879,10 @@ fn plan() -> Result<Plan, Failure> {
     // Always pin the resolved identity, including an existing vegad.env pin.
     env.retain(|(k, _)| k != "VEGA_POST_HOST");
     env.push(("VEGA_POST_HOST".into(), host()));
-    Ok(Plan { exe, env })
+    Ok(Plan {
+        exe: installed_exe(&exe),
+        env,
+    })
 }
 
 fn write_env_file(env: &[(String, String)]) -> Result<PathBuf, Failure> {
@@ -1326,13 +1410,18 @@ mod tests {
             // manager call or signal to a running daemon.
             let path = install_login_for(m, &p).unwrap();
             let mut old_args = login_argv(&p).unwrap();
-            *old_args.iter_mut().find(|a| a.starts_with("PATH=")).unwrap() =
-                format!("PATH={}:{}", bin.display(), old_tool.display());
+            *old_args
+                .iter_mut()
+                .find(|a| a.starts_with("PATH="))
+                .unwrap() = format!("PATH={}:{}", bin.display(), old_tool.display());
             fs::write(&path, login_body(m, &old_args)).unwrap();
             let old = login_state_for(m).unwrap();
             assert_eq!(old["state"], "installed");
             assert_eq!(old["warnings"].as_array().unwrap().len(), 1);
-            assert!(old["warnings"][0].as_str().unwrap().contains("nats-server/old/bin"));
+            assert!(old["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("nats-server/old/bin"));
             fs::remove_file(root.join("calls")).unwrap();
             let path = install_login_for(m, &p).unwrap();
             let text = fs::read_to_string(&path).unwrap();
@@ -1349,7 +1438,10 @@ mod tests {
             // Install/reinstall do not contact either service manager.
             assert!(!root.join("calls").exists());
             assert_eq!(login_state_for(m).unwrap()["state"], "installed");
-            assert!(login_state_for(m).unwrap()["warnings"].as_array().unwrap().is_empty());
+            assert!(login_state_for(m).unwrap()["warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty());
             assert_eq!(login_state_for(m).unwrap()["loaded"], false);
             fs::write(root.join("loaded"), "").unwrap();
             let state = login_state_for(m).unwrap();
@@ -1534,6 +1626,8 @@ mod tests {
             "HC_SCOPE",
             "HC_SESSION",
             "HC_FUTURE",
+            "VEGA_PLUGIN_MUX",
+            "VEGA_INTERNAL_PLUGIN_STACK",
         ] {
             assert!(terminal_env(key), "{key}");
         }
@@ -1552,6 +1646,7 @@ mod tests {
                     "service::tests::detached_relay_inherits_the_starters_resolved_host",
                     "--nocapture",
                 ])
+                .env_clear()
                 .env(TEST, "1")
                 .output()
                 .unwrap();
@@ -1572,7 +1667,7 @@ mod tests {
         let exe = temp.path().join("fake-relay");
         fs::write(
             &exe,
-            "#!/bin/sh\nprintf '%s' \"$VEGA_POST_HOST\" > \"$HOME/child-host\"\n",
+            "#!/bin/sh\nprintf '%s' \"$VEGA_POST_HOST\" > \"$HOME/child-host\"\ntest -z \"${VEGA_PLUGIN_MUX-}${VEGA_INTERNAL_PLUGIN_STACK-}\"\n",
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1587,6 +1682,8 @@ mod tests {
                 None => env::remove_var("VEGA_POST_HOST"),
             }
             load_env_file();
+            env::set_var("VEGA_PLUGIN_MUX", "/foreground-only");
+            env::set_var("VEGA_INTERNAL_PLUGIN_STACK", "mux");
             assert_eq!(host(), expected);
             assert!(spawn_detached(&exe).unwrap().wait().unwrap().success());
             assert_eq!(
@@ -1595,6 +1692,137 @@ mod tests {
             );
             assert!(state.join(format!("post-relay-{expected}.log")).exists());
         }
+    }
+
+    #[test]
+    fn generation_reexec_preserves_lock_and_queued_pointer_and_drops_shell_overrides() {
+        const TEST: &str = "VEGA_GENERATION_HANDOFF_TEST";
+        let phase = env::var(TEST).unwrap_or_default();
+        if phase.is_empty() {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("data/vega/install");
+            for version in ["first", "second", "rollback"] {
+                let image = root.join("generations").join(version).join("vega-post");
+                fs::create_dir_all(image.parent().unwrap()).unwrap();
+                fs::copy(env::current_exe().unwrap(), image).unwrap();
+            }
+            fs::create_dir_all(temp.path().join(".local/bin")).unwrap();
+            std::os::unix::fs::symlink(root.join("generations/first"), root.join("current"))
+                .unwrap();
+            fs::hard_link(
+                root.join("generations/first/vega-post"),
+                temp.path().join(".local/bin/vega-post"),
+            )
+            .unwrap();
+            let output = Command::new(temp.path().join(".local/bin/vega-post"))
+                .args(["--exact", "service::tests::generation_reexec_preserves_lock_and_queued_pointer_and_drops_shell_overrides", "--nocapture"])
+                .env_clear().env(TEST, "before").env("HOME", temp.path())
+                .env("XDG_DATA_HOME", temp.path().join("data")).env("XDG_STATE_HOME", temp.path().join("state"))
+                .env("XDG_CONFIG_HOME", temp.path().join("config")).env("VEGA_POST_HOST", "fixture-host")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(temp.path().join("handoff-passed").is_file());
+            return;
+        }
+        let lock = lock(false).unwrap();
+        let captured = Upgrade::new();
+        assert_eq!(captured.exe, home().unwrap().join(".local/bin/vega-post"));
+        assert!(captured.image.starts_with(
+            home()
+                .unwrap()
+                .join("data/vega/install/generations")
+                .canonicalize()
+                .unwrap()
+        ));
+        if phase != "before" {
+            assert!(env::var_os("VEGA_PLUGIN_MUX").is_none());
+            assert!(env::var_os("VEGA_INTERNAL_PLUGIN_STACK").is_none());
+            let handoff = take_handoff().unwrap();
+            assert_eq!(handoff["queued"], json!(["pointer"]));
+            assert_eq!(handoff["pid"], json!(std::process::id()));
+            assert!(take_handoff().is_none());
+            if phase == "rolledback" {
+                fs::write(home().unwrap().join("handoff-passed"), "ok").unwrap();
+                return;
+            }
+        }
+        // Exactly the pre-generation watcher: current_exe, no symlink awareness.
+        let mut upgrade = Upgrade::at(env::current_exe().unwrap(), Duration::ZERO);
+        let root = home().unwrap().join("data/vega/install");
+        let next = if phase == "before" {
+            "second"
+        } else {
+            "rollback"
+        };
+        std::os::unix::fs::symlink(root.join("generations").join(next), root.join("pending"))
+            .unwrap();
+        fs::rename(root.join("pending"), root.join("current")).unwrap();
+        let public = home().unwrap().join(".local/bin/vega-post");
+        fs::hard_link(
+            root.join("generations").join(next).join("vega-post"),
+            public.with_extension("pending"),
+        )
+        .unwrap();
+        fs::rename(public.with_extension("pending"), &public).unwrap();
+        assert!(!upgrade.due());
+        assert!(upgrade.due());
+        save_handoff(json!({"queued": ["pointer"], "pid": std::process::id()})).unwrap();
+        env::set_var(
+            TEST,
+            if phase == "before" {
+                "after"
+            } else {
+                "rolledback"
+            },
+        );
+        env::set_var("VEGA_PLUGIN_MUX", "/foreground-only");
+        env::set_var("VEGA_INTERNAL_PLUGIN_STACK", "mux");
+        fs::remove_file(
+            root.join("generations")
+                .join(if phase == "before" { "first" } else { "second" })
+                .join("vega-post"),
+        )
+        .unwrap();
+        panic!("reexec returned: {}", reexec(&lock, upgrade.exe()));
+    }
+
+    #[test]
+    fn generation_switch_watches_stable_entry_and_flat_path_is_unchanged() {
+        let d = scratch("generation-upgrade");
+        let root = d.join("install");
+        let first = root.join("generations/first/vega-post");
+        let second = root.join("generations/second/vega-post");
+        for (path, bytes) in [(&first, "first"), (&second, "second")] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let public = d.join("vega-post");
+        std::os::unix::fs::symlink(first.parent().unwrap(), root.join("current")).unwrap();
+        std::os::unix::fs::symlink(root.join("current/vega-post"), &public).unwrap();
+        let watched = stable_generation_exe(&first, &root, &public);
+        assert_eq!(watched, public);
+        let deleted = PathBuf::from(format!("{} (deleted)", public.display()));
+        assert_eq!(stable_generation_exe(&deleted, &root, &public), public);
+        let mut upgrade = Upgrade::at(watched, Duration::ZERO);
+        assert!(!upgrade.due());
+        std::os::unix::fs::symlink(second.parent().unwrap(), root.join("pending")).unwrap();
+        fs::rename(root.join("pending"), root.join("current")).unwrap();
+        assert!(!upgrade.due());
+        assert!(upgrade.due());
+        assert_eq!(fs::read_to_string(upgrade.exe()).unwrap(), "second");
+        // Even after the saved generation disappears, re-exec has a live path.
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+        assert!(upgrade.exe().is_file());
+        let flat = d.join("flat/vega-post");
+        assert_eq!(
+            stable_generation_exe(&flat, &d.join("absent"), &public),
+            flat
+        );
     }
 
     #[test]
@@ -1676,7 +1904,12 @@ mod tests {
         );
         // Even a vega discovered in the agent-only shims cannot add that dir.
         assert_eq!(
-            daemon_path_with(&exe, home, Some("/home/u/.local/share/vega/shims/bin".into()), |_| false),
+            daemon_path_with(
+                &exe,
+                home,
+                Some("/home/u/.local/share/vega/shims/bin".into()),
+                |_| false
+            ),
             "/home/u/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         );
     }
@@ -1688,7 +1921,14 @@ mod tests {
         fs::create_dir(&tools).unwrap();
         let path = tools.display().to_string();
         for m in [Manager::Launchd, Manager::Systemd] {
-            let body = login_body(m, &["/usr/bin/env".into(), "-i".into(), format!("PATH={path}:/usr/bin")]);
+            let body = login_body(
+                m,
+                &[
+                    "/usr/bin/env".into(),
+                    "-i".into(),
+                    format!("PATH={path}:/usr/bin"),
+                ],
+            );
             assert_eq!(pinned_path(m, &body).unwrap(), format!("{path}:/usr/bin"));
             assert!(pinned_path_warnings(m, &body).is_empty());
             fs::remove_dir(&tools).unwrap();

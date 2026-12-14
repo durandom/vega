@@ -11,7 +11,11 @@ fn skill_stub_has_valid_frontmatter() {
 
 #[test]
 fn skill_flag_is_removed_with_a_hint() {
+    let home = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_vega"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", home.path())
         .arg("--skill")
         .output()
         .unwrap();
@@ -33,6 +37,10 @@ fn plugin(dir: &std::path::Path, name: &str, body: &str) {
 fn vega(path: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_vega"))
         .args(args)
+        .env_clear()
+        .env("HOME", path)
+        .env("XDG_CONFIG_HOME", path.join("config"))
+        .env("XDG_STATE_HOME", path.join("state"))
         .env("PATH", path)
         .output()
         .unwrap();

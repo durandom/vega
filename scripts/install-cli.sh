@@ -40,23 +40,17 @@ sed -n 's/.*"package_id":"\([^"]*\)".*"executable":"\([^"]*\)".*/\1 \2/p' "$buil
 	echo "install-cli: cargo build reported no binaries" >&2
 	exit 1
 }
+# The newly built umbrella owns the lock, staging, receipt and recovery journal.
+# Execute it before publishing any paths; Python remains optional for evidence.
+installer=""
 while read -r id exe; do
-	case $id in
-	*/shims/*) dest=$shims ;;
-	*) dest=$bins ;;
-	esac
-	name=$(basename "$exe")
-	# A new inode, never an overwrite in place: a running vegad keeps its binary.
-	install -m 755 "$exe" "$dest/.$name.new"
-	mv -f "$dest/.$name.new" "$dest/$name"
+    [ "$(basename "$exe")" != vega ] || installer=$exe
 done <"$built"
+[ -n "$installer" ] || { echo "install-cli: build is missing vega" >&2; exit 1; }
+"$installer" install publish --artifacts "$built" --checkout "$root"
 echo "install-cli: $(wc -l <"$built" | tr -d ' ') binaries installed" >&2
-# vega-skill was renamed vega-skills and `vega skill` is gone; a stale binary
-# would answer `vega skill` with an old guide. Drop it with its cargo install record.
-if [ -e "$bins/vega-skill" ]; then
-	cargo uninstall --root "$HOME/.local" vega-skill >/dev/null 2>&1 || rm -f "$bins/vega-skill"
-fi
-sh "$root/scripts/cleanup-retired-tui.sh"
+# Retirements need ownership evidence too. Generation publication carries existing
+# entries forward; unproven old vega-skill/board/open/herdr files stay untouched.
 # direnv: `use vega <tool>` in an .envrc loads that tool's secrets (docs/design/secrets.md).
 direnv_lib="${XDG_CONFIG_HOME:-$HOME/.config}/direnv/lib"
 mkdir -p "$direnv_lib"
@@ -129,23 +123,12 @@ done
 install -m 644 "$root/plugins/browser/forward/SKILL.md" "$HOME/.agents/skills/browser/SKILL.md"
 ln -sfn ../../.agents/skills/browser "$HOME/.claude/skills/browser"
 
-# Install record (docs/design/upgrade.md): vegad checks this checkout's
-# upstream daily and `vega upgrade` pulls it; `vega deploy` sets
-# VEGA_INSTALL_BY=deploy, and such hosts never check.
-state="${XDG_STATE_HOME:-$HOME/.local/state}/vega"
-mkdir -p "$state"
-printf '{"checkout": "%s", "commit": "%s", "by": "%s", "at": %s}\n' \
-	"$main" "$(git -C "$root" rev-parse HEAD)" "${VEGA_INSTALL_BY:-local}" "$(date +%s)" \
-	>"$state/install.json.tmp"
-mv "$state/install.json.tmp" "$state/install.json"
-
 # Observational ownership evidence; older installs need no pre-existing receipt.
 sh "$root/scripts/install-receipt.sh" --binaries "$built"
 
-# A running vegad that has not exec'd the new vega-post by itself gets
-# restarted; one that is not running stays stopped.
+# A running vegad hands off at a quiet point; a busy one stays pending.
 "$root/scripts/vegad-refresh.sh" "$HOME/.local/bin/vega-post" ||
-	echo "warning: vegad restart did not complete; see \`vega post relay status\`" >&2
+	echo "warning: vegad activation did not complete; see \`vega post relay status\`" >&2
 
 # Also used by deploy and upgrade: never hide an unhealthy host after landing.
 sh "$root/scripts/vegad-health.sh" "$HOME/.local/bin/vega-post"

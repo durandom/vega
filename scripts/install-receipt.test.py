@@ -40,14 +40,17 @@ class ReceiptTests(unittest.TestCase):
         artifacts.mkdir()
         entries = []
         for name, owner, body in [
-            ("vega-post", "plugins/post", 'case "$*" in "relay status --json") echo \'{"running":false}\';; "relay check") exit "${FAKE_HEALTH_STATUS:-0}";; *) exit 91;; esac'),
+            ("vega-post", "plugins/post", 'case "$*" in "relay status --json") echo \'{"running":false}\';; "relay check") exit "${FAKE_HEALTH_STATUS:-0}";; "--version"|"--help"|"--skill") exit 0;; *) exit 91;; esac'),
             ("vega-config", "plugins/config", "exit 0"),
             ("vega-lanista", "plugins/lanista", "exit 0"),
             ("vega", "vega", "exit 0"),
             ("git", "shims/git", "exit 0"),
         ]:
             path = artifacts / name
-            path.write_text("#!/bin/sh\n" + body + "\n")
+            if name == "vega":
+                shutil.copyfile(ROOT / "target/debug/vega", path)
+            else:
+                path.write_text("#!/bin/sh\n" + body + "\n")
             path.chmod(0o755)
             entries.append({"package_id": "path+file://" + str(ROOT / owner) + "#0.1.0", "executable": str(path)})
         output = self.scratch / "cargo.json"
