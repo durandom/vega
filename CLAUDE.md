@@ -27,6 +27,7 @@ Check all herdr-app mods with `nice -n 10 scripts/check-mods.sh`; it removes gen
 `gpui-kit.d.ts` and `jsconfig.json` after each check, including failures.
 
 - `mise run check`: fmt, clippy (`-D warnings`), tests.
+- After an intended CLI help or guide text change, run `mise run contracts-refresh` and review the fixture diff.
 - `mise run install`: installs binaries, shims (agent-only dir) and the global skill link.
 
 ## Work tracking
