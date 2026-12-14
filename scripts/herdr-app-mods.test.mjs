@@ -667,7 +667,7 @@ test('switcher and sidebar share vegad rows, including hc-only unknown agents be
   for (const readModel of [false,true]) {
     const h=load('vega-sidebar',{readModel});
     const native={address:'t1',state:'live',status:'working',turn:100,program:{agent:true,key:'codex'},meta:{'herdr.space':'s'}};
-    const core=Array.from({length:12},(_,i)=>({address:`proteus/t${i+20}m`,state:'live',status:i===6?'unknown':'idle',turn:12-i,
+    const core=Array.from({length:12},(_,i)=>({address:`proteus/t${i+20}m`,state:'live',status:[6,10].includes(i)?'unknown':'idle',turn:12-i,
       meta:{'vega.harness':'claude','vega.role':'uac','vega.project':`project-${i}`}}));
     const terms=[native,...core,
       {address:'shell',state:'live',status:'idle',program:{agent:false},meta:{}},
