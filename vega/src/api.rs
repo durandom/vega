@@ -54,11 +54,11 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             (method, params, false)
         }
         Operation::Watch { method } => {
-            if !["inventory.watch", "attention.watch", "notes.watch"].contains(&method.as_str()) {
+            if !method.ends_with(".watch") {
                 return error(
                     "usage",
                     "unsupported watch method",
-                    "vega api watch inventory.watch|attention.watch|notes.watch",
+                    "vega api watch <method.watch>; call hello for methods",
                     2,
                 );
             }
@@ -104,6 +104,13 @@ fn execute(method: &str, params: Value, watching: bool) -> ExitCode {
     loop {
         let result = (|| -> std::io::Result<()> {
             let mut client = vega_api::Client::connect(&path)?;
+            if watching && !watch_supported(method, &client.hello().methods) {
+                return Err(std::io::Error::other(vega_api::ApiError {
+                    code: "unknown_method".into(),
+                    message: format!("vegad does not advertise {method}"),
+                    hint: "call hello for available watch methods".into(),
+                }));
+            }
             let reply = client.call(method, params.clone())?;
             if watching {
                 println!("{}", json!({"id": 2, "result": reply}));
@@ -139,5 +146,33 @@ fn execute(method: &str, params: Value, watching: bool) -> ExitCode {
         }
         std::thread::sleep(backoff);
         backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+    }
+}
+
+#[cfg(unix)]
+fn watch_supported(method: &str, methods: &[String]) -> bool {
+    method.ends_with(".watch")
+        && if methods.is_empty() {
+            ["inventory.watch", "attention.watch", "notes.watch"].contains(&method)
+        } else {
+            methods.iter().any(|m| m == method)
+        }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn watch_capabilities_allow_future_methods_and_keep_legacy_fallback() {
+        let methods =
+            ["machines.watch", "health.watch", "future.watch", "health"].map(String::from);
+        for method in ["machines.watch", "health.watch", "future.watch"] {
+            assert!(super::watch_supported(method, &methods));
+            assert!(!super::watch_supported(method, &[]));
+        }
+        assert!(!super::watch_supported("health", &methods));
+        assert!(!super::watch_supported("missing.watch", &methods));
+        for method in ["inventory.watch", "attention.watch", "notes.watch"] {
+            assert!(super::watch_supported(method, &[]));
+        }
     }
 }

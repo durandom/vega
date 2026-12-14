@@ -28,8 +28,10 @@ fn main() -> ExitCode {
         _ => {}
     }
     let host = match args.as_slice() {
-        [] => "local",
-        [flag, host] if flag == "--host" && !host.is_empty() && !host.starts_with('-') => host,
+        [] => None,
+        [flag, host] if flag == "--host" && !host.is_empty() && !host.starts_with('-') => {
+            Some(host.as_str())
+        }
         _ => {
             println!("error: usage\nmessage: \"invalid arguments; valid flags: --host --help --skill --version\"\nhelp: \"vega tui [--host <label>]\"");
             return ExitCode::from(2);

@@ -137,6 +137,13 @@ impl Shared {
                 ));
             }
         }
+        // A ready watch is held by its connection, not a trailing read lease.
+        // Failed setup still needs a short lease to warm the initial cache.
+        if method.ends_with(".watch") {
+            if let Ok(value) = self.get(method, params) {
+                return Ok(value);
+            }
+        }
         self.control
             .0
             .lock()
@@ -179,7 +186,7 @@ impl Shared {
         }
         let mut result = match method {
             "attention.get" | "attention.watch" => data["attention"].clone(),
-            "machines.get" => data["machines"].clone(),
+            "machines.get" | "machines.watch" => data["machines"].clone(),
             "notes.list" | "notes.watch" => data["notes"].clone(),
             "project.overview" => {
                 let project = params["project"]
@@ -207,7 +214,7 @@ impl Shared {
             "attention"
         } else if method.starts_with("notes.") {
             "notes"
-        } else if method == "machines.get" {
+        } else if method.starts_with("machines.") {
             "machines"
         } else {
             "projects"
@@ -639,7 +646,10 @@ impl Cache {
         let (loop_at, loop_ms) = crate::loop_budget::api_health();
         let mut data = json!({"health":{"broker":crate::service::api_broker(),"last_loop_at_ms":loop_at,"last_loop_ms":loop_ms},"schema":1,"attention":{"rows":rows,"errors":errors},"machines":{"rows":machines,"keychains":keys},"projects":overview,"notes":{"rows":note_rows,"registry_error":registry_error},"sources":self.sources,"registry_at_ms":reg.at_ms});
         for section in ["attention", "notes", "machines"] {
-            data[section]["rev"] = json!(revision(&data[section]));
+            let material = if section == "machines" {
+                json!([data[section], data["sources"]["machines"]["error"]])
+            } else { data[section].clone() };
+            data[section]["rev"] = json!(revision(&material));
         }
         // Stable across daemon replacement, and independent of sample times.
         data["rev"] = json!(revision(&data));
@@ -648,7 +658,7 @@ impl Cache {
         data
     }
 }
-fn revision(value: &Value) -> String {
+pub(super) fn revision(value: &Value) -> String {
     use std::hash::{Hash, Hasher};
     let mut material = value.clone();
     strip_times(&mut material);

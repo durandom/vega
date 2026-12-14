@@ -54,7 +54,8 @@ One JSON object per line, in both directions.
   Error codes are the codes the CLI prints today.
 - Event: `{"event": "inventory.changed", "sub": 3, "data": {...}}` for a subscription the client opened.
 
-The first request is `hello`. vegad answers with its version, the API schema number and the list of methods.
+The first request is `hello`. vegad answers with its version, the API schema number, the list of methods
+and its canonical local post `host`. This is the identity vegad runs as, suitable for `ui.register.host`.
 Changes are additive; a client ignores unknown fields. A breaking change raises the schema number, and vegad
 serves the old and the new number for one release.
 
@@ -62,13 +63,13 @@ serves the old and the new number for one release.
 
 | Group | Methods | Replaces |
 |---|---|---|
-| Session | `hello`, `health`, `delivery.probe` | `relay status --json`, the status files |
+| Session | `hello`, `health`, `health.watch`, `delivery.probe` | `relay status --json`, the status files |
 | Inventory | `inventory.get`, `inventory.watch` (one snapshot, then changes with `rev`) | `inventory.json`, `inventory.rev`, `vega mux ls --json` in the mods |
 | Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
-| Machines | `machines.get` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
+| Machines | `machines.get`, `machines.watch` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
 | UI | `ui.register`, `ui.event`, `ui.toast.ack`, and events to the UI (below) | the `Ui` trait in the CLI |
 
 Board, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
@@ -203,8 +204,9 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   oversized or invalid UTF-8 frames then disconnect. Non-watch clients idle for 5 s are disconnected.
   Partial frames have a 5 s deadline. Each write has a 1 s deadline. Client connects and writes have
   2 s deadlines; complete reads have a 7 s deadline. No client I/O runs on a vegad loop.
-- `hello` returns `{version, schema: 1, methods}`. Only `hello`, `health`, `inventory.get` and
-  `inventory.watch` are implemented. Error replies include `code`, `message` and `hint`.
+- Step 2 introduced `hello`, `health`, `inventory.get` and `inventory.watch`. `hello` now returns
+  `{version, schema: 1, methods, host}`; the method list includes the additions below. Error replies
+  include `code`, `message` and `hint`. Older schema-1 servers omit `host`; clients must allow that.
 - `health` returns `{version, uptime_ms, broker, mux, inventory_age_ms, last_loop_at_ms, last_loop_ms}`.
   Uptime is since this API image started. Missing observations are null; mux is `connected` or
   `unavailable`. Inventory age measures the producer's last successful observation, not the age of an
@@ -397,7 +399,7 @@ runtime probe, terminal input or live app operation was used.
   timestamps, decisions and waiting panes stay intact. Remote panes are qualified
   with their machine. Failed sources retain good rows until their original 60 s
   expiry. A successful empty source clears its rows.
-- `machines.get` returns name, label, mux backend, vegad observation, paused and
+- `machines.get` / `machines.watch` return name, label, mux backend, vegad observation, paused and
   keychain state, plus the keychain projection. Stale keychains become unknown.
   Machine discovery runs once per background refresh. This adapter uses the
   current hc backend. A missing peer beat means unknown, not stopped.
@@ -413,7 +415,7 @@ runtime probe, terminal input or live app operation was used.
   Changes appear on the next projection refresh. Remote history refreshes in
   the background and retains its last good cache on failure.
 - Workers sleep with no demand: no source calls, model builds, publications or
-  writes. Demand is an open attention/notes watch, a read in the last 30 s, or
+  writes. Demand is an open attention/notes/machines watch, a read in the last 30 s, or
   `ui.want {ttl_s, projects?, client?, toast?}`. Leases last at most 300 s; zero revokes
   that client's lease. Omitted projects means no per-project source work.
 - With demand, fast sources are sampled at most every 2 s. A separate worker
@@ -427,7 +429,7 @@ runtime probe, terminal input or live app operation was used.
   quota `sample_age` and badge `at` retain source age. No read request starts a
   process, reads source files or connects to the broker. Notes mutations write
   watermarks in a bounded blocking task.
-- Attention and notes watches snapshot first (sub 3 and 4), then coalesce to the
+- Attention, notes and machines watches snapshot first (sub 3, 4 and 5), then coalesce to the
   latest revision. Events share the inventory connection's 2 s minimum spacing.
   Heartbeats continue every 5 s. Section revisions ignore sample timestamps;
   capacity changes do not invalidate attention subscriptions.
@@ -650,11 +652,50 @@ host are unchanged after install, then check health after the next planned login
 
 The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
 
+## Machine and health subscriptions (vega-105f.39 and vega-105f.40)
+
+Use two named methods, `machines.watch {}` and `health.watch {}`, rather than a
+new generic topic protocol. They extend the existing get/watch pairs and make
+capability detection independent for each section through `hello.methods`.
+Their work differs: machine discovery needs the demand-driven read model;
+health only samples the existing inventory publication and relay health atomics.
+A health-only subscriber never starts the read-model workers or source adapters.
+
+Both return `{sub, snapshot}` first. Machines use sub 5 and `machines.changed`;
+health uses sub 6 and `health.changed`. Snapshots and changed events carry a
+material `rev`. Machines have the same shape as `machines.get`, including source
+errors. Its revision includes machine source errors and recovery, but excludes
+source timestamps and unrelated section changes. A machine watch holds the
+existing machine source demand until disconnect. All readers share the same
+60 s source schedule; adding watchers starts no producer per subscriber. The
+existing 30 s read leases still apply during initial cache warmup or failed setup.
+
+Health snapshots contain the fields of `health` plus `rev`. Broker state, mux
+state, version and availability of inventory/loop observations are material.
+Uptime, inventory age, loop timestamps and loop duration are diagnostics sampled
+with the snapshot; clock movement alone never emits a change. Clients needing a
+fresh diagnostic sample can call `health`. No health producer runs without demand;
+only connections watching health sample it on the existing endpoint tick.
+
+These subscriptions share the connection's one-change-per-2-s budget with
+inventory, attention and notes, with fair selection and latest-value coalescing.
+A connection gets a heartbeat after 5 s without an event; a heartbeat is a
+connection liveness signal, not one event per topic. Repeating a watch replaces
+its subscription on that connection. Disconnect removes all watch state. The
+existing 32-client, 1 MiB frame and 1 s write bounds apply; slow consumers are
+disconnected. Health is available before the first inventory or UI snapshot.
+
+`hello.host` is resolved once at endpoint startup with the same post-host resolver
+as vegad (process override, saved vegad environment, then normalized short host
+name). It identifies the local endpoint, not a remote target. This additive field
+needs no schema bump. A UI uses it for registration; old clients ignore it and
+new clients tolerate old replies without it.
+
 ## Terminal UI proof of concept (vega-105f.20)
 
 `plugins/tui` adds `vega tui`, a Unix-only UI with one `vega-api::Client`
-connection. It uses snapshot-first `inventory.watch`, `attention.watch` and
-`notes.watch`, `machines.get`, `health`, `ui.register`, `ui.event` and `ui.focus`.
+connection. It uses snapshot-first `inventory.watch`, `attention.watch`,
+`notes.watch`, `machines.watch`, `health.watch`, `ui.register`, `ui.event` and `ui.focus`.
 It displays local inventory terminal IDs, agent kind/name/status and attention
 waiting state, plus attention, notes and machines views. Notes are read-only.
 Filtering and selection are local. It never reads a projection or state file,
@@ -668,8 +709,9 @@ with its original timestamp. Toasts appear in the status line and receive a
 receipt. Receipts and focus commands carry local connection generations so
 queued work cannot acknowledge or act on a different connection after reconnect.
 
-Watches are never polled. Health refreshes at most once per 5 s and machines
-once per 60 s; failed initial watch setup retries once per 5 s. Heartbeats cause
+Watches are never polled. When `hello.methods` lacks a section's watch, that
+section falls back to timed reads: health once per 5 s and machines once per 60 s.
+Advertised watches retry failed initial setup once per 5 s. Heartbeats cause
 no redraw. Disconnect clears stale views, shows `vegad not reachable` and
 reconnects with 100 ms to 5 s backoff. Exit and panic restore the terminal.
 Ratatui 0.29 and Crossterm 0.28 provide one backend and a render test backend,
@@ -679,10 +721,11 @@ vega-api took 6.37 s on proteus; the added stripped binary is about 1.0 MiB.
 The client adds a bounded readability wait, preserving queued and partial
 frames so the socket owner can service input without another connection.
 
-Gaps found: no terminal attachment (vega-105f.38); no machine or health watches
-(vega-105f.39); no canonical local host identity in hello (vega-105f.40).
-Until identity is exposed, `--host` supplies the UI's registry label and defaults
-to `local`; it does not select a remote endpoint. No file or CLI fallback is used.
+Terminal attachment remains a gap (vega-105f.38). Machine/health watches and
+local host identity are implemented by vega-105f.39 and vega-105f.40. The default
+registry label comes from `hello.host`, falling back to `local` with an older
+vegad. `--host` overrides that label; it does not select a remote endpoint.
+No file or CLI fallback is used.
 
 ## Notify UI channel (vega-105f.13)
 

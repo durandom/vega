@@ -9,6 +9,7 @@ pub struct Client {
     next_id: u64,
     events: std::collections::VecDeque<Event>,
     deadline: Option<Instant>,
+    hello: Hello,
 }
 
 impl Client {
@@ -37,6 +38,7 @@ impl Client {
             next_id: 0,
             events: Default::default(),
             deadline,
+            hello: Hello::default(),
         };
         let hello: Hello = serde_json::from_value(client.call("hello", empty_params())?)?;
         if hello.schema != SCHEMA {
@@ -44,7 +46,13 @@ impl Client {
                 "unsupported vegad API schema; upgrade vega",
             ));
         }
+        client.hello = hello;
         Ok(client)
+    }
+
+    /// Negotiated capabilities and identity, without another round trip.
+    pub fn hello(&self) -> &Hello {
+        &self.hello
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
@@ -192,6 +200,7 @@ mod tests {
             next_id: 0,
             events: Default::default(),
             deadline: None,
+            hello: Hello::default(),
         };
         assert!(!client.wait_event(Duration::from_millis(1)).unwrap());
         peer.write_all(b"{\"event\":").unwrap();
@@ -220,6 +229,7 @@ mod tests {
             next_id: 0,
             events: Default::default(),
             deadline: None,
+            hello: Hello::default(),
         };
         peer.write_all(b"first\nsecond\n").unwrap();
         drop(peer);

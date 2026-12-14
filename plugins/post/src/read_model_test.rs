@@ -174,6 +174,8 @@ fn scratch_views_fixture() {
         "attention.get",
         "attention.watch",
         "machines.get",
+        "machines.watch",
+        "health.watch",
         "project.overview",
         "notes.list",
         "notes.read",
@@ -186,6 +188,12 @@ fn scratch_views_fixture() {
             .iter()
             .any(|m| m == method));
     }
+    assert_eq!(hello["host"], "fixture");
+    client.call("ui.register", json!({"kind":"scratch","host":hello["host"],"can":["toast"]})).unwrap();
+    let mut machine_client = vega_api::Client::connect(&socket).unwrap();
+    let machines = machine_client.call("machines.watch", json!({})).unwrap();
+    assert_eq!(machines["sub"], 5);
+    assert_eq!(machines["snapshot"]["rows"][0]["mux_backend"], "hc");
     let lease = client
         .call(
             "ui.want",
@@ -216,9 +224,11 @@ fn scratch_views_fixture() {
     let mut changed = cache.snapshot(&root, &reg);
     changed["attention"]["rev"] = json!(100);
     changed["notes"]["rev"] = json!(100);
+    changed["machines"]["rev"] = json!(100);
     shared.publish(changed.clone());
     changed["attention"]["rev"] = json!(101);
     changed["notes"]["rev"] = json!(101);
+    changed["machines"]["rev"] = json!(101);
     shared.publish(changed);
     let mut next = vega_herdr::mux::inventory::snapshot(Vec::new());
     next.rev = "fixture-change".into();
@@ -231,6 +241,19 @@ fn scratch_views_fixture() {
     let event = client.event().unwrap();
     assert_eq!(event.event, "notes.changed");
     assert_eq!(event.data["rev"], 101);
+    let event = machine_client.event().unwrap();
+    assert_eq!(event.event, "machines.changed");
+    assert_eq!(event.sub, 5);
+    assert_eq!(event.data["rev"], 101);
+    // Machine source errors change its revision, while source clocks do not.
+    let before = cache.snapshot(&root, &reg);
+    cache.sources.insert("machines".into(), json!({"error":"fixture unavailable","at_ms":1}));
+    let failed_machines = cache.snapshot(&root, &reg);
+    assert_ne!(before["machines"]["rev"], failed_machines["machines"]["rev"]);
+    cache.sources.get_mut("machines").unwrap()["at_ms"] = json!(2);
+    assert_eq!(failed_machines["machines"]["rev"], cache.snapshot(&root, &reg)["machines"]["rev"]);
+    cache.sources.remove("machines");
+    assert_eq!(before["machines"]["rev"], cache.snapshot(&root, &reg)["machines"]["rev"]);
     // Bad data reports its source and keeps good rows until their original expiry.
     fs::write(root.join("badges/v2/project.json"), "invalid").unwrap();
     let failed = cache.snapshot(&root, &reg);
@@ -474,4 +497,40 @@ fn only_explicit_fresh_toast_leases_offer_toast() {
     demand.want(1000, &json!({"client":"status","ttl_s":1,"toast":true})).unwrap();
     demand.want(1001, &json!({"client":"status","ttl_s":0})).unwrap();
     assert!(!demand.toast_reader(1001));
+}
+
+
+#[test]
+fn machine_watch_demand_stops_at_disconnect_and_shares_source_schedule() {
+    let mut demand = Demand::default();
+    let mut schedule = Schedule::default();
+    assert!(schedule.due(0, None).is_empty());
+    demand.watch(1, "machines.watch", &json!({}));
+    demand.watch(2, "machines.watch", &json!({}));
+    let interest = demand.active(0).unwrap().0;
+    assert_eq!(schedule.due(0, Some(&interest)), [Source::Machines]);
+    assert!(schedule.due(59_999, Some(&interest)).is_empty());
+    assert_eq!(schedule.due(60_000, Some(&interest)), [Source::Machines]);
+    demand.disconnect(1);
+    assert!(demand.active(60_001).is_some());
+    demand.disconnect(2);
+    assert!(demand.active(60_002).is_none());
+    assert!(schedule.due(120_000, None).is_empty());
+}
+
+
+#[test]
+fn ready_machine_watch_does_not_leave_a_read_lease_after_disconnect() {
+    let shared = Shared::default();
+    shared.publish(json!({"rev":1,"machines":{"rev":1,"rows":[]}}));
+    assert!(shared.request("machines.watch", &json!({})).is_ok());
+    assert!(shared.active().is_none());
+    let connection = shared.connection(1);
+    shared.watch(1, "machines.watch", &json!({}));
+    assert!(shared.active().unwrap().0.machines);
+    drop(connection);
+    assert!(shared.active().is_none());
+    let cold = Shared::default();
+    assert!(cold.request("machines.watch", &json!({})).is_err());
+    assert!(cold.active().unwrap().0.machines, "failed setup warms the cache");
 }

@@ -1,7 +1,7 @@
 Small terminal dashboard using only the local vegad API. Unix only.
 
 Usage: vega tui [--host <label>]
-  --host <label>  UI registry label (default: local), not a remote endpoint
+  --host <label>  UI registry label (default: hello.host, else local); local endpoint
   -h, --help     Show this help
   -v, -V, --version  Show the build version
   --skill        Print the agent guide

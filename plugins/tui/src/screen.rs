@@ -21,7 +21,7 @@ impl Drop for Restore {
     }
 }
 
-pub fn run(host: &str) -> io::Result<()> {
+pub fn run(host: Option<&str>) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive stdin and stdout are required",
@@ -32,7 +32,7 @@ pub fn run(host: &str) -> io::Result<()> {
     // also restores on ordinary errors and during unwinding.
     let _restore = Restore;
     let mut terminal = ratatui::try_init()?;
-    let (commands, updates) = network::spawn(path, host.into());
+    let (commands, updates) = network::spawn(path, host.map(String::from));
     let result = (|| {
         let mut model = Model::default();
         let mut dirty = true;

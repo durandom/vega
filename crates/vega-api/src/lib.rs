@@ -8,12 +8,14 @@ pub const MAX_LINE: usize = 1024 * 1024;
 pub const METHODS: &[&str] = &[
     "hello",
     "health",
+    "health.watch",
     "delivery.probe",
     "inventory.get",
     "inventory.watch",
     "attention.get",
     "attention.watch",
     "machines.get",
+    "machines.watch",
     "project.overview",
     "notes.list",
     "notes.read",
@@ -88,11 +90,14 @@ pub struct Event {
     pub data: Value,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Hello {
     pub version: String,
     pub schema: u32,
     pub methods: Vec<String>,
+    /// Canonical post host of this vegad. Absent on older schema-1 servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +119,17 @@ pub use client::Client;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_accepts_old_and_additive_identity_fields() {
+        let old: Hello = serde_json::from_value(
+            serde_json::json!({"version":"old","schema":1,"methods":["health"]}),
+        )
+        .unwrap();
+        assert!(old.host.is_none());
+        let new: Hello = serde_json::from_value(serde_json::json!({"version":"new","schema":1,"methods":METHODS,"host":"fixture","future":true})).unwrap();
+        assert_eq!(new.host.as_deref(), Some("fixture"));
+    }
 
     #[test]
     fn endpoint_prefers_runtime_then_state_then_home_and_ignores_empty_vars() {

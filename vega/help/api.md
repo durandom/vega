@@ -2,12 +2,21 @@ Call the local vegad API. This command never starts vegad.
 
 Usage:
   vega api call <method> [json]
-  vega api watch inventory.watch|attention.watch|notes.watch
+  vega api watch <method.watch>
 
 Replies and watch events are JSON lines. Watch prints the subscription reply
 (including the snapshot), then events. After a disconnect it reconnects with
 backoff and prints a fresh subscription snapshot. Ctrl-C stops the watch.
 The first request on every connection is hello (schema negotiation).
+Watch accepts any advertised method ending in .watch, including inventory.watch,
+attention.watch, notes.watch, machines.watch and health.watch. An empty method
+list falls back to the original inventory, attention and notes watches.
+Hello returns version, schema, methods and host: the local vegad post identity.
+Use host for ui.register; older schema-1 servers may omit it. Discover optional
+methods through hello.methods. Health is available before inventory is ready.
+health.watch {} returns sub 6 and a health snapshot with rev, then health.changed.
+Health revisions track status and observation availability. Uptime, inventory age
+and loop timing alone do not emit changes; call health for fresh diagnostics.
 
 Examples:
   vega api call hello
@@ -54,15 +63,18 @@ Examples:
 Read model methods:
   ui.want {ttl_s, projects?: [<project>], client?: <lease name>, toast?: boolean}
   attention.get / attention.watch {project?, host?}
-  machines.get {}
+  machines.get / machines.watch {}
   project.overview {project}
   notes.list / notes.watch {project?, host?}
   notes.read / notes.clear {upto?: {<host>: <id>}}
 
 Reads use the background cache and report age_ms and per-source timings/errors.
 Notes mutations advance this viewing host's watermarks; omitted upto uses the
-cached list. Attention and notes watches use sub 3 and 4, with a snapshot first.
+cached list. Attention, notes and machines watches use sub 3, 4 and 5, with a
+snapshot first. Machine changes use machines.changed. Revisions ignore clocks
+and include machine source errors/recovery. Heartbeats follow 5 s of silence.
 Changes share the inventory connection's maximum event rate of one per 2 s.
+Health watches sample existing memory and do not start read-model workers.
 Read-model workers are idle without demand. A read holds demand for 30 s;
 an open read-model watch holds it until disconnect. ui.want leases last at most
 300 s; ttl_s 0 revokes the named lease. Omitted projects requests no bd status.

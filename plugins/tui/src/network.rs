@@ -40,14 +40,14 @@ pub enum Update {
 }
 
 /// The sole socket owner. The UI never waits for a network call to finish.
-pub fn spawn(path: PathBuf, host: String) -> (Sender<Command>, Receiver<Update>) {
+pub fn spawn(path: PathBuf, host: Option<String>) -> (Sender<Command>, Receiver<Update>) {
     let (commands, rx) = mpsc::channel();
     let (tx, updates) = mpsc::channel();
-    thread::spawn(move || worker(&path, &host, rx, tx));
+    thread::spawn(move || worker(&path, host.as_deref(), rx, tx));
     (commands, updates)
 }
 
-fn worker(path: &Path, host: &str, commands: Receiver<Command>, updates: Sender<Update>) {
+fn worker(path: &Path, host: Option<&str>, commands: Receiver<Command>, updates: Sender<Update>) {
     let mut backoff = Duration::from_millis(100);
     loop {
         let result = Session::open(path, host, updates.clone()).and_then(|mut s| {
@@ -87,19 +87,28 @@ struct Session {
     epoch: u64,
     client: Client,
     updates: Sender<Update>,
-    watches: [bool; 3],
+    watches: [bool; 5],
+    supported: [bool; 5],
     retry_at: Instant,
     health_at: Instant,
     machines_at: Instant,
 }
-const WATCHES: [(&str, Section); 3] = [
+const WATCHES: [(&str, Section); 5] = [
     ("inventory.watch", Section::Inventory),
     ("attention.watch", Section::Attention),
     ("notes.watch", Section::Notes),
+    ("health.watch", Section::Health),
+    ("machines.watch", Section::Machines),
 ];
 impl Session {
-    fn open(path: &Path, host: &str, updates: Sender<Update>) -> io::Result<Self> {
+    fn open(path: &Path, host: Option<&str>, updates: Sender<Update>) -> io::Result<Self> {
         let mut client = Client::connect(path)?;
+        let supported =
+            WATCHES.map(|(method, _)| client.hello().methods.iter().any(|m| m == method));
+        let host = host
+            .or(client.hello().host.as_deref())
+            .unwrap_or("local")
+            .to_owned();
         client.call(
             "ui.register",
             json!({"kind":"tui","host":host,"can":["toast"]}),
@@ -110,7 +119,8 @@ impl Session {
             epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
             client,
             updates,
-            watches: [false; 3],
+            watches: [false; 5],
+            supported,
             retry_at: now,
             health_at: now,
             machines_at: now,
@@ -147,17 +157,17 @@ impl Session {
     fn refresh(&mut self, now: Instant) -> io::Result<()> {
         if now >= self.retry_at {
             for (i, (method, section)) in WATCHES.iter().enumerate() {
-                if !self.watches[i] {
+                if !self.watches[i] && (i < 3 || self.supported[i]) {
                     self.watches[i] = self.read(method, *section, true)?;
                 }
             }
             self.retry_at = now + Duration::from_secs(5);
         }
-        if now >= self.health_at {
+        if !self.supported[3] && now >= self.health_at {
             self.read("health", Section::Health, false)?;
             self.health_at = now + Duration::from_secs(5);
         }
-        if now >= self.machines_at {
+        if !self.supported[4] && now >= self.machines_at {
             self.read("machines.get", Section::Machines, false)?;
             self.machines_at = now + Duration::from_secs(60);
         }
@@ -173,6 +183,8 @@ impl Session {
             ("inventory.changed", 1) => self.send(Update::Section(Section::Inventory, event.data)),
             ("attention.changed", 3) => self.send(Update::Section(Section::Attention, event.data)),
             ("notes.changed", 4) => self.send(Update::Section(Section::Notes, event.data)),
+            ("health.changed", 6) => self.send(Update::Section(Section::Health, event.data)),
+            ("machines.changed", 5) => self.send(Update::Section(Section::Machines, event.data)),
             ("ui.toast", 2) => {
                 let request = event.data["request"]
                     .as_u64()

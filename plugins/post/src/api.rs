@@ -142,6 +142,7 @@ pub(super) fn start_model_server(
     path: &Path, shared: Published, version: String, health: HealthSource, adapter: bool,
     model: crate::read_model::Shared, model_root: PathBuf,
 ) -> io::Result<Server> {
+    let host = crate::host();
     let (listener, cleanup) = bind(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -163,6 +164,7 @@ pub(super) fn start_model_server(
                     model: model.clone(),
                     model_root: model_root.clone(),
                     version,
+                    host,
                     started: Instant::now(),
                     health,
                     uis: Arc::new(Registry::new(adapter, model, model_root)),
@@ -213,10 +215,49 @@ struct State {
     model: crate::read_model::Shared,
     model_root: PathBuf,
     version: String,
+    host: String,
     started: Instant,
     health: HealthSource,
     uis: Arc<Registry>,
     next_connection: AtomicU64,
+}
+
+impl State {
+    fn health_watch_snapshot(&self) -> Value {
+        let mut value = self.health_snapshot();
+        value["rev"] = json!(crate::read_model::revision(&health_revision(&value)));
+        value
+    }
+    fn health_snapshot(&self) -> Value {
+        let p = self.shared.read();
+        let (broker, last_loop_at_ms, last_loop_ms) = (self.health)();
+        serde_json::to_value(Health {
+            version: self.version.clone(),
+            uptime_ms: self.started.elapsed().as_millis() as u64,
+            broker,
+            mux: if p.connected { "connected" } else { "unavailable" }.into(),
+            inventory_age_ms: p.observed.map(|at| at.elapsed().as_millis() as u64),
+            last_loop_at_ms,
+            last_loop_ms,
+        }).unwrap()
+    }
+}
+
+// Only status and observation availability are material. Clocks and loop
+// timings change continuously and must not turn a watch into a polling feed.
+fn health_revision(value: &Value) -> Value {
+    json!([value["version"], value["broker"], value["mux"],
+        !value["inventory_age_ms"].is_null(), !value["last_loop_at_ms"].is_null()])
+}
+
+fn watch_event(method: &str) -> (&'static str, u64) {
+    match method {
+        "attention.watch" => ("attention.changed", 3),
+        "notes.watch" => ("notes.changed", 4),
+        "machines.watch" => ("machines.changed", 5),
+        "health.watch" => ("health.changed", 6),
+        _ => unreachable!("known watch"),
+    }
 }
 
 fn failure(id: Value, code: &str, message: &str, hint: &str) -> Value {
@@ -311,7 +352,7 @@ async fn serve(stream: UnixStream, state: &State) {
                 let result = match request.method.as_str() {
                     "hello" => {
                         hello = true;
-                        serde_json::to_value(Hello { version: state.version.clone(), schema: SCHEMA, methods: METHODS.iter().map(|s| (*s).into()).collect() }).unwrap()
+                        serde_json::to_value(Hello { version: state.version.clone(), schema: SCHEMA, host: Some(state.host.clone()), methods: METHODS.iter().map(|s| (*s).into()).collect() }).unwrap()
                     }
                     "ui.register" => {
                         match state.uis.register(connection.id, request.params, ui_sender.clone()) {
@@ -380,15 +421,12 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
-                    "health" => {
-                        let p = state.shared.read();
-                        let (broker, last_loop_at_ms, last_loop_ms) = (state.health)();
-                        serde_json::to_value(Health {
-                            version: state.version.clone(), uptime_ms: state.started.elapsed().as_millis() as u64,
-                            broker, mux: if p.connected { "connected" } else { "unavailable" }.into(),
-                            inventory_age_ms: p.observed.map(|at| at.elapsed().as_millis() as u64),
-                            last_loop_at_ms, last_loop_ms,
-                        }).unwrap()
+                    "health" => state.health_snapshot(),
+                    "health.watch" => {
+                        let value = state.health_watch_snapshot();
+                        model_watches.insert(request.method.clone(), (json!({}), value["rev"].clone()));
+                        last_event = Instant::now();
+                        json!({"sub":6,"snapshot":value})
                     }
                     "ui.want" => {
                         match state.model.want(&request.params) {
@@ -422,11 +460,11 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
-                    "attention.get" | "attention.watch" | "machines.get" | "project.overview" | "notes.list" | "notes.watch" => {
+                    "attention.get" | "attention.watch" | "machines.get" | "machines.watch" | "project.overview" | "notes.list" | "notes.watch" => {
                         match state.model.request(&request.method, &request.params) {
                             Ok(value) => {
                                 if request.method.ends_with(".watch") {
-                                    let sub = if request.method == "attention.watch" {3} else {4};
+                                    let (_, sub) = watch_event(&request.method);
                                     state.model.watch(connection.id,&request.method,&request.params);
                                     model_watches.insert(request.method.clone(), (request.params.clone(), value["rev"].clone()));
                                     last_event = Instant::now(); json!({"sub":sub,"snapshot":value})
@@ -479,10 +517,18 @@ async fn serve(stream: UnixStream, state: &State) {
                         let index = (model_cursor + offset) % methods.len();
                         let method = &methods[index];
                         let (params, revision) = model_watches.get_mut(method).unwrap();
-                        let Ok(value) = state.model.get(method, params) else { continue };
-                        if value["rev"] == *revision { continue; }
-                        *revision = value["rev"].clone();
-                        let (event, sub) = if method == "attention.watch" {("attention.changed",3)} else {("notes.changed",4)};
+                        let (value, next_revision) = if method == "health.watch" {
+                            let value = state.health_watch_snapshot();
+                            let revision = value["rev"].clone();
+                            (value, revision)
+                        } else {
+                            let Ok(value) = state.model.get(method, params) else { continue };
+                            let revision = value["rev"].clone();
+                            (value, revision)
+                        };
+                        if next_revision == *revision { continue; }
+                        *revision = next_revision;
+                        let (event, sub) = watch_event(method);
                         if !send(&mut io, json!({"event":event,"sub":sub,"data":value})).await {return;}
                         model_cursor = (index + 1) % methods.len();
                         prefer_inventory = true;
@@ -493,7 +539,7 @@ async fn serve(stream: UnixStream, state: &State) {
                 }
                 if (registered || !model_watches.is_empty()) && !watch {
                     if last_event.elapsed() >= HEARTBEAT {
-                        if !send(&mut io, json!({"event":"heartbeat","sub":if registered {2} else if model_watches.contains_key("attention.watch") {3} else {4},"data":{"at":crate::now_ms()}})).await { return; }
+                        if !send(&mut io, json!({"event":"heartbeat","sub":if registered {2} else {watch_event(model_watches.keys().next().unwrap()).1},"data":{"at":crate::now_ms()}})).await { return; }
                         last_event = Instant::now();
                     }
                     continue;
@@ -715,6 +761,7 @@ mod tests {
             model: Default::default(),
             model_root: PathBuf::new(),
             version: "fixture".into(),
+            host: "fixture".into(),
             started: Instant::now(),
             health: healthy,
             uis: Arc::new(Registry::new(false, Default::default(), PathBuf::new())),
@@ -751,6 +798,74 @@ mod tests {
         assert!(beat["data"]["at"].is_number());
         drop(client);
         task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn machine_and_health_watches_coalesce_share_budget_and_ignore_clocks() {
+        static STATUS: AtomicU64 = AtomicU64::new(0);
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        fn source() -> (String, Option<u64>, Option<u64>) {
+            let calls = CALLS.fetch_add(1, Ordering::Relaxed);
+            (format!("state-{}", STATUS.load(Ordering::Relaxed)), Some(calls), Some(calls))
+        }
+        let model = crate::read_model::Shared::default();
+        let data = |rev| json!({"rev":rev,"at_ms":crate::now_ms(),"machines":{"rev":rev,"rows":[{"name":"fixture","paused":rev == 3}]}});
+        model.publish(data(1));
+        let state = Arc::new(State {
+            shared: Published::default(), model: model.clone(), model_root: PathBuf::new(),
+            version: "fixture".into(), host: "fixture".into(), started: Instant::now(), health: source,
+            uis: Arc::new(Registry::new(false, model.clone(), PathBuf::new())),
+            next_connection: AtomicU64::new(1),
+        });
+        let (client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(async move { serve(server, &state).await });
+        let mut client = Framed::new(client, LinesCodec::new());
+        client.send(json!({"id":1,"method":"hello"}).to_string()).await.unwrap();
+        let hello: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(hello["result"]["host"], "fixture");
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0, "no health producer without a watcher");
+        for (id, method, sub) in [(2, "health.watch", 6), (3, "machines.watch", 5)] {
+            client.send(json!({"id":id,"method":method}).to_string()).await.unwrap();
+            let reply: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["result"]["sub"], sub);
+            assert!(!reply["result"]["snapshot"]["rev"].is_null());
+        }
+        STATUS.store(1, Ordering::Relaxed);
+        model.publish(data(2));
+        STATUS.store(2, Ordering::Relaxed);
+        model.publish(data(3));
+        let mut events = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            assert!(tokio::time::timeout(CHANGE_GAP - Duration::from_millis(100), client.next()).await.is_err());
+            let event: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+            match event["event"].as_str().unwrap() {
+                "health.changed" => {
+                    assert_eq!(event["sub"], 6);
+                    assert_eq!(event["data"]["broker"], "state-2");
+                }
+                "machines.changed" => {
+                    assert_eq!(event["sub"], 5);
+                    assert_eq!(event["data"]["rev"], 3);
+                    assert_eq!(event["data"]["rows"][0]["paused"], true);
+                }
+                other => panic!("unexpected event {other}"),
+            }
+            events.insert(event["event"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(events.len(), 2);
+        // Refresh clocks with the same material machine revision. Loop sample
+        // clocks also change on every source call, but neither emits a change.
+        model.publish(data(3));
+        assert!(tokio::time::timeout(HEARTBEAT - Duration::from_millis(100), client.next()).await.is_err());
+        let event: Value = serde_json::from_str(&client.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(event["event"], "heartbeat");
+        drop(client);
+        task.await.unwrap();
+        let calls = CALLS.load(Ordering::Relaxed);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(CALLS.load(Ordering::Relaxed), calls);
     }
 
     #[test]

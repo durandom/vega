@@ -2,7 +2,7 @@
 
 A small Unix terminal dashboard for the local vegad. Run `vega tui` in a terminal.
 It uses only `vega-api`: one persistent socket connection for inventory, attention
-and notes watches, machine and health reads, registration, input, focus requests
+notes, machine and health watches, registration, input, focus requests
 and toast receipts. It never starts vegad or a child command and reads no state files.
 
 Tab or 1–4 changes views, j/k or arrows moves, `/` filters, and q or Ctrl-C quits.
@@ -11,17 +11,18 @@ cannot display a mux terminal itself and advertises only toast. Focus therefore
 requires another capable UI. Terminal IDs stay visible; attachment is a follow-up.
 Notes are read-only and opening their view does not mark them read.
 
-`--host <label>` sets the registry label, default `local`. It does not choose a
-remote endpoint. Socket resolution belongs to `vega-api` (XDG runtime/state, then
-HOME). There is no host identity in hello yet, so the TUI does not infer one from
-files, environment-specific terminal identifiers or another CLI.
+The registry label defaults to `hello.host`, the connected vegad's post identity,
+with `local` as the fallback for older servers. `--host <label>` overrides it.
+It does not choose a remote endpoint. Socket resolution belongs to `vega-api`
+(XDG runtime/state, then HOME). The TUI reads no identity files or other CLI.
 
 Lost connections clear the views and show `vegad not reachable`. Backoff grows
 from 100 ms to 5 s; reconnect negotiates hello, registers again and obtains fresh
 watch snapshots. No focus or toast receipt is replayed across connections. Own
-key input is reported with its original Unix millisecond timestamp. Health reads
-are at most once per 5 s and machine reads once per 60 s because neither has a
-watch. Failed watch setup retries every 5 s; established watches are never polled.
+key input is reported with its original Unix millisecond timestamp. Each section
+uses a watch when advertised in `hello.methods`. Older servers fall back to health
+reads once per 5 s and machine reads once per 60 s. Failed advertised watch setup
+retries every 5 s; established watches are never polled.
 Heartbeats do not redraw. Ratatui draws only after a changed model or input.
 
 Toasts are acknowledged only after a successful draw. Several arriving together
@@ -54,5 +55,5 @@ human input, API focus, test-backend rendering, offline/empty views, guide and
 CLI discovery. Private PTYs check quit while offline, disconnect, ordinary errors
 and panic restoration. PTY children run in a new session with scratch HOME/XDG.
 
-Follow-ups: vega-105f.38 (attach), vega-105f.39 (machine/health watches),
-vega-105f.40 (local host identity). See `docs/design/vegad-api.md` for the contract.
+Follow-up: vega-105f.38 (attach). Machine/health watches and local host identity
+are implemented. See `docs/design/vegad-api.md` for the contract.

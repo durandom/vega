@@ -38,23 +38,57 @@ fn attention() -> Value {
     json!({"rev":"a","rows":[{"host":"fixture","machine":"","project":"org/project","decisions":1,"notes":2,"waiting_panes":[{"pane":"hc:t7","attention":"asking"}],"decision_texts":[{"question":"Review?"}]}]})
 }
 fn bootstrap(peer: &mut Peer, inventory_error: bool) {
-    for method in [
+    bootstrap_capabilities(peer, inventory_error, [false; 2], None, "fixture");
+}
+fn bootstrap_capabilities(
+    peer: &mut Peer,
+    inventory_error: bool,
+    watches: [bool; 2],
+    host: Option<&str>,
+    registered_host: &str,
+) {
+    let mut methods = vec![
         "hello",
         "ui.register",
         "inventory.watch",
         "attention.watch",
         "notes.watch",
-        "health",
-        "machines.get",
-    ] {
+    ];
+    if watches[0] {
+        methods.push("health.watch");
+    }
+    if watches[1] {
+        methods.push("machines.watch");
+    }
+    if !watches[0] {
+        methods.push("health");
+    }
+    if !watches[1] {
+        methods.push("machines.get");
+    }
+    for method in methods {
         let req = request(peer);
         assert_eq!(req["method"], method);
         let value = match method {
-            "hello" => json!({"schema":1,"version":"fixture","methods":vega_api::METHODS}),
+            "hello" => {
+                let methods: Vec<_> = vega_api::METHODS
+                    .iter()
+                    .copied()
+                    .filter(|m| {
+                        (*m != "health.watch" || watches[0])
+                            && (*m != "machines.watch" || watches[1])
+                    })
+                    .collect();
+                let mut hello = json!({"schema":1,"version":"fixture","methods":methods});
+                if let Some(host) = host {
+                    hello["host"] = json!(host);
+                }
+                hello
+            }
             "ui.register" => {
                 assert_eq!(
                     req["params"],
-                    json!({"kind":"tui","host":"fixture","can":["toast"]})
+                    json!({"kind":"tui","host":registered_host,"can":["toast"]})
                 );
                 json!({"ui":1,"sub":2})
             }
@@ -67,11 +101,21 @@ fn bootstrap(peer: &mut Peer, inventory_error: bool) {
             "notes.watch" => {
                 json!({"sub":4,"snapshot":{"rev":"n","rows":[{"host":"fixture","id":1,"unread":true,"title":"Review result","project":"org/project"}]}})
             }
-            "health" => {
-                json!({"version":"fixture","mux":"connected","broker":"local","inventory_age_ms":0,"last_loop_ms":2})
+            "health" | "health.watch" => {
+                let health = json!({"version":"fixture","mux":"connected","broker":"local","inventory_age_ms":0,"last_loop_ms":2});
+                if watches[0] {
+                    json!({"sub":6,"snapshot":health})
+                } else {
+                    health
+                }
             }
-            "machines.get" => {
-                json!({"rows":[{"name":"fixture","label":"F","mux_backend":"hc","state":"connected","vegad":"running","paused":false,"keychain":{"state":"unknown"}}]})
+            "machines.get" | "machines.watch" => {
+                let machines = json!({"rows":[{"name":"fixture","label":"F","mux_backend":"hc","state":"connected","vegad":"running","paused":false,"keychain":{"state":"unknown"}}]});
+                if watches[1] {
+                    json!({"sub":5,"snapshot":machines})
+                } else {
+                    machines
+                }
             }
             _ => unreachable!(),
         };
@@ -146,7 +190,7 @@ fn scratch_endpoint_snapshots_updates_focus_human_and_deferred_toast_receipt() {
         reply(&mut peer, &req, json!({"ok":true}));
     });
     let (tx, rx) = mpsc::channel();
-    let mut session = Session::open(&path, "fixture", tx).unwrap();
+    let mut session = Session::open(&path, Some("fixture"), tx).unwrap();
     let mut model = Model::default();
     for update in rx.try_iter() {
         apply(&mut model, update);
@@ -247,7 +291,7 @@ fn retries_only_failed_watch_and_refreshes_unwatched_sections_on_schedule() {
         }
     });
     let (tx, rx) = mpsc::channel();
-    let mut s = Session::open(&path, "fixture", tx).unwrap();
+    let mut s = Session::open(&path, Some("fixture"), tx).unwrap();
     assert!(rx
         .try_iter()
         .any(|u| matches!(u, Update::Failed(Section::Inventory, _))));
@@ -255,7 +299,7 @@ fn retries_only_failed_watch_and_refreshes_unwatched_sections_on_schedule() {
     s.refresh(now).unwrap(); // No reads or re-subscriptions before due.
     s.refresh(now + Duration::from_secs(6)).unwrap();
     s.refresh(now + Duration::from_secs(61)).unwrap();
-    assert_eq!(s.watches, [true; 3]);
+    assert_eq!(s.watches, [true, true, true, false, false]);
     peer.join().unwrap();
 }
 
@@ -279,7 +323,7 @@ fn worker_reconnects_with_fresh_snapshots_and_unregisters_on_stop() {
             other => panic!("expected unregister by disconnect: {other:?} {line}"),
         }
     });
-    let (commands, updates) = spawn(path, "fixture".into());
+    let (commands, updates) = spawn(path, Some("fixture".into()));
     let mut connections = 0;
     let mut snapshots = 0;
     let mut disconnected = false;
@@ -295,4 +339,79 @@ fn worker_reconnects_with_fresh_snapshots_and_unregisters_on_stop() {
     assert!(disconnected);
     commands.send(Command::Stop).unwrap();
     peer.join().unwrap();
+}
+
+#[test]
+fn capabilities_choose_watches_or_legacy_reads_and_hello_labels_registration() {
+    for watches in [[true, true], [true, false], [false, true], [false, false]] {
+        for explicit in [None, Some("manual")] {
+            let (_root, path, listener) = listener();
+            // Old hello has neither new watches nor identity.
+            let identity = if watches == [false, false] {
+                None
+            } else {
+                Some("api-host")
+            };
+            let expected = explicit.or(identity).unwrap_or("local");
+            let peer = thread::spawn(move || {
+                let mut peer = accept(&listener);
+                bootstrap_capabilities(&mut peer, false, watches, identity, expected);
+                if watches[0] {
+                    emit(
+                        &mut peer,
+                        "health.changed",
+                        6,
+                        json!({"broker":"unavailable","mux":"connected"}),
+                    );
+                }
+                if watches[1] {
+                    emit(
+                        &mut peer,
+                        "machines.changed",
+                        5,
+                        json!({"rows":[{"name":"new-host"}]}),
+                    );
+                }
+                for (watch, method) in watches.into_iter().zip(["health", "machines.get"]) {
+                    if !watch {
+                        let req = request(&mut peer);
+                        assert_eq!(req["method"], method);
+                        let value = if method == "health" {
+                            json!({"broker":"unavailable","mux":"connected"})
+                        } else {
+                            json!({"rows":[{"name":"new-host"}]})
+                        };
+                        reply(&mut peer, &req, value);
+                    }
+                }
+                let req = request(&mut peer);
+                assert_eq!(
+                    req["method"], "ui.event",
+                    "no timed reads for advertised watches"
+                );
+                reply(&mut peer, &req, json!({"ok":true}));
+            });
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::open(&path, explicit, tx).unwrap();
+            let mut model = Model::default();
+            for update in rx.try_iter() {
+                apply(&mut model, update);
+            }
+            model.switch(View::Machines);
+            assert_eq!(model.rows()[0].id, "fixture");
+            assert!(model.health().contains("broker local"));
+            s.refresh(Instant::now() + Duration::from_secs(61)).unwrap();
+            // call queues interleaved change events, then a tick consumes each.
+            s.command(Command::Human(123)).unwrap();
+            for _ in 0..watches.into_iter().filter(|w| *w).count() {
+                s.tick().unwrap();
+            }
+            for update in rx.try_iter() {
+                apply(&mut model, update);
+            }
+            assert_eq!(model.rows()[0].id, "new-host");
+            assert!(model.health().contains("broker unavailable"));
+            peer.join().unwrap();
+        }
+    }
 }

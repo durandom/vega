@@ -27,7 +27,7 @@ impl Interest {
             } else {
                 BTreeSet::new()
             },
-            machines: method == "machines.get",
+            machines: method.starts_with("machines."),
             overview,
             notes: method.starts_with("notes.") || overview,
         }
