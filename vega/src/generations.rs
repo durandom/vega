@@ -37,7 +37,7 @@ struct Store {
     root: PathBuf,
     home: PathBuf,
     state: PathBuf,
-    _lock: File,
+    _lock: Option<File>,
 }
 
 #[derive(Debug)]
@@ -45,7 +45,7 @@ struct Usage;
 impl std::fmt::Display for Usage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "usage: vega install rollback <name>|--all; vega install recover; valid flags: --help",
+            "usage: vega install plan --artifacts <list>; vega install attest --reviewed <name>...; vega install rollback <name>|--all; vega install recover; valid flags: --help",
         )
     }
 }
@@ -69,7 +69,13 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
 }
 
 fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
-    if args.is_empty() || args == ["--help"] || args == ["-h"] {
+    if args.is_empty()
+        || args == ["--help"]
+        || args == ["-h"]
+        || (args.len() == 2
+            && matches!(args[0].to_str(), Some("plan" | "attest"))
+            && matches!(args[1].to_str(), Some("--help" | "-h")))
+    {
         print!("{}", include_str!("../help/install.md"));
         return Ok(());
     }
@@ -79,6 +85,26 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
         && args.len() == 5
         && args[1] == "--artifacts"
         && args[3] == "--checkout";
+    let plan = action == "plan" && args.len() == 3 && args[1] == "--artifacts";
+    let attest = action == "attest"
+        && args.len() >= 3
+        && args[1] == "--reviewed"
+        && args[2..]
+            .iter()
+            .all(|n| n.to_str().is_some_and(attestable_name));
+    if plan {
+        return Store::paths()?.plan(Path::new(&args[2]));
+    }
+    if attest {
+        let mut store = Store::paths()?;
+        store.acquire_lock()?;
+        return store.attest(
+            &args[2..]
+                .iter()
+                .map(|n| n.to_str().unwrap())
+                .collect::<Vec<_>>(),
+        );
+    }
     let rollback = action == "rollback"
         && args.len() == 2
         && args[1].to_str().is_some_and(|s| {
@@ -125,7 +151,7 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<()> {
 }
 
 impl Store {
-    fn open() -> Result<Self> {
+    fn paths() -> Result<Self> {
         let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is required")?);
         if !home.is_absolute() {
             return Err("HOME must be absolute".into());
@@ -139,10 +165,25 @@ impl Store {
         if !root.is_absolute() || !state.is_absolute() {
             return Err("XDG data/state paths must be absolute".into());
         }
-        fs::create_dir_all(root.join("generations"))?;
-        fs::create_dir_all(root.join("selections"))?;
-        fs::create_dir_all(&state)?;
-        let lock_path = home.join(".local/share/vega/install.lock");
+        Ok(Self {
+            root,
+            home,
+            state,
+            _lock: None,
+        })
+    }
+
+    fn open() -> Result<Self> {
+        let mut store = Self::paths()?;
+        fs::create_dir_all(store.root.join("generations"))?;
+        fs::create_dir_all(store.root.join("selections"))?;
+        fs::create_dir_all(&store.state)?;
+        store.acquire_lock()?;
+        Ok(store)
+    }
+
+    fn acquire_lock(&mut self) -> Result<()> {
+        let lock_path = self.home.join(".local/share/vega/install.lock");
         fs::create_dir_all(lock_path.parent().unwrap())?;
         let lock = OpenOptions::new()
             .create(true)
@@ -150,12 +191,204 @@ impl Store {
             .write(true)
             .open(lock_path)?;
         lock.lock()?;
-        Ok(Self {
-            root,
-            home,
-            state,
-            _lock: lock,
-        })
+        self._lock = Some(lock);
+        Ok(())
+    }
+
+    fn ownership(
+        &self,
+        key: &str,
+        id: &Option<Value>,
+        receipt: &Value,
+        old: &Selection,
+        source: Option<&PathBuf>,
+    ) -> Ownership {
+        let public = self.public(key);
+        let Some(id) = id else {
+            return Ownership::new("absent", "path absent");
+        };
+        if let Some(entry) = old.entries.get(key) {
+            if id["target"]
+                .as_str()
+                .is_some_and(|t| Path::new(t) == self.indirection(key))
+            {
+                return Ownership::new("receipt-target", self.indirection(key).display());
+            }
+            if id["sha256"] == entry.sha256 {
+                return Ownership::new("receipt-hash", &entry.sha256);
+            }
+        }
+        if let Some(proof) = receipt_proof(&public, id, receipt) {
+            return proof;
+        }
+        if id["sha256"].is_string()
+            && source.is_some_and(|p| identity(p).ok().flatten().as_ref() == Some(id))
+        {
+            return Ownership::new("exact-bytes", id["sha256"].as_str().unwrap());
+        }
+        if regular_executable(&public) && (key == "vega" || key.starts_with("vega-")) {
+            Ownership::new(
+                "self-identification-required",
+                "regular executable; --version has not been run",
+            )
+        } else {
+            let why = if id["target"].is_string() {
+                "human or changed symlink; no matching receipt"
+            } else if key.starts_with("shims/") {
+                "forwarding shim cannot self-identify; no matching receipt or new bytes"
+            } else if key == "vega_uber_capture" {
+                "capture hook has no version probe; no matching receipt or new bytes"
+            } else {
+                "not a regular executable identifying this vega name"
+            };
+            Ownership::new("unowned", why)
+        }
+    }
+
+    /// Reads only: no lock, directory creation, probe, journal replay or subprocess.
+    fn plan(&self, artifacts: &Path) -> Result<()> {
+        let sources = artifact_sources(artifacts)?;
+        let old = match self.current()? {
+            Some(path) => self.selection(&path)?,
+            None => Selection::default(),
+        };
+        let receipt = read_receipt(&self.state.join("install-receipt.json"))?;
+        let keys: BTreeSet<_> = sources
+            .keys()
+            .chain(old.entries.keys())
+            .cloned()
+            .chain(RETIRED.iter().chain(SHIMS.iter()).map(|s| s.to_string()))
+            .collect();
+        let pending = self.root.join("journal.json").exists();
+        let mut blocked = 0;
+        let mut unknown = 0;
+        let mut artifact_errors = 0;
+        println!(
+            "paths[{}]{{name,path,evidence,detail,action,stop,artifact}}:",
+            keys.len()
+        );
+        for key in &keys {
+            let public = self.public(key);
+            let id = identity(&public)?;
+            let decision = self.ownership(key, &id, &receipt, &old, sources.get(key));
+            let required = sources.contains_key(key) || old.entries.contains_key(key);
+            let retired = RETIRED.contains(&key.as_str()) && !required;
+            let stop = if required && decision.evidence == "unowned" {
+                blocked += 1;
+                "true"
+            } else if required && decision.evidence == "self-identification-required" {
+                unknown += 1;
+                "undetermined"
+            } else {
+                "false"
+            };
+            let action = if required {
+                if decision.evidence == "unowned" {
+                    "preserve; block publication"
+                } else if decision.evidence == "self-identification-required" {
+                    "publish only if self-identification succeeds"
+                } else if key == "vega-post" {
+                    "publish regular hard link or verified copy"
+                } else {
+                    "publish link through current"
+                }
+            } else if retired && id.is_some() {
+                if decision.evidence == "self-identification-required" {
+                    "remove only if self-identification succeeds; otherwise leave and report"
+                } else if decision.evidence == "unowned" {
+                    "leave and report unproven retired path"
+                } else {
+                    "remove proven retired path"
+                }
+            } else {
+                "leave outside publication"
+            };
+            let artifact = match sources.get(key) {
+                Some(path) if regular_executable(path) => path.display().to_string(),
+                Some(_) => {
+                    artifact_errors += 1;
+                    "missing or nonregular/nonexecutable".into()
+                }
+                None => match old.entries.get(key) {
+                    Some(entry) if verify(entry).is_ok() => entry.artifact.display().to_string(),
+                    Some(_) => {
+                        artifact_errors += 1;
+                        "missing or changed carried artifact".into()
+                    }
+                    None => "not in new build".into(),
+                },
+            };
+            println!(
+                "  {},{},{},{},{},{},{}",
+                json!(key),
+                json!(public),
+                json!(decision.evidence),
+                json!(decision.detail),
+                json!(action),
+                stop,
+                json!(artifact)
+            );
+        }
+        let stop = if blocked + artifact_errors > 0 {
+            "true"
+        } else if unknown > 0 || pending {
+            "undetermined"
+        } else {
+            "false"
+        };
+        println!("publication{{stop,unowned,needs_self_identification,artifact_errors,pending_journal}}:");
+        println!("  {stop},{blocked},{unknown},{artifact_errors},{pending}");
+        println!("scope: read-only ownership preview; no installed programs executed; staging smoke probes not run");
+        if pending {
+            println!(
+                "pending: journal left untouched; recovery must validate it before publication"
+            );
+        }
+        Ok(())
+    }
+
+    /// Explicit operator ownership assertion. Never infers trust from a build name.
+    fn attest(&self, names: &[&str]) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.state.join("install-receipt.json");
+        let mut receipt = read_receipt(&path)?;
+        if !receipt.is_null() && receipt["prefix"].as_str() != self.home.join(".local").to_str() {
+            return Err(
+                "receipt belongs to a different prefix; preserve it and inspect before attesting"
+                    .into(),
+            );
+        }
+        let mut records = receipt["files"].as_array().cloned().unwrap_or_default();
+        let mut reviewed = BTreeMap::new();
+        // Preflight every named file without following links, before writing evidence.
+        for name in names {
+            let public = self.public(name);
+            let mut file = regular_file(&public).map_err(|e| format!("cannot attest {}: {e}; only reviewed regular executables are accepted, never symlinks", public.display()))?;
+            if file.metadata()?.permissions().mode() & 0o111 == 0 {
+                return Err(format!("cannot attest {}: not executable", public.display()).into());
+            }
+            reviewed.insert(public, file_digest(&mut file)?);
+        }
+        for (public, hash) in &reviewed {
+            records.retain(|r| r["path"].as_str() != public.to_str());
+            records.push(json!({"path": public, "kind": "executable", "sha256": hash,
+                "attested_by": "operator", "at": now()}));
+        }
+        records.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+        if receipt.is_null() {
+            receipt = json!({"schema": 1, "prefix": self.home.join(".local")});
+        }
+        receipt["files"] = json!(records);
+        fs::create_dir_all(&self.state)?;
+        atomic_json(&path, &receipt)?;
+        println!("attested[{}]{{path,sha256}}:", reviewed.len());
+        for (path, hash) in reviewed {
+            println!("  {},{}", json!(path), hash);
+        }
+        println!(
+            "help: present hashes recorded by explicit operator review; retry the installation"
+        );
+        Ok(())
     }
 
     fn current(&self) -> Result<Option<PathBuf>> {
@@ -371,36 +604,7 @@ impl Store {
         self.activate(&old, identities, retire)
     }
     fn publish(&self, artifacts: &Path, checkout: &Path) -> Result<()> {
-        let lines = fs::read_to_string(artifacts)?;
-        let mut sources = BTreeMap::new();
-        for line in lines.lines() {
-            let (package, executable) = line.split_once(' ').ok_or("invalid artifact list")?;
-            let path = PathBuf::from(executable);
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or("invalid executable name")?;
-            let key = if package.contains("/shims/") {
-                format!("shims/{name}")
-            } else {
-                name.into()
-            };
-            if sources.insert(key, path).is_some() {
-                return Err("duplicate executable in artifact list".into());
-            }
-        }
-        let core = sources
-            .get("vega")
-            .ok_or("build is missing required executable vega")?
-            .clone();
-        for builtin in crate::resolver::REGISTRY {
-            sources.insert(builtin.program.to_owned(), core.clone());
-        }
-        for name in ["vega", "vega-post", "vega-config", "vega-lanista"] {
-            if !sources.contains_key(name) {
-                return Err(format!("build is missing required executable {name}").into());
-            }
-        }
+        let sources = artifact_sources(artifacts)?;
         let mut old = if let Some(path) = self.current()? {
             self.selection(&path)?
         } else {
@@ -414,25 +618,45 @@ impl Store {
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or(Value::Null);
         let mut expected = BTreeMap::new();
-        // Ownership is checked before staging, including binaries removed from this build.
-        for key in sources.keys().chain(old.entries.keys()) {
+        // Ownership is checked before staging; report every collision together.
+        let mut blocked = Vec::new();
+        for key in sources
+            .keys()
+            .chain(old.entries.keys())
+            .collect::<BTreeSet<_>>()
+        {
             let public = self.public(key);
             let id = identity(&public)?;
-            if id.is_some()
-                && fs::read_link(&public).ok().as_ref() != Some(&self.indirection(key))
-                && !old
-                    .entries
-                    .get(key)
-                    .is_some_and(|e| id.as_ref().is_some_and(|v| v["sha256"] == e.sha256))
-                && !owned(&public, &id, &receipt, &self.home)
-                && !(id.as_ref().is_some_and(|v| v["sha256"].is_string())
-                    && sources
-                        .get(key)
-                        .is_some_and(|p| identity(p).ok().flatten() == id))
+            let decision = self.ownership(key, &id, &receipt, &old, sources.get(key));
+            if decision.evidence == "unowned"
+                || (decision.evidence == "self-identification-required"
+                    && !identifies_as_vega(&public).unwrap_or(false))
             {
-                return Err(format!("unowned or changed path {}; preserve it and resolve ownership before installing", public.display()).into());
+                blocked.push((key.as_str(), public.clone(), decision.detail));
             }
             expected.insert(public, id);
+        }
+        if !blocked.is_empty() {
+            let paths = blocked
+                .iter()
+                .map(|(_, p, why)| format!("{} ({why})", p.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let names = blocked
+                .iter()
+                .filter(|(key, p, _)| attestable_name(key) && regular_executable(p))
+                .map(|(key, _, _)| shell_word(key))
+                .collect::<Vec<_>>();
+            let resolution = if names.is_empty() {
+                "Human symlinks and special paths cannot be attested; preserve them and move them aside only after operator review.".into()
+            } else {
+                let administrator = shell_word(&env::current_exe()?.to_string_lossy());
+                format!("After reviewing these regular files as yours, record their present hashes with `{administrator} install attest --reviewed {}` then retry. Symlinks and special paths cannot be attested.", names.join(" "))
+            };
+            return Err(format!(
+                "unowned or changed path {paths}; publication stopped before staging. {resolution}"
+            )
+            .into());
         }
         let generation = self.root.join("generations").join(unique());
         fs::create_dir(&generation)?;
@@ -510,14 +734,10 @@ impl Store {
         next.entries.extend(staged);
         next.record = json!({"checkout": common.parent(), "commit": revision, "by": env::var("VEGA_INSTALL_BY").unwrap_or_else(|_| "local".into()), "at": now()});
         let mut retire = BTreeMap::new();
-        for key in [
-            "vega-skill",
-            "vega-board",
-            "vega-open",
-            "shims/vega-board",
-            "shims/vega-open",
-            "shims/herdr",
-        ] {
+        for key in RETIRED {
+            if next.entries.contains_key(*key) {
+                continue;
+            }
             let public = self.public(key);
             let id = identity(&public)?;
             if let Some(value) = id.as_ref() {
@@ -669,28 +889,131 @@ impl Store {
     }
 }
 
-fn owned(path: &Path, id: &Option<Value>, receipt: &Value, home: &Path) -> bool {
-    if let Some(files) = receipt["files"].as_array() {
-        if files.iter().any(|record| {
-            record["path"].as_str() == path.to_str()
-                && id.as_ref().is_some_and(|v| {
-                    v["target"].as_str().is_some_and(|t| record["target"] == t)
-                        || v["sha256"].as_str().is_some_and(|h| record["sha256"] == h)
-                })
-        }) {
-            return true;
+const SHIMS: &[&str] = &[
+    "shims/git",
+    "shims/bd",
+    "shims/gh",
+    "shims/tea",
+    "shims/agent-browser",
+];
+const RETIRED: &[&str] = &[
+    "vega-skill",
+    "vega-board",
+    "vega-open",
+    "shims/vega-board",
+    "shims/vega-open",
+    "shims/herdr",
+];
+
+struct Ownership {
+    evidence: &'static str,
+    detail: String,
+}
+impl Ownership {
+    fn new(evidence: &'static str, detail: impl std::fmt::Display) -> Self {
+        Self {
+            evidence,
+            detail: detail.to_string(),
         }
     }
-    // Historical Cargo package/bin names say nothing about the present file.
-    // Shims forward --version to other tools, so cannot prove their identity.
-    if path.parent() != Some(home.join(".local/bin").as_path())
-        || !id.as_ref().is_some_and(|v| v["sha256"].is_string())
-    {
-        return false;
-    }
-    identifies_as_vega(path).unwrap_or(false)
 }
 
+fn receipt_proof(path: &Path, id: &Value, receipt: &Value) -> Option<Ownership> {
+    for record in receipt["files"].as_array()? {
+        if record["path"].as_str() != path.to_str() {
+            continue;
+        }
+        if let Some(target) = id["target"].as_str() {
+            if record["target"] == target {
+                return Some(Ownership::new("receipt-target", target));
+            }
+        }
+        if let Some(hash) = id["sha256"].as_str() {
+            if record["sha256"] == hash {
+                return Some(Ownership::new("receipt-hash", hash));
+            }
+        }
+    }
+    None
+}
+
+fn read_receipt(path: &Path) -> Result<Value> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let value: Value = serde_json::from_slice(&bytes)?;
+            if !value.is_object() || !value["files"].is_array() {
+                return Err(
+                    format!("invalid receipt {}; preserve it for review", path.display()).into(),
+                );
+            }
+            Ok(value)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn regular_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn regular_file(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+fn file_digest(file: &mut File) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn attestable_name(key: &str) -> bool {
+    SHIMS.contains(&key)
+        || ((key == "vega" || key.starts_with("vega-") || key == "vega_uber_capture")
+            && matches!(
+                Path::new(key).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(_)]
+            ))
+}
+
+fn shell_word(s: &str) -> String {
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
+    {
+        s.into()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn owned(path: &Path, id: &Option<Value>, receipt: &Value, home: &Path) -> bool {
+    if id
+        .as_ref()
+        .is_some_and(|v| receipt_proof(path, v, receipt).is_some())
+    {
+        return true;
+    }
+    path.parent() == Some(home.join(".local/bin").as_path())
+        && id.as_ref().is_some_and(|v| v["sha256"].is_string())
+        && identifies_as_vega(path).unwrap_or(false)
+}
 /// One cheap --version probe, at most one second and 4 KiB of stdout.
 /// Open without following links and probe a private snapshot: a concurrent
 /// replacement cannot make us execute a human symlink or a special file.
@@ -705,7 +1028,7 @@ fn identifies_as_vega(path: &Path) -> Result<bool> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if name != "vega" && !name.starts_with("vega-") && name != "vega_uber_capture" {
+    if name != "vega" && !name.starts_with("vega-") {
         return Ok(false);
     }
     let mut source = OpenOptions::new()
@@ -786,7 +1109,9 @@ fn identifies_as_vega(path: &Path) -> Result<bool> {
 fn identity(path: &Path) -> Result<Option<Value>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Ok(Some(json!({"target": fs::read_link(path)?}))),
-        Ok(m) if m.is_file() => Ok(Some(json!({"sha256": digest(path)?}))),
+        Ok(m) if m.is_file() => Ok(Some(
+            json!({"sha256": file_digest(&mut regular_file(path)?)?}),
+        )),
         Ok(_) => Ok(Some(json!({"kind": "non-regular"}))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -794,7 +1119,7 @@ fn identity(path: &Path) -> Result<Option<Value>> {
 }
 fn stage_file(source: &Path, dest: &Path) -> Result<Entry> {
     use std::os::unix::fs::PermissionsExt;
-    if !source.metadata()?.is_file() || source.metadata()?.permissions().mode() & 0o111 == 0 {
+    if !regular_executable(source) {
         return Err(format!("missing or non-executable artifact {}", source.display()).into());
     }
     fs::create_dir_all(dest.parent().unwrap())?;
@@ -934,6 +1259,43 @@ fn smoke(exe: &Path, program: &str, flag: &str) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn artifact_sources(artifacts: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let lines = fs::read_to_string(artifacts)?;
+    let mut sources = BTreeMap::new();
+    for line in lines.lines() {
+        let (package, executable) = line.split_once(' ').ok_or("invalid artifact list")?;
+        let path = PathBuf::from(executable);
+        if !path.is_absolute() {
+            return Err("artifact executable paths must be absolute".into());
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid executable name")?;
+        let key = if package.contains("/shims/") {
+            format!("shims/{name}")
+        } else {
+            name.into()
+        };
+        if sources.insert(key, path).is_some() {
+            return Err("duplicate executable in artifact list".into());
+        }
+    }
+    let core = sources
+        .get("vega")
+        .ok_or("build is missing required executable vega")?
+        .clone();
+    for builtin in crate::resolver::REGISTRY {
+        sources.insert(builtin.program.to_owned(), core.clone());
+    }
+    for name in ["vega", "vega-post", "vega-config", "vega-lanista"] {
+        if !sources.contains_key(name) {
+            return Err(format!("build is missing required executable {name}").into());
+        }
+    }
+    Ok(sources)
 }
 
 #[cfg(test)]
