@@ -381,7 +381,8 @@ function lastFocus(command) {
     history = navigation.spaces; live = new Set(spaces().map(s => s.id));
     current = f.space; action = "space.select"; argument = "id";
   } else if (command === "switch-agent") {
-    navigation.agents.splice(0, navigation.agents.length, ...navigation.agents.filter(id => agentInventory().some(a => a.address === id)));
+    const liveAgents = new Set(agentInventory().map(a => a.address));
+    navigation.agents.splice(0, navigation.agents.length, ...navigation.agents.filter(id => liveAgents.has(id)));
     return openSwitcher(f);
   } else if (command === "last-pane") {
     history = navigation.panes.get(f.tab) ?? [];
