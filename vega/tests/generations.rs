@@ -195,6 +195,11 @@ fn flat_cargo_install_without_receipt_is_seeded_and_restorable() {
     assert!(!host.root().join("current").exists());
     // An exact new-artifact match is sufficient even without a receipt.
     fs::copy(host.artifacts.join("git"), shim_root.join("bin/git")).unwrap();
+    fs::copy(
+        host.bin("vega_uber_capture"),
+        host.artifacts.join("vega_uber_capture"),
+    )
+    .unwrap();
     ok(host.install());
     host.expect_name("vega-post", "new");
     assert!(!host.bin("vega-post").is_symlink());
@@ -744,4 +749,254 @@ fn invalid_xdg_install_roots_fall_back_to_absolute_home() {
         .is_dir());
     assert!(host.home.join(".local/state/vega").is_dir());
     assert!(!host._temp.path().join("relative").exists());
+}
+
+fn tree_bytes(root: &Path) -> Vec<(PathBuf, String)> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(root: &Path, path: &Path, out: &mut Vec<(PathBuf, String)>) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        let contents = if meta.is_symlink() {
+            format!("link:{:?}", fs::read_link(path).unwrap())
+        } else if meta.is_file() {
+            use sha2::{Digest, Sha256};
+            format!("file:{:x}", Sha256::digest(fs::read(path).unwrap()))
+        } else {
+            "directory".into()
+        };
+        out.push((
+            path.strip_prefix(root).unwrap().to_owned(),
+            format!(
+                "{}:{}:{}:{contents}",
+                meta.mode(),
+                meta.mtime(),
+                meta.mtime_nsec()
+            ),
+        ));
+        if meta.is_dir() {
+            let mut children: Vec<_> = fs::read_dir(path)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            children.sort();
+            for child in children {
+                walk(root, &child, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn plan(host: &Host) -> Output {
+    host.command(Path::new(env!("CARGO_BIN_EXE_vega")))
+        .args(["install", "plan", "--artifacts"])
+        .arg(host.artifacts.join("list"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn plan_is_byte_identical_runs_no_installed_program_and_never_takes_the_lock() {
+    let host = Host::new();
+    let before = tree_bytes(host._temp.path());
+    let out = plan(&host);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("false,0,0,0,false"));
+    assert_eq!(before, tree_bytes(host._temp.path()));
+    assert!(!host.home.join(".local").exists());
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::write(
+        host.bin("vega-mux"),
+        format!(
+            "#!/bin/sh\ntouch '{}'\necho 'vega-mux 0.1.0'\n",
+            host.home.join("must-not-run").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(host.bin("vega-mux"), fs::Permissions::from_mode(0o755)).unwrap();
+    let lock_path = host.home.join(".local/share/vega/install.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let lock = fs::File::create(lock_path).unwrap();
+    lock.lock().unwrap();
+    let before = tree_bytes(host._temp.path());
+    let mut child = host
+        .command(Path::new(env!("CARGO_BIN_EXE_vega")))
+        .args(["install", "plan", "--artifacts"])
+        .arg(host.artifacts.join("list"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("read-only plan waited for the install lock");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("self-identification-required"));
+    assert!(text.contains("undetermined,0,1,0,false"));
+    assert!(!host.home.join("must-not-run").exists());
+    assert_eq!(before, tree_bytes(host._temp.path()));
+}
+
+#[test]
+fn pre_receipt_forwarding_shims_and_capture_need_explicit_regular_file_attestation() {
+    let host = Host::new();
+    let names = [
+        "shims/agent-browser",
+        "shims/bd",
+        "shims/gh",
+        "shims/git",
+        "shims/tea",
+        "vega_uber_capture",
+    ];
+    let mut artifacts = fs::read_to_string(host.artifacts.join("list")).unwrap();
+    for key in names {
+        let name = key.strip_prefix("shims/").unwrap_or(key);
+        let public = if key.starts_with("shims/") {
+            host.home.join(".local/share/vega/shims/bin").join(name)
+        } else {
+            host.bin(name)
+        };
+        fs::create_dir_all(public.parent().unwrap()).unwrap();
+        fs::write(&public, "#!/bin/sh\necho old hook or forwarding shim\n").unwrap();
+        fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+        if key.starts_with("shims/") && name != "git" {
+            let source = host.artifacts.join(name);
+            fs::write(&source, "#!/bin/sh\necho new forwarding shim\n").unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+            artifacts.push_str(&format!(
+                "path+file:///repo/shims/{name}#0.1.0 {}\n",
+                source.display()
+            ));
+        }
+    }
+    fs::write(host.artifacts.join("list"), artifacts).unwrap();
+    fs::create_dir_all(host.state.join("vega")).unwrap();
+    fs::write(
+        host.state.join("vega/install.json"),
+        json!({"checkout": env!("CARGO_MANIFEST_DIR"), "commit": "previous-build"}).to_string(),
+    )
+    .unwrap();
+    let before = tree_bytes(host._temp.path());
+    let out = plan(&host);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(text.contains("true,6,0,0,false"));
+    for key in names {
+        assert!(text.contains(key));
+    }
+    assert!(text.contains("capture hook has no version probe"));
+    assert_eq!(before, tree_bytes(host._temp.path()));
+    let out = host.install();
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let command = format!("vega install attest --reviewed {}", names.join(" "));
+    assert!(text.contains(&command), "{text}");
+    assert!(!host.root().join("current").exists());
+    let bins = tree_bytes(&host.home.join(".local/bin"));
+    let shims = tree_bytes(&host.home.join(".local/share/vega/shims/bin"));
+    let mut args = vec!["install", "attest", "--reviewed"];
+    args.extend(names);
+    ok(host.run(&args));
+    assert_eq!(bins, tree_bytes(&host.home.join(".local/bin")));
+    assert_eq!(
+        shims,
+        tree_bytes(&host.home.join(".local/share/vega/shims/bin"))
+    );
+    let out = plan(&host);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("false,0,0,0,false"));
+    assert_eq!(text.matches("\"receipt-hash\"").count(), 6);
+    ok(host.install());
+}
+
+#[test]
+fn attestation_refuses_symlinks_nonexecutables_and_partial_updates() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("vega-mux"), host.bin("vega-mux")).unwrap();
+    symlink(host.artifacts.join("vega-post"), host.bin("vega-post")).unwrap();
+    let out = host.run(&["install", "attest", "--reviewed", "vega-mux", "vega-post"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("never symlinks"));
+    assert!(!host.state.join("vega/install-receipt.json").exists());
+    fs::remove_file(host.bin("vega-post")).unwrap();
+    fs::write(host.bin("vega-post"), "not executable").unwrap();
+    assert!(!host
+        .run(&["install", "attest", "--reviewed", "vega-post"])
+        .status
+        .success());
+    assert!(!host.state.join("vega/install-receipt.json").exists());
+    assert_eq!(
+        host.run(&["install", "attest", "--reviewed", "../personal"])
+            .status
+            .code(),
+        Some(2)
+    );
+    // An install-looking human symlink without any selection receipt is unowned too.
+    fs::remove_file(host.bin("vega-post")).unwrap();
+    symlink(host.root().join("current/vega-post"), host.bin("vega-post")).unwrap();
+    assert!(!host.install().status.success());
+    assert!(host.bin("vega-post").is_symlink());
+}
+
+#[test]
+fn plan_explains_exact_bytes_receipt_links_and_pending_journal_without_replaying() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("vega-mux"), host.bin("vega-mux")).unwrap();
+    let before = tree_bytes(host._temp.path());
+    let out = plan(&host);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"exact-bytes\""));
+    assert_eq!(before, tree_bytes(host._temp.path()));
+    ok(host.install());
+    // Deliberately unreadable as a journal: plan must not attempt recovery.
+    fs::write(host.root().join("journal.json"), "not a recovery journal").unwrap();
+    let before = tree_bytes(host._temp.path());
+    let out = plan(&host);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"receipt-target\""));
+    assert!(text.contains("\"receipt-hash\""));
+    assert!(text.contains("undetermined,0,0,0,true"));
+    assert_eq!(before, tree_bytes(host._temp.path()));
+}
+
+#[test]
+fn attestation_preserves_unrelated_receipt_entries_and_existing_executable_bytes() {
+    let host = Host::new();
+    fs::create_dir_all(host.bin("vega-mux").parent().unwrap()).unwrap();
+    fs::copy(host.artifacts.join("vega-mux"), host.bin("vega-mux")).unwrap();
+    fs::create_dir_all(host.state.join("vega")).unwrap();
+    let retained = json!({"path": host.home.join("unrelated-evidence"), "kind": "shared-config", "sha256": "previous"});
+    fs::write(
+        host.state.join("vega/install-receipt.json"),
+        json!({"schema":1, "prefix":host.home.join(".local"), "files":[retained]}).to_string(),
+    )
+    .unwrap();
+    let before = tree_bytes(&host.home.join(".local/bin"));
+    ok(host.run(&["install", "attest", "--reviewed", "vega-mux"]));
+    assert_eq!(before, tree_bytes(&host.home.join(".local/bin")));
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(host.state.join("vega/install-receipt.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipt["files"].as_array().unwrap().len(), 2);
+    assert!(receipt["files"].as_array().unwrap().contains(&retained));
+    assert!(receipt["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["path"] == json!(host.bin("vega-mux")) && r["attested_by"] == "operator"));
 }

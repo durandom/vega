@@ -1,6 +1,8 @@
 vega install: recover an interrupted publication or select a previous build.
 
 Usage:
+  vega install plan --artifacts <list>  Read-only ownership/publication preview.
+  vega install attest --reviewed <name>...  Record operator-reviewed file hashes.
   vega install rollback <name>   Restore one plugin, e.g. mux or vega-mux.
   vega install rollback --all    Restore all names with a previous build.
   vega install recover           Finish a journaled publication under the lock.
@@ -32,6 +34,34 @@ public executable whose bounded --version probe identifies this exact vega name.
 Cargo package metadata alone proves nothing about the present file. Human symlinks
 without matching receipts are preserved. Unproven retired paths stay, with a reason.
 A collision at a required name stops publication before changing public paths.
+
+plan reads the same artifact list as publication (one Cargo package ID and absolute
+executable path per line, separated by a space). It lists every public name and
+the five forwarding shims, evidence, intended action and whether ownership stops
+publication. Receipt hash/target and exact-byte decisions are final. A regular
+vega executable without that evidence is self-identification-required, with stop
+undetermined: plan never runs it. Publication performs its bounded version probe.
+Forwarding shims and vega_uber_capture have no usable identity probe. Without a
+matching receipt or identical new bytes, their ownership is definitively unowned.
+plan writes nothing, takes no lock, and never recovers a pending journal. It exits
+0 when the preview succeeds even if publication would stop. It does not run the
+staged build's smoke probes; pending journals also make the outcome undetermined.
+
+Flat hosts without receipts can stop on the five shims and the capture hook.
+install.json's checkout/commit does not prove any present file's ownership.
+Blocked publication lists all collisions and prints the exact attestation command
+using the running newer core's absolute path: the old public vega may not support
+install commands yet. Only after reviewing those files as your vega install, e.g.:
+  ./target/release/vega install attest --reviewed shims/agent-browser shims/bd shims/gh shims/git shims/tea vega_uber_capture
+Then retry installation. This explicit operator assertion records current hashes
+in install-receipt.json under the prefix lock; it does not change executable bytes
+or execute them. It refuses symlinks, special files and nonexecutables, preflights
+every name, and preserves other receipt entries. Use only the names actually
+reviewed. A human symlink must be preserved and resolved separately, never attested.
+Builds from 7742ca78 onward, before this generation step, write receipts
+automatically when the optional Python writer succeeds. Normal upgrades through
+such an install need no attestation. Missing/skipped receipts require the explicit
+review above when neither exact bytes nor executable self-identification suffices.
 
 A running vegad hands off at a quiet point. Busy activation stays pending;
 installation does not force a restart. Stopped hosts stay stopped. Existing

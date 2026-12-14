@@ -364,6 +364,23 @@ unidentifiable or changed file blocks publication and is preserved. Retired
 with matching ownership evidence; unproven paths are left and reported.
 A host that never runs this installer keeps its flat layout and behavior.
 
+`vega install plan --artifacts <list>` reads the same publication inputs without
+creating files, taking the install lock, recovering a journal or executing installed
+programs. Each public path and all five shims show receipt/hash/link evidence,
+exact-byte evidence, unowned status or a required self-identification probe, plus
+the intended action. Probes and pending recovery make the result undetermined;
+unowned required paths stop it. Staging smoke tests remain outside this preview.
+Without receipts, forwarding shims and the private capture hook need exact new
+bytes or an explicit operator assertion; install.json alone proves no file hash.
+Blocked publication lists all collisions and the filled-in command
+`vega install attest --reviewed <name>...`. After reviewing the named regular
+executables, the operator can record their current hashes without changing bytes.
+Attestation refuses links/special files, preserves other receipt entries, and
+serializes the receipt update under the prefix lock. Builds since 7742ca78 already
+write receipts when the optional Python writer succeeds, so normal recorded
+upgrades avoid this manual step. No automatic trust is derived from Cargo metadata
+or the old install record.
+
 The durable journal records old/new selections and expected public-file identities
 before conversion. Retry finishes publication after validating the entire pending
 generation and public paths again. `vega install recover` does the same without a
