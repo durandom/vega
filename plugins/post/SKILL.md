@@ -43,6 +43,5 @@ Health after a landing: `vega post relay check` (`--json` for tools). Six named
 checks, at most six seconds overall, exit 1 on failure. Delivery uses a non-storing
 broker loopback to vegad's inbox subscription; no terminal input or notification.
 Old vegads, local/quiesced mode and inbox-only hosts report delivery "not supported"
-in omitted, without failing; a vegad still starting (up to 180 s) reports "not ready"
-the same way. It does not check archive storage or terminal delivery.
+in omitted, without failing. It does not check archive storage or terminal delivery.
 Cutover/rekey: `vega post identity --help`.
