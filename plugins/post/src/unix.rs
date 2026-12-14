@@ -378,7 +378,7 @@ enum RelayAction {
     },
     /// Start vegad detached unless a relay runs (idempotent; the app mod calls it)
     #[command(
-        after_help = "vegad runs in its own session, outlives the app and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables and agent shims, plus ~/.local/state/vega/vegad.env (`relay install`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
+        after_help = "vegad runs in its own session, outlives the app and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables, plus ~/.local/state/vega/vegad.env (`relay install`).\nPATH: fixed installed-tool, mise-shim, Homebrew and system directories (see `relay install --help`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
     )]
     Start,
     /// Stop the running relay (SIGTERM to the lock holder)

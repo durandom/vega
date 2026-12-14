@@ -152,6 +152,20 @@ looks the same to the UI as a host on hc.
 - vegad replaces itself on upgrade by `exec` with the same pid. It can pass the listening socket on as it
   passes the lock today, or rebind it after exec (step 2 uses rebind). Connections drop; a client reconnects
   with backoff and gets a snapshot.
+- Both `relay install` and interactive `relay start` build PATH in a fixed order:
+  the vegad executable directory, the directory of vega found outside agent shims,
+  `~/.local/bin`, `~/.local/share/mise/shims` when present, existing Homebrew
+  bin/sbin directories under `/opt/homebrew`, `/home/linuxbrew/.linuxbrew` and
+  `/usr/local`, then `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`. Duplicates and
+  agent-only shim directories are removed. The installing shell's PATH is never
+  copied, so version-pinned mise install directories cannot become stale service
+  entries. Tools outside this list need a stable install or shim in it.
+- Reinstall rewrites an old login-service PATH for the next login, without
+  contacting the service manager or signaling the running vegad. Other `env -i`
+  pins stay unchanged. `relay status` reads the installed launchd/systemd file
+  and reports missing PATH directories as advisory `login_service.warnings`
+  (also printed in text status). The warning does not fail status or restart
+  vegad; `relay install` refreshes the future login configuration.
 - vegad not running: a UI shows "vegad not running" and nothing else. It does not start vegad; the login
   service does (vega-105f.14).
 - Socket path existence is not a readiness signal. During startup and rebind a connection can fail or

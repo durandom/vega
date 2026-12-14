@@ -4,8 +4,16 @@ Installation takes effect at the next login. It never starts, stops, restarts or
 signals vegad. Linux reads the unit on the next user-manager start; an existing
 session or lingering can keep that manager alive across logins.
 
-Pins HOME, PATH (installed vega first, no agent shims), XDG config/data/state/cache
-and runtime directories, and registry host identity. A clean service environment
+Pins HOME, PATH, XDG config/data/state/cache and runtime directories, and registry
+host identity. PATH uses this fixed order (duplicates removed): vegad's directory,
+vega's directory, ~/.local/bin, ~/.local/share/mise/shims if present, existing
+Homebrew bin/sbin directories (/opt/homebrew, /home/linuxbrew/.linuxbrew,
+/usr/local), then /usr/bin, /bin, /usr/sbin, /sbin. No shell PATH snapshot,
+version-pinned mise tool directories or agent-only shims. `relay start` uses the
+same list. Keep daemon tools in these locations; mise shims follow tool upgrades.
+Reinstall replaces an old snapshot PATH for the next login. `relay status` warns
+about missing pinned PATH directories; JSON exposes login_service.warnings.
+Warnings are advisory and do not change the status exit code. A clean service environment
 clears terminal selectors, including HC_*, REX_* and HERDR_*.
 Broker and Dolt settings stay in ~/.local/state/vega/vegad.env.
 Always pins the resolved VEGA_POST_HOST, preserving an existing vegad.env host unless

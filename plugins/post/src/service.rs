@@ -469,21 +469,43 @@ fn is_shims(d: &Path) -> bool {
     d.to_string_lossy().contains("/vega/shims")
 }
 
-/// vegad's PATH: its own directory, vega's, then the starter's PATH without
-/// the agent shims, then the system directories.
-fn daemon_path(exe: &Path, inherited: &str) -> String {
-    daemon_path_with(exe, inherited, dir_of("vega"))
+/// Stable tool locations for both login and interactive starts. Never snapshot
+/// mise's versioned installs or the starter's agent-only shim directories.
+fn daemon_path(exe: &Path) -> Result<String, Failure> {
+    Ok(daemon_path_with(exe, &home()?, dir_of("vega"), Path::is_dir))
 }
 
-// Keep host discovery at the boundary so PATH assembly can be tested in isolation.
-fn daemon_path_with(exe: &Path, inherited: &str, vega_dir: Option<String>) -> String {
+// Keep host discovery at the boundary so both platform lists are testable.
+fn daemon_path_with(
+    exe: &Path,
+    home: &Path,
+    vega_dir: Option<String>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> String {
     let mut dirs: Vec<String> = Vec::new();
-    let first = [exe.parent().map(|p| p.display().to_string()), vega_dir];
-    let rest = env::split_paths(inherited)
+    let first = [
+        exe.parent().map(PathBuf::from),
+        vega_dir.map(PathBuf::from),
+        Some(home.join(".local/bin")),
+    ];
+    let optional = [
+        home.join(".local/share/mise/shims"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/sbin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/local/sbin"),
+    ];
+    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+    for d in first
+        .into_iter()
+        .flatten()
+        .chain(optional.into_iter().filter(|d| is_dir(d)))
+        .chain(system)
         .filter(|d| !is_shims(d) && !d.as_os_str().is_empty())
-        .map(|d| d.display().to_string());
-    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(String::from);
-    for d in first.into_iter().flatten().chain(rest).chain(system) {
+    {
+        let d = d.display().to_string();
         if !dirs.contains(&d) {
             dirs.push(d);
         }
@@ -513,10 +535,7 @@ fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .env(
-            "PATH",
-            daemon_path(exe, &env::var("PATH").unwrap_or_default()),
-        );
+        .env("PATH", daemon_path(exe)?);
     for (k, _) in env::vars().filter(|(k, _)| terminal_env(k)) {
         cmd.env_remove(k);
     }
@@ -814,10 +833,7 @@ fn login_argv(p: &Plan) -> Result<Vec<String>, Failure> {
     let mut argv = vec!["/usr/bin/env".into(), "-i".into()];
     let home = home()?;
     argv.push(format!("HOME={}", home.display()));
-    argv.push(format!(
-        "PATH={}",
-        daemon_path(&p.exe, &env::var("PATH").unwrap_or_default())
-    ));
+    argv.push(format!("PATH={}", daemon_path(&p.exe)?));
     for (key, fallback) in [
         ("XDG_CONFIG_HOME", home.join(".config")),
         ("XDG_DATA_HOME", home.join(".local/share")),
@@ -900,6 +916,57 @@ fn remove_if_present(path: &Path) -> Result<(), Failure> {
     }
 }
 
+/// Read the PATH argument from the formats we write, including old snapshots.
+/// Decode only; never execute a service file or consult the caller's PATH.
+fn pinned_path(m: Manager, text: &str) -> Option<String> {
+    match m {
+        Manager::Launchd => text
+            .split("<string>")
+            .find_map(|s| s.strip_prefix("PATH=")?.split_once("</string>"))
+            .map(|(s, _)| {
+                s.replace("&quot;", "\"")
+                    .replace("&gt;", ">")
+                    .replace("&lt;", "<")
+                    .replace("&amp;", "&")
+            }),
+        Manager::Systemd => {
+            let line = text.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+            let (_, value) = line.split_once("\"PATH=")?;
+            let mut chars = value.chars();
+            let mut path = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => return Some(path.replace("%%", "%").replace("$$", "$")),
+                    '\\' => path.push(match chars.next()? {
+                        'n' => '\n',
+                        'r' => '\r',
+                        c @ ('\\' | '"') => c,
+                        _ => return None,
+                    }),
+                    c => path.push(c),
+                }
+            }
+            None
+        }
+    }
+}
+
+fn pinned_path_warnings(m: Manager, text: &str) -> Vec<String> {
+    pinned_path(m, text)
+        .map(|path| {
+            env::split_paths(&path)
+                .filter(|p| !p.is_dir())
+                .map(|p| {
+                    format!(
+                        "pinned PATH directory is missing: {}; refresh with `vega post relay install` (next login)",
+                        collapse_home(&p.display().to_string())
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn login_state_for(m: Manager) -> Result<Value, Failure> {
     let path = login_path(m)?;
     let installed = path.is_file();
@@ -956,6 +1023,8 @@ fn login_state_for(m: Manager) -> Result<Value, Failure> {
         "loaded": loaded,
         "runtime": runtime,
         "activation": "next login (Linux: next user-manager start)",
+        "warnings": fs::read_to_string(&path)
+            .map(|text| pinned_path_warnings(m, &text)).unwrap_or_default(),
     }))
 }
 
@@ -1112,6 +1181,11 @@ pub fn status(as_json: bool) -> Result<(), Failure> {
     if let Some(line) = login_service_line(&v) {
         println!("{line}");
     }
+    if let Some(warnings) = v["login_service"]["warnings"].as_array() {
+        for warning in warnings.iter().filter_map(Value::as_str) {
+            println!("warning: {warning}");
+        }
+    }
     let log = log_path()?;
     let tail = fs::read_to_string(&log)
         .map(|t| {
@@ -1208,16 +1282,50 @@ mod tests {
         fs::write(&exe, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/args\"\n/usr/bin/env > \"$HOME/environment\"\n").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
         let p = Plan { exe, env: vec![] };
+        fs::create_dir_all(root.join(".local/bin")).unwrap();
+        let _running = lock(false).unwrap();
+        let pid = std::process::id().to_string();
+        // Poison the installing shell with old mise installs and agent shims.
+        let bin = root.join("bin");
+        let old_tool = root.join(".local/share/mise/installs/nats-server/old/bin");
+        env::set_var(
+            "PATH",
+            env::join_paths([
+                root.join(".local/share/vega/shims/bin"),
+                old_tool.clone(),
+                bin.clone(),
+            ])
+            .unwrap(),
+        );
         for m in [Manager::Launchd, Manager::Systemd] {
+            // Reinstall must replace a previous shell snapshot without any
+            // manager call or signal to a running daemon.
+            let path = install_login_for(m, &p).unwrap();
+            let mut old_args = login_argv(&p).unwrap();
+            *old_args.iter_mut().find(|a| a.starts_with("PATH=")).unwrap() =
+                format!("PATH={}:{}", bin.display(), old_tool.display());
+            fs::write(&path, login_body(m, &old_args)).unwrap();
+            let old = login_state_for(m).unwrap();
+            assert_eq!(old["state"], "installed");
+            assert_eq!(old["warnings"].as_array().unwrap().len(), 1);
+            assert!(old["warnings"][0].as_str().unwrap().contains("nats-server/old/bin"));
+            fs::remove_file(root.join("calls")).unwrap();
             let path = install_login_for(m, &p).unwrap();
             let text = fs::read_to_string(&path).unwrap();
+            let pinned = pinned_path(m, &text).unwrap();
+            assert_eq!(pinned, daemon_path(&p.exe).unwrap());
+            assert!(!pinned.contains("/installs/"));
+            assert!(!pinned.contains("/vega/shims"));
+            assert_ne!(text, login_body(m, &old_args));
             let modified = fs::metadata(&path).unwrap().modified().unwrap();
             assert_eq!(install_login_for(m, &p).unwrap(), path);
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+            assert_eq!(lock_holder().as_deref(), Some(pid.as_str()));
             // Install/reinstall do not contact either service manager.
             assert!(!root.join("calls").exists());
             assert_eq!(login_state_for(m).unwrap()["state"], "installed");
+            assert!(login_state_for(m).unwrap()["warnings"].as_array().unwrap().is_empty());
             assert_eq!(login_state_for(m).unwrap()["loaded"], false);
             fs::write(root.join("loaded"), "").unwrap();
             let state = login_state_for(m).unwrap();
@@ -1519,29 +1627,55 @@ mod tests {
     }
 
     #[test]
-    fn daemon_path_drops_shims_and_dedupes() {
-        let p = daemon_path_with(
-            Path::new("/home/u/.local/bin/vega-post"),
-            "/home/u/.local/share/vega/shims:/opt/x:/home/u/.local/bin:/usr/bin",
-            Some("/opt/vega/bin".into()),
+    fn daemon_path_has_a_fixed_order_on_macos_and_linux() {
+        let home = Path::new("/home/u");
+        let exe = home.join(".local/bin/vega-post");
+        for (optional, expected) in [
+            (
+                vec!["/home/u/.local/share/mise/shims", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"],
+                "/home/u/.local/bin:/opt/vega/bin:/home/u/.local/share/mise/shims:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            ),
+            (
+                vec!["/home/u/.local/share/mise/shims", "/home/linuxbrew/.linuxbrew/bin", "/home/linuxbrew/.linuxbrew/sbin", "/usr/local/bin", "/usr/local/sbin"],
+                "/home/u/.local/bin:/opt/vega/bin:/home/u/.local/share/mise/shims:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
+            ),
+        ] {
+            let path = daemon_path_with(&exe, home, Some("/opt/vega/bin".into()), |p| {
+                optional.iter().any(|d| p == Path::new(d))
+            });
+            assert_eq!(path, expected);
+        }
+        // Missing optional dirs are omitted; own/vega/local dirs deduplicate.
+        assert_eq!(
+            daemon_path_with(&exe, home, Some("/home/u/.local/bin".into()), |_| false),
+            "/home/u/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         );
-        assert!(p.starts_with("/home/u/.local/bin:/opt/vega/bin:"), "{p}");
-        assert!(!p.contains("shims"), "{p}");
-        assert_eq!(p.matches("/home/u/.local/bin").count(), 1, "{p}");
-        assert!(p.contains("/opt/x") && p.ends_with("/sbin"), "{p}");
+        // Even a vega discovered in the agent-only shims cannot add that dir.
+        assert_eq!(
+            daemon_path_with(&exe, home, Some("/home/u/.local/share/vega/shims/bin".into()), |_| false),
+            "/home/u/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
     }
 
     #[test]
-    fn daemon_path_keeps_mise_shims_but_drops_agent_shims() {
-        let p = daemon_path_with(
-            Path::new("/home/u/.local/bin/vega-post"),
-            "/home/u/.local/share/vega/shims:/opt/mise/shims:/usr/bin",
-            Some("/opt/mise/shims".into()),
-        );
-        assert_eq!(
-            p,
-            "/home/u/.local/bin:/opt/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin"
-        );
+    fn pinned_path_warning_reads_each_service_format_and_escapes() {
+        let d = tempfile::tempdir().unwrap();
+        let tools = d.path().join(r#"tools & <xml> $cash %bin "quoted" \slash"#);
+        fs::create_dir(&tools).unwrap();
+        let path = tools.display().to_string();
+        for m in [Manager::Launchd, Manager::Systemd] {
+            let body = login_body(m, &["/usr/bin/env".into(), "-i".into(), format!("PATH={path}:/usr/bin")]);
+            assert_eq!(pinned_path(m, &body).unwrap(), format!("{path}:/usr/bin"));
+            assert!(pinned_path_warnings(m, &body).is_empty());
+            fs::remove_dir(&tools).unwrap();
+            let warnings = pinned_path_warnings(m, &body);
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].contains(&path));
+            assert!(warnings[0].contains("vega post relay install"));
+            fs::create_dir(&tools).unwrap();
+            assert!(pinned_path(m, "no service").is_none());
+            assert!(pinned_path_warnings(m, "no service").is_empty());
+        }
     }
 
     #[test]

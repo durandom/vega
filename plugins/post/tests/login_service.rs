@@ -14,7 +14,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        for dir in ["bin", "config", "state/vega", "data", "run", "cache"] {
+        for dir in [
+            "bin",
+            "config",
+            "state/vega",
+            "data",
+            "run",
+            "cache",
+            ".local/bin",
+            ".local/share/mise/shims",
+        ] {
             fs::create_dir_all(home.path().join(dir)).unwrap();
         }
         std::os::unix::fs::symlink(
@@ -37,7 +46,15 @@ impl Fixture {
         let out = Command::new(h.join("bin/vega-post"))
             .env_clear()
             .env("HOME", h)
-            .env("PATH", h.join("bin"))
+            .env(
+                "PATH",
+                std::env::join_paths([
+                    h.join(".local/share/vega/shims/bin"),
+                    h.join(".local/share/mise/installs/tool/old/bin"),
+                    h.join("bin"),
+                ])
+                .unwrap(),
+            )
             .env("XDG_CONFIG_HOME", h.join("config"))
             .env("XDG_STATE_HOME", h.join("state"))
             .env("XDG_DATA_HOME", h.join("data"))
@@ -82,6 +99,27 @@ fn install_reinstall_uninstall_leave_stopped_daemon_stopped() {
     let body = fs::read_to_string(f.definition()).unwrap();
     assert!(body.contains("relay") && body.contains("start"));
     assert!(!body.contains("HC_TERMINAL_ID"));
+    assert!(!body.contains("/installs/"));
+    assert!(!body.contains("/vega/shims"));
+    assert!(body.contains("/.local/share/mise/shims"));
+    let missing = f.root().join(".local/share/mise/installs/tool/old/bin");
+    let snapshot = body.replacen("PATH=", &format!("PATH={}:", missing.display()), 1);
+    fs::write(f.definition(), snapshot).unwrap();
+    // A vanished pinned entry is advisory, in both JSON and text, even with
+    // a healthy PATH in the caller. Reinstall replaces the old snapshot.
+    let status = f.status();
+    let warnings = status["login_service"]["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0]
+        .as_str()
+        .unwrap()
+        .contains("/installs/tool/old/bin"));
+    let out = f.run(&["relay", "status"], true);
+    assert!(
+        out.contains("warning: pinned PATH directory is missing:"),
+        "{out}"
+    );
+    fs::remove_file(f.root().join("calls")).unwrap();
     // Reinstall preserves a pinned value absent from the installing shell.
     fs::write(
         f.root().join("state/vega/vegad.env"),
@@ -95,6 +133,10 @@ fn install_reinstall_uninstall_leave_stopped_daemon_stopped() {
         .contains("DOLT_REMOTE_USER=fixture-user"));
     f.assert_no_manager_calls();
     let status = f.status();
+    assert!(status["login_service"]["warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(status["running"], false);
     assert_eq!(status["login_service"]["state"], "installed");
     assert_eq!(status["login_service"]["loaded"], false);
