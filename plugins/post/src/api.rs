@@ -452,12 +452,16 @@ mod tests {
             .unwrap();
         request(&mut slow, json!({"id": 1, "method": "hello"}));
         for id in 2..40 {
-            writeln!(
+            // The server may already have dropped the stalled reader (Linux: ECONNRESET).
+            if writeln!(
                 slow.get_mut(),
                 "{}",
                 json!({"id": id, "method": "inventory.get"})
             )
-            .unwrap();
+            .is_err()
+            {
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
         let start = Instant::now();
