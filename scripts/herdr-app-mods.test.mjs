@@ -632,15 +632,17 @@ function navigationFixture() {
     'puck/t1':{terminal:'puck/t1',space:'puck/s1',tab:'puck/tab1',pane:'puck/p1'},
     t3:{terminal:'t3',space:'s3',tab:'tab3',pane:'p3'}};
   h.api.focused=()=>focus;
-  h.api.agents=()=>liveAgents.map(address=>({address}));
+  h.api.agents=()=>liveAgents.map(address=>({address,pane:snapshots[address].pane}));
   h.api.terminals=()=>liveAgents.map(address=>({address,state:'live',program:{agent:true}}));
   h.api.spaces=()=>liveSpaces.map(id=>({id}));
   h.api.panes=()=>livePanes;
   h.api.run=(command,args)=>{
     h.calls.push(['run',command,args]);
     if(command==='agent.focus') focus={...snapshots[args.terminal]};
+    if(command==='terminal.peek') focus={terminal:args.terminal};
     if(command==='space.select') focus={...Object.values(snapshots).find(f=>f.space===args.id)};
-    if(command==='pane.focus') focus={...focus,pane:args.pane,terminal:args.pane==='mod-pane'?null:'t1'};
+    if(command==='pane.focus') focus={...(Object.values(snapshots).find(f=>f.pane===args.pane)??focus),pane:args.pane,
+      terminal:args.pane==='mod-pane'?null:args.pane==='p2'?'t1':Object.values(snapshots).find(f=>f.pane===args.pane)?.terminal};
   };
   const sample=vm.runInContext('sampleFocus',h.api),last=vm.runInContext('lastFocus',h.api);
   return {...h,sample,last,focus(f){focus=typeof f==='string'?{...snapshots[f]}:f;sample();},
@@ -710,6 +712,21 @@ test('switcher and sidebar share vegad rows, including hc-only unknown agents be
     terms[7].state='finished';tree=h.render();
     assert(texts(tree).includes('No matching agents.'),'a disappeared agent is removed from open search');
   }
+});
+
+test('last-agent toggles core-only agents without pruning their switcher history',()=>{
+  const h=navigationFixture(),native=h.api.agents;
+  h.api.agents=()=>native().filter(a=>a.address!=='puck/t1');
+  h.focus('t1');h.focus('puck/t1');
+  h.last('last-agent');assert.equal(h.current().terminal,'t1');
+  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='pane.focus'&&c[2].pane==='p1'));
+  h.last('last-agent');assert.equal(h.current().terminal,'puck/t1');
+  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='terminal.peek'&&c[2].terminal==='puck/t1'));
+  assert.deepEqual(Array.from(vm.runInContext('navigation.agents',h.api)),['puck/t1','t1']);
+  vm.runInContext('saveAgentHistory()',h.api);
+  assert.deepEqual(JSON.parse(h.storage.get('agent-history')).map(([id])=>id),['puck/t1','t1']);
+  h.last('switch-agent');
+  assert.deepEqual(Array.from(h.calls.find(c=>c[0]==='open')[1].props.switcher.rows,r=>r.address),['puck/t1','t1','t3']);
 });
 
 test('last pane remembers each tab, includes mod panes, skips closed panes and toggles',()=>{
@@ -2094,7 +2111,9 @@ test('terminals without an agent list under their project; placeholders, exited 
     {address:'ganymede/t6',state:'live',meta:{'herdr.space':'free'},foreground:fg('vite',['vite'])},
   ];
   h.api.terminals=()=>all;
-  h.api.agents=()=>[{...all[0],space:'ganymede/s',status:'idle',program:{key:'claude'}}];
+  // App-only classification cannot hide a non-agent inventory terminal from dim rows.
+  h.api.agents=()=>[{...all[0],space:'ganymede/s',status:'idle',program:{key:'claude'}},
+    {...all[1],space:'ganymede/s',program:{agent:true}}];
   h.mod.init({},h.cx);
   let ids=elements(h.render()).map(n=>n.idValue);
   assert(ids.includes('term-ganymede/t2s'));assert(ids.includes('term-ganymede/t2t'));

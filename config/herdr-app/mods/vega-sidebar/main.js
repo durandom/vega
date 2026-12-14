@@ -375,8 +375,8 @@ function lastFocus(command) {
   // keys.json binds "vega-sidebar.<command>"; accept a delivered prefix too.
   command = String(command).replace(/^vega-sidebar[.:]/, "");
   if (command === "last-agent") {
-    history = navigation.agents; live = new Set(agents().map(a => a.address));
-    current = f.terminal; action = "agent.focus"; argument = "terminal";
+    history = navigation.agents; live = new Set(agentInventory().map(a => a.address));
+    current = f.terminal;
   } else if (command === "last-space") {
     history = navigation.spaces; live = new Set(spaces().map(s => s.id));
     current = f.space; action = "space.select"; argument = "id";
@@ -392,7 +392,10 @@ function lastFocus(command) {
   history.splice(0, history.length, ...history.filter(id => live.has(id)));
   const target = history.find(id => id !== current);
   if (!target) return;
-  run(action, { [argument]: target });
+  if (command === "last-agent") {
+    const a = agentInventory().find(a => a.address === target);
+    a?.pane ? run("pane.focus", { pane: a.pane }) : run("terminal.peek", { terminal: target });
+  } else run(action, { [argument]: target });
   // Capture actual focus, not an optimistic change if the command failed.
   sampleFocus();
 }
@@ -2436,12 +2439,6 @@ export default class Agents extends View {
     list = list.filter(a => !placeholder(a.address));
     const filtering = hideInactive();
     model.filtering = filtering;
-    // A UAC without an agent-status entry still provides context for its live children.
-    if (filtering) {
-      const known = new Set(list.map(a => a.address));
-      list = [...list, ...all.filter(a => a.state === "live" && a.meta?.["vega.role"] === "uac"
-        && !known.has(a.address) && !placeholder(a.address)).map(a => ({ ...a, space: this.spaceOfTerminal(a) }))];
-    }
     this.migratePins(all);
     const shown = focused()?.terminal ?? focused()?.agent;
     model.shown = shown;
@@ -2522,8 +2519,7 @@ export default class Agents extends View {
     }
     // Live terminals without an agent (token-burn tui, pdc, a dev server, a shell) list under their
     // project or space as dim rows. Sub-agent rows, UACs and worktree placeholders are not among them.
-    const agentAddresses = new Set(agents().map(x => x.address));
-    this.plainTerminals = model.plainTerminals = all.filter(x => x.state === "live" && x.foreground && !agentAddresses.has(x.address)
+    this.plainTerminals = model.plainTerminals = all.filter(x => x.state === "live" && x.foreground
       && !kids.has(x.address) && !placeholder(x.address) && !["uac", "uber"].includes(x.meta?.["vega.role"])
       && !(list.some(a => a.address === x.address)))
       .map(x => ({ ...x, space: this.spaceOfTerminal(x) }))
