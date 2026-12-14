@@ -321,16 +321,6 @@ impl Store {
     }
 }
 
-/// Show an existing note without creating another note. A refused toast is not a send.
-/// hc and herdr-app offer no toast from outside a mod, so this channel is unavailable.
-pub fn toast(_title: &str, _body: &str) -> Result<(), crate::Failure> {
-    Err(crate::Failure::new(
-        "channel_unavailable",
-        "toast: the multiplexer has no toast command",
-        "use another channel; the note stays in the inbox",
-    ))
-}
-
 /// A notification for the human: a note in this host's store for the inbox's list.
 /// Host-level: the vega UAC's badge counts it (see `notify_project`).
 pub fn notify(kind: &str, pane: Option<&str>, title: &str, body: &str) {

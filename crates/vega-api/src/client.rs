@@ -8,13 +8,26 @@ pub struct Client {
     stream: BufReader<UnixStream>,
     next_id: u64,
     events: std::collections::VecDeque<Event>,
+    deadline: Option<Instant>,
 }
 
 impl Client {
     /// Connects and negotiates the schema. Never starts vegad.
     pub fn connect(path: &Path) -> io::Result<Self> {
+        Self::connect_inner(path, None)
+    }
+
+    /// One deadline covers connect, hello and every subsequent call.
+    pub fn connect_until(path: &Path, deadline: Instant) -> io::Result<Self> {
+        Self::connect_inner(path, Some(deadline))
+    }
+
+    fn connect_inner(path: &Path, deadline: Option<Instant>) -> io::Result<Self> {
         let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-        socket.connect_timeout(&socket2::SockAddr::unix(path)?, Duration::from_secs(2))?;
+        socket.connect_timeout(
+            &socket2::SockAddr::unix(path)?,
+            remaining(limit(deadline, Duration::from_secs(2)))?,
+        )?;
         let fd: std::os::fd::OwnedFd = socket.into();
         let stream = UnixStream::from(fd);
         stream.set_read_timeout(Some(Duration::from_secs(7)))?;
@@ -23,6 +36,7 @@ impl Client {
             stream: BufReader::new(stream),
             next_id: 0,
             events: Default::default(),
+            deadline,
         };
         let hello: Hello = serde_json::from_value(client.call("hello", empty_params())?)?;
         if hello.schema != SCHEMA {
@@ -45,7 +59,7 @@ impl Client {
             return Err(io::Error::other("API request exceeds line limit"));
         }
         line.push(b'\n');
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = limit(self.deadline, Duration::from_secs(2));
         let mut pending = line.as_slice();
         while !pending.is_empty() {
             self.stream
@@ -60,7 +74,7 @@ impl Client {
             }
             pending = &pending[n..];
         }
-        let deadline = Instant::now() + Duration::from_secs(7);
+        let deadline = limit(self.deadline, Duration::from_secs(7));
         loop {
             let value: Value = serde_json::from_slice(&self.line_until(deadline)?)?;
             if value.get("event").is_some() {
@@ -86,7 +100,7 @@ impl Client {
     }
 
     fn line(&mut self) -> io::Result<Vec<u8>> {
-        self.line_until(Instant::now() + Duration::from_secs(7))
+        self.line_until(limit(self.deadline, Duration::from_secs(7)))
     }
 
     fn line_until(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
@@ -121,4 +135,9 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "vegad API deadline exceeded"))
+}
+
+fn limit(deadline: Option<Instant>, budget: Duration) -> Instant {
+    let normal = Instant::now() + budget;
+    deadline.map_or(normal, |at| at.min(normal))
 }

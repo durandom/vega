@@ -443,3 +443,252 @@ fn uber_adapter_uses_plain_mail_without_a_typed_kind_or_decision() {
     }
     Uber.send(&ask("action"), Why::Escalate).unwrap();
 }
+
+#[test]
+fn defaults_keep_class_timers_and_add_fallbacks() {
+    let bare = Config::default();
+    for level in ["info", "action", "urgent"] {
+        let policy = bare.level(level);
+        assert_eq!(policy.channels, ["ui"]);
+        assert_eq!(policy.fallback, ["ntfy"]);
+        assert!(policy.escalate.is_empty());
+        assert_eq!(policy.remind, None);
+    }
+    let configured = Config::parse("").unwrap();
+    for (level, primary, fallback, escalate, remind) in [
+        ("info", vec!["ui"], vec!["ntfy"], vec![], None),
+        (
+            "action",
+            vec!["ui", "macos"],
+            vec!["ntfy"],
+            vec!["ntfy"],
+            Some(3600),
+        ),
+        (
+            "urgent",
+            vec!["ui", "macos", "ntfy"],
+            vec![],
+            vec![],
+            Some(900),
+        ),
+    ] {
+        let p = configured.level(level);
+        assert_eq!(p.channels, primary);
+        assert_eq!(p.fallback, fallback);
+        assert_eq!(p.escalate, escalate);
+        assert_eq!(p.after, 900);
+        assert_eq!(p.remind, remind);
+    }
+    assert_eq!(Ui.class(), Class::Seat);
+    assert_eq!(Missing("ntfy").class(), Class::Remote);
+}
+
+#[test]
+fn ui_alias_legacy_receipts_and_success_prevent_info_phone_fallback() {
+    let mut c = Config::parse("[levels.info]\nchannels=['toast']\n[channels.ntfy]").unwrap();
+    c.quiet = None;
+    assert_eq!(c.level("info").channels, ["ui"]);
+    assert!(c.warnings().is_empty());
+    let ui = Fake::new("ui", Class::Seat);
+    let phone = Fake::new("ntfy", Class::Remote);
+    let n = ask("info");
+    let mut sent = Sent::default();
+    tick(&c, &n, 0, &mut sent, &[&phone, &ui], &view(), false);
+    assert_eq!(ui.calls.borrow().len(), 1);
+    assert!(phone.calls.borrow().is_empty());
+    // A persisted toast receipt from before the rename suppresses both paths.
+    let mut legacy = Sent::default();
+    legacy
+        .receipts
+        .insert(format!("{}={}/toast/raise", n.host, n.id), receipt(&n));
+    tick(&c, &n, 10, &mut legacy, &[&ui, &phone], &view(), false);
+    assert_eq!(ui.calls.borrow().len(), 1);
+    assert!(phone.calls.borrow().is_empty());
+}
+
+#[test]
+fn failed_primaries_fall_back_once_but_suppression_and_quiet_still_apply() {
+    let c = config();
+    struct Failed;
+    impl Channel for Failed {
+        fn name(&self) -> &str {
+            "ui"
+        }
+        fn class(&self) -> Class {
+            Class::Seat
+        }
+        fn send(&self, _: &Ask, _: Why) -> Result<Receipt, Failure> {
+            Err(unavailable("ui", "no registered UI"))
+        }
+    }
+    let n = ask("info");
+    let phone = Fake::new("ntfy", Class::Remote);
+    let mut sent = Sent::default();
+    for age in [0, 30] {
+        tick(&c, &n, age, &mut sent, &[&phone, &Failed], &view(), false);
+    }
+    assert_eq!(*phone.calls.borrow(), [Why::Raise]);
+    let suppressed_phone = Fake::new("ntfy", Class::Remote);
+    tick(
+        &c,
+        &n,
+        0,
+        &mut Sent::default(),
+        &[&Failed, &suppressed_phone],
+        &view(),
+        true,
+    );
+    assert!(suppressed_phone.calls.borrow().is_empty());
+    let mut quiet = c.clone();
+    quiet.quiet = Some((0, 1439));
+    let at = local_time(12, 0) + 86400;
+    let n = Ask {
+        id: (at * 1000) as u64,
+        ..n
+    };
+    let mut deferred = Sent::default();
+    tick(
+        &quiet,
+        &n,
+        0,
+        &mut deferred,
+        &[&Failed, &suppressed_phone],
+        &view(),
+        false,
+    );
+    assert!(suppressed_phone.calls.borrow().is_empty());
+    assert!(!deferred.deferred.is_empty());
+    assert!(deferred
+        .outcomes
+        .values()
+        .all(|o| o.message == "delivery deferred"));
+}
+
+#[test]
+fn missing_ntfy_config_or_adapter_records_no_channel_available() {
+    let mut c = Config::default();
+    for configured in [false, true] {
+        if configured {
+            c.channels.insert("ntfy".into(), Default::default());
+        }
+        let mut sent = Sent::default();
+        let failures = Round {
+            host: "origin",
+            local: true,
+            toast_only: false,
+            view: &view(),
+            config: &c,
+            now: 100,
+        }
+        .deliver(
+            &[ask("info")],
+            &[&Missing("ui"), &Missing("ntfy")],
+            &mut sent,
+            |_| false,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!failures.is_empty());
+        assert!(sent.receipts.is_empty());
+        assert!(sent
+            .outcomes
+            .values()
+            .all(|o| o.message.contains("no channel available")));
+        assert!(sent
+            .outcomes
+            .values()
+            .all(|o| o.message.contains(if configured {
+                "not installed"
+            } else {
+                "not configured"
+            })));
+        let dir = tempfile::tempdir().unwrap();
+        sent.save(&dir.path().join("sent.json")).unwrap();
+        assert_eq!(Sent::load(&dir.path().join("sent.json")).unwrap(), sent);
+    }
+}
+
+#[test]
+fn action_fallback_preserves_escalation_and_desktop_success_stops_it() {
+    struct Failed(&'static str);
+    impl Channel for Failed {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn class(&self) -> Class {
+            Class::Seat
+        }
+        fn send(&self, _: &Ask, _: Why) -> Result<Receipt, Failure> {
+            Err(unavailable(self.0, "unavailable"))
+        }
+    }
+    let c = config();
+    let n = ask("action");
+    let phone = Fake::new("ntfy", Class::Remote);
+    let mut sent = Sent::default();
+    for age in [0, 899, 900, 901, 3599, 3600, 3601] {
+        tick(
+            &c,
+            &n,
+            age,
+            &mut sent,
+            &[&Failed("ui"), &Failed("macos"), &phone],
+            &view(),
+            false,
+        );
+    }
+    assert_eq!(
+        *phone.calls.borrow(),
+        [Why::Raise, Why::Escalate, Why::Remind]
+    );
+    let desktop = Fake::new("macos", Class::Seat);
+    let phone = Fake::new("ntfy", Class::Remote);
+    tick(
+        &c,
+        &n,
+        0,
+        &mut Sent::default(),
+        &[&Failed("ui"), &desktop, &phone],
+        &view(),
+        false,
+    );
+    assert_eq!(*desktop.calls.borrow(), [Why::Raise]);
+    assert!(phone.calls.borrow().is_empty());
+}
+
+#[test]
+fn no_elected_seat_lets_the_notifier_try_fallback_without_running_a_seat_channel() {
+    let c = config();
+    let n = ask("info");
+    let ui = Fake::new("ui", Class::Seat);
+    let phone = Fake::new("ntfy", Class::Remote);
+    let mut sent = Sent::default();
+    tick(
+        &c,
+        &n,
+        0,
+        &mut sent,
+        &[&ui, &phone],
+        &vega_registry::View::default(),
+        false,
+    );
+    assert!(ui.calls.borrow().is_empty());
+    assert_eq!(*phone.calls.borrow(), [Why::Raise]);
+    let mut missing = c;
+    missing.channels.clear();
+    let mut failed = Sent::default();
+    tick(
+        &missing,
+        &n,
+        0,
+        &mut failed,
+        &[&ui, &Missing("ntfy")],
+        &vega_registry::View::default(),
+        false,
+    );
+    assert!(failed.receipts.is_empty());
+    assert!(failed
+        .outcomes
+        .values()
+        .all(|o| o.message.contains("no channel available")));
+}

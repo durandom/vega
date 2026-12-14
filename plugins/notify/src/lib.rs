@@ -36,20 +36,17 @@ pub trait Channel {
     }
 }
 
-pub struct Toast;
-impl Channel for Toast {
+pub struct Ui;
+impl Channel for Ui {
     fn name(&self) -> &str {
-        "toast"
+        "ui"
     }
     fn class(&self) -> Class {
         Class::Seat
     }
     fn send(&self, ask: &Ask, _why: Why) -> Result<Receipt, Failure> {
-        let mut note = ask.clone();
-        note.body = body(ask);
-        vega_herdr::ui::current()
-            .toast(&note)
-            .map_err(|e| unavailable("toast", &e.message))?;
+        vega_herdr::ui::api::toast(&ask.title, &body(ask))
+            .map_err(|e| unavailable("ui", &e.message))?;
         Ok(receipt(ask))
     }
 }
@@ -121,13 +118,13 @@ fn unavailable(channel: &str, why: &str) -> Failure {
 }
 pub fn test(channel: &str) -> Result<(), Failure> {
     let channel: Box<dyn Channel> = match channel {
-        "toast" => Box::new(Toast),
+        "ui" | "toast" => Box::new(Ui),
         "macos" => Box::new(Macos),
         other => {
             return Err(Failure::new(
                 "channel_unavailable",
                 format!("{other}: channel support is not installed"),
-                "phone channels land in a later build; vega notify test toast|macos",
+                "phone channels land in a later build; vega notify test ui|macos",
             ))
         }
     };
@@ -145,6 +142,27 @@ pub fn test(channel: &str) -> Result<(), Failure> {
 mod routing;
 pub use routing::{ChannelConfig, Config, Level};
 
+/// Phone adapters are still separate work; never count a missing one as delivery.
+pub struct Missing(pub &'static str);
+impl Channel for Missing {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn class(&self) -> Class {
+        Class::Remote
+    }
+    fn send(&self, _: &Ask, _: Why) -> Result<Receipt, Failure> {
+        Err(unavailable(self.0, "channel support is not installed"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub at: i64,
+    pub level: String,
+    pub message: String,
+}
+
 /// Delivery ledger: successful sends by ask/channel/reason, durable acks and quiet deferrals.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sent {
@@ -152,6 +170,8 @@ pub struct Sent {
     pub acked: BTreeMap<String, i64>,
     #[serde(default)]
     pub deferred: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub outcomes: BTreeMap<String, Outcome>,
 }
 impl Sent {
     pub fn path() -> Option<PathBuf> {
@@ -181,6 +201,11 @@ impl Sent {
         Ok(())
     }
     pub fn merge(&mut self, other: Self) {
+        for (k, v) in other.outcomes {
+            if self.outcomes.get(&k).is_none_or(|old| old.at <= v.at) {
+                self.outcomes.insert(k, v);
+            }
+        }
         for (k, v) in other.receipts {
             if self
                 .receipts
@@ -260,6 +285,32 @@ impl Round<'_> {
         suppress: impl Fn(&Ask) -> bool,
         mut checkpoint: impl FnMut(&Sent) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        let future = self.deliver_async(asks, channels, sent, suppress, |s| {
+            std::future::ready(checkpoint(s))
+        });
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(result) => result,
+            Poll::Pending => unreachable!("synchronous checkpoints are always ready"),
+        }
+    }
+
+    /// Checkpoint and publish before the next channel, without blocking the broker runtime.
+    pub async fn deliver_async<Fut: std::future::Future<Output = Result<(), String>>>(
+        &self,
+        asks: &[Ask],
+        channels: &[&dyn Channel],
+        sent: &mut Sent,
+        suppress: impl Fn(&Ask) -> bool,
+        mut checkpoint: impl FnMut(&Sent) -> Fut,
+    ) -> Result<Vec<String>, String> {
         let mut failures = vec![];
         for ask in asks.iter().filter(|a| {
             a.kind == "ask" && a.resolved.is_none() && (!self.local || a.host == self.host)
@@ -271,127 +322,220 @@ impl Round<'_> {
             if ask.acked.is_some() || sent.acked.contains_key(&id) {
                 continue;
             }
-            for channel in channels {
-                let owner = self.local
-                    || match channel.class() {
-                        Class::Seat => seat(self.view).is_some_and(|(h, _)| h == self.host),
-                        Class::Remote => self.config.notifier == self.host,
-                    };
-                if !owner || (self.toast_only && channel.name() != "toast") {
+            let level = ask.level.as_deref().unwrap_or("info");
+            let policy = self.config.level(level);
+            let before_failures = failures.len();
+            let mut primary_deferred = false;
+            let mut attempted = false;
+            let mut delivery_deferred = false;
+            let mut later_step = sent.receipts.iter().any(|(key, receipt)| {
+                key.starts_with(&format!("{id}/"))
+                    && (key.ends_with("/escalate") || key.ends_with("/remind"))
+                    && rank(&receipt.level) >= rank(level)
+            });
+            // Every primary is tried before fallback, independent of adapter order.
+            for fallback in [false, true] {
+                let primary_delivered = policy
+                    .channels
+                    .iter()
+                    .any(|name| has_receipt(sent, &id, name, "raise", level));
+                if fallback && (primary_delivered || primary_deferred || later_step) {
                     continue;
                 }
-                let level = ask.level.as_deref().unwrap_or("info");
-                let policy = self.config.level(level);
-                let age = self.now.saturating_sub(ask.at());
-                let remind = ask
-                    .project
-                    .as_ref()
-                    .and_then(|p| self.config.projects.get(p))
-                    .copied()
-                    .or(policy.remind);
-                let engaged = !self.local
-                    && self
-                        .view
-                        .live_uber_at(self.now)
-                        .is_some_and(|c| self.view.uber_engaged(&c, self.now).on());
-                let remote = channel.class() == Class::Remote;
-                let is_uber = channel.name() == "uber";
-                if !self.config.allowed(channel.name(), ask.project.as_deref()) {
-                    continue;
-                }
-                if remote && is_uber != engaged {
-                    continue;
-                }
-                if !remote && suppress(ask) {
-                    continue;
-                }
-                let initial = policy.channels.iter().any(|n| n == channel.name());
-                let escalation = policy.escalate.iter().any(|n| n == channel.name());
-                // Uber stands in for any configured phone channel, never a seat channel.
-                let phone_initial = policy.channels.iter().any(|n| {
-                    !matches!(n.as_str(), "toast" | "macos")
-                        && self.config.allowed(n, ask.project.as_deref())
-                });
-                let phone_escalate = policy.escalate.iter().any(|n| {
-                    !matches!(n.as_str(), "toast" | "macos")
-                        && self.config.allowed(n, ask.project.as_deref())
-                });
-                let initial = initial || (is_uber && phone_initial);
-                let escalation = escalation || (is_uber && phone_escalate);
-                let covered = |why: &str, sent: &Sent| {
-                    let own = format!("{id}/{}/{why}", channel.name());
-                    let uber = format!("{id}/uber/{why}");
-                    let valid = |r: &Receipt| rank(&r.level) >= rank(level);
-                    sent.receipts.get(&own).is_some_and(valid)
-                        || (remote && sent.receipts.get(&uber).is_some_and(valid))
-                        || (is_uber
-                            && sent.receipts.iter().any(|(k, r)| {
-                                k.starts_with(&format!("{id}/"))
-                                    && k.ends_with(&format!("/{why}"))
-                                    && !k.contains("/toast/")
-                                    && !k.contains("/macos/")
-                                    && valid(r)
-                            }))
-                };
-                let phase = if initial && !covered("raise", sent) {
-                    Some((Why::Raise, "raise"))
-                } else if escalation && age >= policy.after && !covered("escalate", sent) {
-                    Some((Why::Escalate, "escalate"))
-                } else if remote
-                    && (initial || escalation)
-                    && remind.is_some_and(|t| age >= t)
-                    && !covered("remind", sent)
-                {
-                    Some((Why::Remind, "remind"))
-                } else {
-                    None
-                };
-                let Some((why, reason)) = phase else {
-                    continue;
-                };
-                let deferred = format!("{id}/{}/deferred", channel.name());
-                if remote
-                    && self.config.is_quiet(self.now)
-                    && !(ask.source.as_deref() == Some("pagerduty")
-                        && ask.urgency.as_deref() == Some("high"))
-                {
-                    sent.deferred.entry(deferred).or_insert(self.now);
-                    checkpoint(sent)?;
-                    continue;
-                }
-                let key = format!("{id}/{}/{reason}", channel.name());
-                match channel.send(ask, why) {
-                    Ok(mut receipt) => {
-                        receipt.at = self.now;
-                        // A quiet-hour backlog collapses to one phone send; consume the
-                        // reminder as well when its deadline already passed.
-                        let deadline = ask.at().saturating_add(match why {
-                            Why::Raise => 0,
-                            Why::Escalate => policy.after,
-                            Why::Remind => remind.unwrap_or(0),
-                        });
-                        // A notifier that slept through the night has no deferral marker.
-                        let due_during_quiet = self.config.is_quiet(deadline)
-                            && !(ask.source.as_deref() == Some("pagerduty")
-                                && ask.urgency.as_deref() == Some("high"));
-                        let was_deferred = due_during_quiet
-                            || sent.deferred.keys().any(|k| {
-                                k.starts_with(&format!("{id}/")) && k.ends_with("/deferred")
-                            });
-                        if remote && was_deferred && remind.is_some_and(|t| age >= t) {
-                            sent.receipts
-                                .insert(format!("{id}/{}/remind", channel.name()), receipt.clone());
-                        }
-                        sent.receipts.insert(key, receipt);
-                        checkpoint(sent)?;
+                for channel in channels {
+                    let name = routing::canonical(channel.name());
+                    let is_fallback = policy.fallback.iter().any(|n| n == name);
+                    if fallback && !is_fallback && name != "uber" {
+                        continue;
                     }
-                    Err(e) => failures.push(format!("{}: {}", channel.name(), e.message)),
+                    let owner = self.local
+                        || match channel.class() {
+                            Class::Seat => seat(self.view).is_some_and(|(h, _)| h == self.host),
+                            Class::Remote => self.config.notifier == self.host,
+                        };
+                    if !owner || (self.toast_only && name != "ui") {
+                        if policy.channels.iter().any(|n| n == name) {
+                            if !self.toast_only
+                                && channel.class() == Class::Seat
+                                && seat(self.view).is_none()
+                                && self.config.notifier == self.host
+                            {
+                                // No elected seat can deliver a primary. The notifier can
+                                // decide fallback from this existing view without contacting a UI.
+                                attempted = true;
+                                failures.push(format!("{name}: no elected seat"));
+                            } else {
+                                primary_deferred = true;
+                            }
+                        }
+                        continue;
+                    }
+                    let age = self.now.saturating_sub(ask.at());
+                    let remind = ask
+                        .project
+                        .as_ref()
+                        .and_then(|p| self.config.projects.get(p))
+                        .copied()
+                        .or(policy.remind);
+                    let engaged = !self.local
+                        && self
+                            .view
+                            .live_uber_at(self.now)
+                            .is_some_and(|c| self.view.uber_engaged(&c, self.now).on());
+                    let remote = channel.class() == Class::Remote;
+                    let is_uber = channel.name() == "uber";
+                    if remote && is_uber != engaged {
+                        continue;
+                    }
+                    if !remote && suppress(ask) {
+                        if policy.channels.iter().any(|n| n == name) {
+                            primary_deferred = true;
+                        }
+                        continue;
+                    }
+                    let raise_channels = if fallback {
+                        &policy.fallback
+                    } else {
+                        &policy.channels
+                    };
+                    let initial = raise_channels.iter().any(|n| n == name);
+                    let escalation = !fallback && policy.escalate.iter().any(|n| n == name);
+                    // Uber stands in for any configured phone channel, never a seat channel.
+                    let phone_initial = raise_channels.iter().any(|n| {
+                        !matches!(n.as_str(), "ui" | "toast" | "macos")
+                            && self.config.allowed(n, ask.project.as_deref())
+                    });
+                    let phone_escalate = !fallback
+                        && policy.escalate.iter().any(|n| {
+                            !matches!(n.as_str(), "ui" | "toast" | "macos")
+                                && self.config.allowed(n, ask.project.as_deref())
+                        });
+                    let initial = initial || (is_uber && phone_initial);
+                    if fallback && age >= policy.after && policy.escalate.iter().any(|n| n == name)
+                    {
+                        continue;
+                    }
+                    let escalation = escalation || (is_uber && phone_escalate);
+                    let covered = |why: &str, sent: &Sent| {
+                        let uber = format!("{id}/uber/{why}");
+                        let valid = |r: &Receipt| rank(&r.level) >= rank(level);
+                        has_receipt(sent, &id, name, why, level)
+                            || (remote && sent.receipts.get(&uber).is_some_and(valid))
+                            || (is_uber
+                                && sent.receipts.iter().any(|(k, r)| {
+                                    k.starts_with(&format!("{id}/"))
+                                        && k.ends_with(&format!("/{why}"))
+                                        && !k.contains("/ui/")
+                                        && !k.contains("/toast/")
+                                        && !k.contains("/macos/")
+                                        && valid(r)
+                                }))
+                    };
+                    let phase = if initial && !covered("raise", sent) {
+                        Some((Why::Raise, "raise"))
+                    } else if escalation && age >= policy.after && !covered("escalate", sent) {
+                        Some((Why::Escalate, "escalate"))
+                    } else if remote
+                        && (initial || escalation)
+                        && remind.is_some_and(|t| age >= t)
+                        && !covered("remind", sent)
+                    {
+                        Some((Why::Remind, "remind"))
+                    } else {
+                        None
+                    };
+                    let Some((why, reason)) = phase else {
+                        continue;
+                    };
+                    attempted = true;
+                    later_step |= why != Why::Raise;
+                    if !self.config.allowed(name, ask.project.as_deref()) {
+                        failures.push(format!("{name}: not configured or project is not allowed"));
+                        continue;
+                    }
+                    let deferred = format!("{id}/{}/deferred", channel.name());
+                    if remote
+                        && self.config.is_quiet(self.now)
+                        && !(ask.source.as_deref() == Some("pagerduty")
+                            && ask.urgency.as_deref() == Some("high"))
+                    {
+                        delivery_deferred = true;
+                        sent.deferred.entry(deferred).or_insert(self.now);
+                        checkpoint(sent).await?;
+                        continue;
+                    }
+                    let key = format!("{id}/{}/{reason}", channel.name());
+                    match channel.send(ask, why) {
+                        Ok(mut receipt) => {
+                            receipt.at = self.now;
+                            // A quiet-hour backlog collapses to one phone send; consume the
+                            // reminder as well when its deadline already passed.
+                            let deadline = ask.at().saturating_add(match why {
+                                Why::Raise => 0,
+                                Why::Escalate => policy.after,
+                                Why::Remind => remind.unwrap_or(0),
+                            });
+                            // A notifier that slept through the night has no deferral marker.
+                            let due_during_quiet = self.config.is_quiet(deadline)
+                                && !(ask.source.as_deref() == Some("pagerduty")
+                                    && ask.urgency.as_deref() == Some("high"));
+                            let was_deferred = due_during_quiet
+                                || sent.deferred.keys().any(|k| {
+                                    k.starts_with(&format!("{id}/")) && k.ends_with("/deferred")
+                                });
+                            if remote && was_deferred && remind.is_some_and(|t| age >= t) {
+                                sent.receipts.insert(
+                                    format!("{id}/{}/remind", channel.name()),
+                                    receipt.clone(),
+                                );
+                            }
+                            sent.receipts.insert(key, receipt);
+                            checkpoint(sent).await?;
+                        }
+                        Err(e) => failures.push(format!("{}: {}", channel.name(), e.message)),
+                    }
                 }
             }
+            if attempted {
+                let delivered = sent.receipts.iter().any(|(key, receipt)| {
+                    key.starts_with(&format!("{id}/")) && rank(&receipt.level) >= rank(level)
+                });
+                let message = if delivered {
+                    "delivered".into()
+                } else if delivery_deferred || primary_deferred {
+                    "delivery deferred".into()
+                } else if failures.len() > before_failures {
+                    format!(
+                        "no channel available: {}",
+                        failures[before_failures..].join("; ")
+                    )
+                } else {
+                    "delivery deferred".into()
+                };
+                sent.outcomes.insert(
+                    id,
+                    Outcome {
+                        at: self.now,
+                        level: level.into(),
+                        message,
+                    },
+                );
+            }
         }
-        checkpoint(sent)?;
+        checkpoint(sent).await?;
         Ok(failures)
     }
+}
+
+fn has_receipt(sent: &Sent, id: &str, name: &str, why: &str, level: &str) -> bool {
+    let name = routing::canonical(name);
+    [name, if name == "ui" { "toast" } else { name }]
+        .iter()
+        .any(|n| {
+            sent.receipts
+                .get(&format!("{id}/{n}/{why}"))
+                .is_some_and(|r| rank(&r.level) >= rank(level))
+        })
 }
 
 #[cfg(test)]

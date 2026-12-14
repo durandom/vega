@@ -114,3 +114,44 @@ pub fn focus(id: &TerminalId) -> Result<(), Failure> {
     }
     super::detect(id.machine.as_deref()).focus(id)
 }
+
+/// Toasts always use the registry, independent of `api.ui`. No in-process UI can show one.
+pub fn toast(title: &str, body: &str) -> Result<(), Failure> {
+    #[cfg(unix)]
+    {
+        toast_at(
+            &vega_api::endpoint().map_err(toast_unavailable)?,
+            title,
+            body,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (title, body);
+        Err(Failure::new(
+            "ui_unavailable",
+            "no vegad transport",
+            "use another notification channel",
+        ))
+    }
+}
+
+/// The full toast operation, including hello, has a five-second budget.
+#[cfg(unix)]
+pub fn toast_at(path: &std::path::Path, title: &str, body: &str) -> Result<(), Failure> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut client = vega_api::Client::connect_until(path, deadline).map_err(toast_unavailable)?;
+    client
+        .call("ui.toast", json!({"title":title,"body":body}))
+        .map_err(toast_unavailable)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn toast_unavailable(error: std::io::Error) -> Failure {
+    Failure::new(
+        "ui_unavailable",
+        error.to_string(),
+        "check vegad and registered toast UIs; use another channel",
+    )
+}

@@ -9,6 +9,7 @@ fn command(state: &Path, host: &str) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vega-notify"));
     c.env("PATH", &bin)
         .env("XDG_STATE_HOME", state)
+        .env("XDG_RUNTIME_DIR", state.join("runtime"))
         .env("VEGA_POST_HOST", host)
         .env("XDG_CONFIG_HOME", state.join("config"))
         .env("VEGA_NATS_URL", "nats://127.0.0.1:1");
@@ -161,8 +162,8 @@ fn real_channel_probes_use_adapters_without_creating_notes() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    // hc and herdr-app offer no toast: the probe reports it, never a delivery.
-    let out = run(dir.path(), "a", &["test", "toast"]);
+    // The scratch endpoint has no UI; both names must report unavailability.
+    let out = run(dir.path(), "a", &["test", "ui"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("channel_unavailable"));
     let desktop = if cfg!(target_os = "macos") {
@@ -264,4 +265,45 @@ fn json_list_is_one_object_filters_projects_and_formats_errors() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["error"]["code"], "usage");
     assert!(v["error"]["hint"].is_string());
+}
+
+#[test]
+fn list_exposes_recorded_no_channel_available_outcome_in_text_and_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let raised = run(
+        dir.path(),
+        "a",
+        &[
+            "info",
+            "demo: needs help -> pane",
+            "--pane",
+            "pane",
+            "--project",
+            "demo",
+        ],
+    );
+    assert!(raised.status.success());
+    let note = note(dir.path());
+    let id = format!("a={}", note["id"].as_u64().unwrap());
+    let mut sent = vega_notify::Sent::default();
+    sent.outcomes.insert(
+        id,
+        vega_notify::Outcome {
+            at: 100,
+            level: "info".into(),
+            message: "no channel available: ui unavailable; ntfy not configured".into(),
+        },
+    );
+    sent.save(&dir.path().join("vega/notify/sent.json"))
+        .unwrap();
+    let output = run(dir.path(), "a", &["list"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no channel available"));
+    let output = run(dir.path(), "a", &["list", "--json"]);
+    assert!(output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["asks"][0]["delivery"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no channel available"));
 }

@@ -194,7 +194,8 @@ Found in vega-105f.5 and vega-105f.8, to keep:
 
 - The switch is `api.ui`: `ui = true` in `$XDG_CONFIG_HOME/vega/api.toml` (default
   `~/.config/vega/api.toml`). This follows the per-service config file convention. Missing files and
-  `ui = false` keep the existing in-process `Ui` path, without an API connection. Set it to false or
+  `ui = false` keep the existing in-process focus/place `Ui` path, without an API connection.
+  Toasts always use `ui.toast`, independent of this switch; they have no in-process fallback. Set it to false or
   remove the file to go back. It is read on each CLI invocation; no daemon restart is needed.
 - `ui.register {kind, host, can}` replaces the registration on that connection and returns `{ui, sub: 2}`.
   Capabilities are `toast`, `focus`, and `place`. The connection owns the registration; disconnect removes
@@ -249,7 +250,7 @@ host are unchanged after install, then check health after the next planned login
 3. **UI registry.** `ui.register`, `ui.toast`, `ui.focus`, `ui.place`, the built-in herdr-app adapter. The
    CLI uses it behind a setting (`api.ui = true`); off means the `Ui` trait as today. This step replaces the
    UI seam of vega-105f.12 (post reads spaces through the registry adapter). The notify channel `ui`
-   follows separately in vega-105f.13.
+   is implemented by vega-105f.13, independently of the switch.
 4. **Read model for mods.** `attention.*`, `machines.get`, `project.overview`, and the projection file if
    mods cannot hold a connection. Mods switch one at a time behind a mod setting, the status line first.
    The switch takes effect at the next app start.
@@ -261,6 +262,15 @@ host are unchanged after install, then check health after the next planned login
    longer read).
 
 The vega TUI (vega-105f.20) can start after step 4 and needs no projection file.
+
+## Notify UI channel (vega-105f.13)
+
+Notify's `ui` channel and `mux next` toasts use the same registry client. Connect, hello and the toast
+call share a five-second deadline, covering the registry's four-second request deadline.
+`ui_unavailable`, transport errors and timeouts make the channel unavailable. Notify tries its local
+fallback route; `mux next` ignores toast failure. Neither starts vegad or depends on `api.ui`.
+The name `toast` in notify configuration remains an alias. No UI registers toast on a real host yet;
+that follows in vega-105f.25. The built-in adapter still advertises focus/place only.
 
 ## Not verified
 

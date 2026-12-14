@@ -28,7 +28,4 @@ impl Ui for Headless {
             "open herdr-app",
         ))
     }
-    fn toast(&self, note: &Note) -> Result<(), Failure> {
-        crate::notes::toast(&note.title, &note.body)
-    }
 }

@@ -39,7 +39,7 @@ vega notify test <channel>       # one test message through a channel
 - The line is one sentence, at most 120 chars, in the shape `<project>: <what> -> <pane>`:
   `orrery: go for apply io (preview 7f2) -> w43:p1`, `orrery: please run ! vega bd init -> w43:p1`.
   `--cmd` is shown verbatim (terminal controls stripped). Never a secret: the UAC rule says so.
-- Output (AXI): `ask a7 (action) open; toast now, ntfy at 13:42 unless resolved`. Re-raise:
+- Output (AXI): `ask a7 (action) open; ui now, ntfy at 13:42 unless resolved`. Re-raise:
   `ask a7 updated`. Resolve with nothing open: `no open ask for <key>` and exit 0.
 - vegad raises asks too: PagerDuty high-urgency incidents ([pagerduty.md](pagerduty.md), `--source
   pagerduty`); later perhaps headed panes in `asking` past N minutes (vega-lhc.170.6 may reuse the loop).
@@ -60,7 +60,7 @@ Resolve, whichever comes first:
 
 Delivery state (which channel sent what, ack, reminder done) lives with the deliverer, in
 `$XDG_STATE_HOME/vega/notify/sent.json`, published as `<host>.notify.sent`, so a restart or a new deliverer
-does not resend. The inbox-only host (puck) has no registry: its asks reach only the local toast.
+does not resend. The inbox-only host (puck) has no registry: its asks reach only the local UI.
 
 ## CLI/state build (.226.1)
 
@@ -104,13 +104,13 @@ land in .226.3-.4. No channel is silently treated as delivered.
   lexically smaller host; no `human_at` means no seat. Focus and human input use herdr's existing
   focus-event approximation from uber-uac.md; an ask's pane is considered local only on its origin.
   A recognized text or opaque draft suppresses both seat channels independently of input age.
-- No config means toast only. With a file, the routing defaults below apply; .226.3 consumes levels,
+- No config means UI with ntfy fallback, without phone timers. With a file, the routing defaults below apply; .226.3 consumes levels,
   projects, channel settings and quiet hours. A level increase sends again once per channel;
   acked/resolved asks are skipped. Ack checkpoints survive a stale origin snapshot.
 - In vegad local mode (unconfigured or unreachable broker), only origin-local asks are read and this
-  host owns both classes. Inbox-only hosts always use local toast only. On broker recovery those
+  host owns both classes. Inbox-only hosts always use local UI only. On broker recovery those
   receipts publish before further sends. There is no remote-channel failover in broker mode.
-- `test toast|macos` sends directly on the caller's host, bypassing election/suppression and creating
+- `test ui|toast|macos` sends directly on the caller's host, bypassing election/suppression and creating
   no note or receipt. macos uses osascript on macOS and notify-send on Linux; failures are not receipts.
   Normal sends also reuse the original ask note instead of creating another note.
 - This remains at-least-once: a crash between send/checkpoint can repeat, and registry snapshots
@@ -120,11 +120,11 @@ land in .226.3-.4. No channel is silently treated as delivered.
 
 - Config is reloaded each delivery round. An existing file gets the Timing defaults, quiet hours
   22:30–07:30 and seat_idle 5m; omitted level fields retain their defaults. `[levels]` can override
-  initial channels, escalation delay/channels and reminder interval. Per-project `remind` replaces
-  the level interval for both action and urgent. Info has no phone step by default.
+  initial channels, fallback channels, escalation delay/channels and reminder interval. Per-project `remind` replaces
+  the level interval for both action and urgent. Info has no timed phone step by default.
 - Phone adapters must have a `[channels.<name>]` table; missing tables produce CLI warnings and are
   skipped, including for Uber rerouting. Adapter settings are retained for the phone-channel builds;
-  `projects` is an exact project-ID allowlist. No file still means toast only, with no phone timers.
+  `projects` is an exact project-ID allowlist. No file uses UI with ntfy fallback and no phone timers.
   Actual ntfy/Pushover/Moshi adapters and onboard findings remain their own builds.
 - One escalation and one reminder use the original ask clock, independently of seat suppression.
   Successful receipts remain per channel/reason/level. Quiet deferrals persist separately in `sent.json`
@@ -145,7 +145,7 @@ land in .226.3-.4. No channel is silently treated as delivered.
 
 | Class | Channels | Host |
 | --- | --- | --- |
-| seat | herdr toast, macOS Notification Centre | the **seat**: the host with the newest `human_at` (uber-uac.md engaged window) |
+| seat | vegad UI, macOS Notification Centre | the **seat**: the host with the newest `human_at` (uber-uac.md engaged window) |
 | remote | ntfy, Pushover, Moshi | the **notifier**: `notifier` in notify.toml, default `ganymede` (runs 24x7); same value everywhere |
 
 Each vegad reads open asks from the registry; only the seat runs seat channels and only the notifier runs
@@ -164,11 +164,15 @@ trait Channel {
 }
 ```
 
-- **toast** (exists): `vega_herdr::notes` already shows it (`--sound request`). Results `busy`,
-  `no_foreground_client` count as not delivered and fall through to escalation.
+- **ui**: `vega_herdr::ui::api::toast` calls vegad's `ui.toast`. The registry sends to every
+  connected UI with `toast` capability; one acknowledgement is enough. Connect, hello and the call
+  share a five-second deadline. No registered UI, an unreachable endpoint, a timeout or a failed UI
+  counts as unavailable. There is no in-process toast path and `api.ui` does not gate this channel.
+  Existing `notify.toml` names `toast` remain aliases of `ui`; old toast receipts still prevent repeats.
+  Today no real UI registers toast. This channel remains unavailable until vega-105f.25.
 - **macos**: `osascript -e 'display notification …'` on the seat when it is macOS; no click action. Linux
   seat: `notify-send` if present, else skipped.
-- **ntfy** (first phone channel, Slayer 2026-10-28): self-hosted on titan, reached over the tailnet. POST
+- **ntfy** (planned, not built; vega-lhc.226.4 is open): self-hosted on titan, reached over the tailnet. POST
   to `<url>/<topic>` with `Authorization: Bearer <token>`, title = the line, body = cmd/bead, priority 3
   (action) or 5 (urgent), tag per project. iOS: Apple allows push only through APNs, so the titan server
   sets `upstream-base-url: https://ntfy.sh`. For each message it sends ntfy.sh a `poll_request` carrying the
@@ -195,13 +199,15 @@ quiet = "22:30-07:30"              # the notifier's local time
 seat_idle = "5m"                   # seat input newer than this: the Slayer is at the desk
 
 [levels.info]
-channels = ["toast"]
+channels = ["ui"]
+fallback = ["ntfy"]
 [levels.action]
-channels = ["toast", "macos"]
+channels = ["ui", "macos"]
+fallback = ["ntfy"]
 escalate = { after = "15m", channels = ["ntfy"] }
 remind = "1h"
 [levels.urgent]
-channels = ["toast", "macos", "ntfy"]
+channels = ["ui", "macos", "ntfy"]
 remind = "15m"
 
 [channels.ntfy]
@@ -213,17 +219,39 @@ secret = "ntfy"
 remind = "2h"                      # spellkave keeps 1h
 ```
 
-No file: toast only, as today. A channel named in a level but not configured is a `vega notify` warning
+No file: primary `[ui]`, fallback `[ntfy]`, with no phone timers or quiet hours. A channel named in a level but not configured is a `vega notify` warning
 and an `vega onboard` config finding, not an error. The file is shared via the vega config (vega-lhc.107);
 every host reads the same values.
+
+## UI delivery and fallback (vega-105f.13)
+
+Initial `channels` still fan out. The new `fallback` list runs immediately only when no primary
+channel delivered and no primary was deferred by suppression or ownership. All primaries run before
+fallbacks, regardless of adapter order. Success stops fallback, while action's 15-minute escalation
+and one-hour reminder and urgent's 15-minute reminder keep their clocks. Seat channels remain on the
+seat; phone channels and Uber remain on the notifier. Quiet hours, project allowlists and ack rules
+also apply to fallback. This is a local round decision, with no new cross-host fallback protocol.
+If seat and notifier differ, an unowned primary does not trigger a fallback on the notifier.
+With no elected seat, the notifier treats seat primaries as unavailable and considers fallback.
+Inbox-only hosts still use local UI only.
+
+The built adapters are UI, desktop and Uber mail. There is no ntfy HTTP client yet; routing tests use
+fakes. A missing ntfy table or adapter is unavailable, never a successful receipt. A host without a UI
+and without ntfy records `no channel available` in `notify/sent.json` (with the failed channels),
+logs the failed round and retains the ask in the inbox. `vega notify list` shows the latest local
+worker outcome, also available as `delivery` in JSON. Broker workers import and publish these outcomes
+with the existing receipt ledger. A deferred round is recorded separately from a failed delivery.
+
+`vega mux next` sends a best-effort toast through the same bounded call after focusing a waiter.
+An unavailable toast does not fail the focus command.
 
 ## Timing
 
 | Level | Raise | Escalate | One reminder |
 | --- | --- | --- | --- |
-| info | toast | never | never |
-| action | toast + macos | after 15 m: phone, also when the Slayer sits at the seat | 1 h after raise, phone |
-| urgent | toast + macos + phone | none | 15 m after raise, phone |
+| info | ui; ntfy if unavailable | never | never |
+| action | ui + macos; ntfy if both fail | after 15 m: phone, also when the Slayer sits at the seat | 1 h after raise, phone |
+| urgent | ui + macos + phone | none | 15 m after raise, phone |
 
 - After the reminder: nothing more; the ask stays in the inbox and in `vega notify`. Ack stops both steps.
 - **Quiet hours** hold every phone send until they end, then send the escalation once (not the backlog of

@@ -5,7 +5,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use vega_herdr::{asks, notes::Store};
-use vega_notify::{Channel, Config, Macos, Round, Sent, Toast, Uber};
+use vega_notify::{Channel, Config, Macos, Missing, Round, Sent, Uber, Ui};
 
 /// 0: startup/quiesced, 1: local mode, 2: broker mode. Inbox-only stays toast-only.
 pub fn spawn() -> Arc<AtomicU8> {
@@ -48,7 +48,18 @@ pub fn spawn() -> Arc<AtomicU8> {
 }
 
 async fn tick(mode: u8) -> Result<(), String> {
-    tick_channels(mode, &[&Toast, &Macos, &Uber]).await
+    tick_channels(
+        mode,
+        &[
+            &Ui,
+            &Macos,
+            &Missing("ntfy"),
+            &Missing("pushover"),
+            &Missing("moshi"),
+            &Uber,
+        ],
+    )
+    .await
 }
 
 async fn tick_channels(mode: u8, channels: &[&dyn Channel]) -> Result<(), String> {
@@ -154,25 +165,43 @@ async fn tick_channels_at(mode: u8, channels: &[&dyn Channel], now: i64) -> Resu
     };
     // Each successful send is durable locally and on the broker before the next send.
     let mut failures = vec![];
+    let mut checkpointed = sent.clone();
     for note in &notes {
-        for channel in channels {
-            let before = sent.clone();
-            failures.extend(round.deliver(
-                std::slice::from_ref(note),
-                &[*channel],
-                &mut sent,
-                suppress,
-                |s| s.save(&path),
-            )?);
-            if let Some(kv) = broker.as_ref().filter(|_| sent != before) {
-                kv.put(
-                    sent_key.clone(),
-                    serde_json::to_vec(&sent).map_err(|e| e.to_string())?.into(),
+        failures.extend(
+            round
+                .deliver_async(
+                    std::slice::from_ref(note),
+                    channels,
+                    &mut sent,
+                    suppress,
+                    |s| {
+                        let changed = *s != checkpointed;
+                        let snapshot = s.clone();
+                        checkpointed = snapshot.clone();
+                        let path = &path;
+                        let broker = &broker;
+                        let sent_key = &sent_key;
+                        async move {
+                            if !changed {
+                                return Ok(());
+                            }
+                            snapshot.save(path)?;
+                            if let Some(kv) = broker {
+                                kv.put(
+                                    sent_key.clone(),
+                                    serde_json::to_vec(&snapshot)
+                                        .map_err(|e| e.to_string())?
+                                        .into(),
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            }
+                            Ok(())
+                        }
+                    },
                 )
-                .await
-                .map_err(|e| e.to_string())?;
-            }
-        }
+                .await?,
+        );
     }
     if failures.is_empty() {
         Ok(())
