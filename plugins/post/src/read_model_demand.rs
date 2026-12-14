@@ -43,6 +43,7 @@ impl Interest {
 struct Grant {
     until: u64,
     interest: Interest,
+    toast: bool,
 }
 #[derive(Default)]
 pub(super) struct Demand {
@@ -59,11 +60,15 @@ impl Demand {
                 Grant {
                     until: now + READ_TTL,
                     interest: Interest::method(method, params),
+                    toast: false,
                 },
             );
         }
     }
     pub fn want(&mut self, now: u64, params: &Value) -> Result<(u64, Interest), ApiError> {
+        let toast = params.get("toast").map_or(Ok(false), |v| {
+            v.as_bool().ok_or_else(|| error("invalid_params", "toast must be a boolean"))
+        })?;
         let ttl = params["ttl_s"]
             .as_u64()
             .filter(|n| *n <= 300)
@@ -122,6 +127,7 @@ impl Demand {
                 Grant {
                     until: now + ttl * 1000,
                     interest: interest.clone(),
+                    toast,
                 },
             );
         }
@@ -138,6 +144,10 @@ impl Demand {
     }
     fn prune(&mut self, now: u64) {
         self.grants.retain(|_, g| g.until > now);
+    }
+    pub fn toast_reader(&mut self, now: u64) -> bool {
+        self.prune(now);
+        self.grants.values().any(|g| g.toast)
     }
     pub fn active(&mut self, now: u64) -> Option<(Interest, u64)> {
         self.prune(now);

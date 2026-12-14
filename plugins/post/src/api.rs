@@ -160,12 +160,12 @@ pub(super) fn start_model_server(
                 let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
                 let state = Arc::new(State {
                     shared,
-                    model,
-                    model_root,
+                    model: model.clone(),
+                    model_root: model_root.clone(),
                     version,
                     started: Instant::now(),
                     health,
-                    uis: Arc::new(Registry::new(adapter)),
+                    uis: Arc::new(Registry::new(adapter, model, model_root)),
                     next_connection: AtomicU64::new(1),
                 });
                 let mut tasks = tokio::task::JoinSet::new();
@@ -381,6 +381,19 @@ async fn serve(stream: UnixStream, state: &State) {
                             Ok(mut value) => {value["stream"]=json!(state.model_root.join("ui/state.json"));value},
                             Err(error) => {if !send(&mut io,json!({"id":id,"error":error})).await {return;} continue;}
                         }
+                    }
+                    "ui.toast.ack" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
+                        } else {
+                            let registry = state.uis.clone();
+                            requests.spawn(async move {
+                                let result = tokio::task::spawn_blocking(move || registry.toast_ack(&request.params)).await
+                                    .unwrap_or_else(|_| Err(ui_registry::unavailable()));
+                                (id, result)
+                            });
+                        }
+                        continue;
                     }
                     "notes.read" | "notes.clear" => {
                         if requests.len() >= 16 {
@@ -690,7 +703,7 @@ mod tests {
             version: "fixture".into(),
             started: Instant::now(),
             health: healthy,
-            uis: Arc::new(Registry::new(false)),
+            uis: Arc::new(Registry::new(false, Default::default(), PathBuf::new())),
             next_connection: AtomicU64::new(1),
         });
         let (client, server) = UnixStream::pair().unwrap();
@@ -1035,6 +1048,37 @@ mod tests {
         }
         client.call("ui.event", params).unwrap();
         event.data
+    }
+
+    #[test]
+    fn projection_toast_lease_and_ack_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vegad.sock");
+        let model = crate::read_model::Shared::default();
+        let _server = start_model_server(&path, Published::default(), "fixture".into(), healthy,
+            true, model, dir.path().into()).unwrap();
+        let mut reader = vega_api::Client::connect(&path).unwrap();
+        assert!(reader.call("hello", json!({})).unwrap()["methods"].as_array().unwrap().iter().any(|m| m == "ui.toast.ack"));
+        reader.call("ui.want", json!({"client":"status","ttl_s":120,"toast":true})).unwrap();
+        let target = path.clone();
+        let caller = std::thread::spawn(move || {
+            vega_herdr::ui::api::toast_at(&target, "fixture", "please review")
+        });
+        let limit = Instant::now() + Duration::from_secs(3);
+        let id = loop {
+            let rows = fs::read(dir.path().join("ui/toasts.json")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if let Some(id) = rows.as_ref().and_then(|v| v["toasts"][0]["id"].as_str()) { break id.to_owned(); }
+            assert!(Instant::now() < limit, "toast was not projected");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!caller.is_finished());
+        assert_eq!(reader.call("ui.toast.ack", json!({"ids":[id]})).unwrap()["acknowledged"], 1);
+        caller.join().unwrap().unwrap();
+        assert_eq!(reader.call("ui.toast.ack", json!({"ids":[id]})).unwrap()["acknowledged"], 0);
+        reader.call("ui.want", json!({"client":"status","ttl_s":0})).unwrap();
+        assert!(vega_herdr::ui::api::toast_at(&path, "fixture", "no reader").is_err());
+        assert!(!dir.path().join("ui/state.json").exists(), "toasts must not rewrite the large model");
     }
 
     #[test]

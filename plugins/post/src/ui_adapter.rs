@@ -14,8 +14,12 @@ pub fn enrich(agents: &mut [Value]) {
     }
 }
 
-/// The built-in UI has focus and place, never toast. It is detected afresh so
-/// a closed app is not kept as a stale registration.
+#[cfg(all(unix, not(feature = "client-only")))]
+#[path = "ui_toasts.rs"]
+pub mod toasts;
+
+/// Focus and place detect reachability afresh. Toasts use the leased projection
+/// reader and require its acknowledgement instead of calling the app CLI.
 #[cfg(all(unix, not(feature = "client-only")))]
 pub fn request(method: &str, params: &Value) -> Result<Value, vega_api::ApiError> {
     vega_herdr::ui::herdr_app::within(Duration::from_secs(3), || request_inner(method, params))

@@ -18,7 +18,8 @@ Examples:
 UI methods:
   ui.register {kind, host, can: ["toast", "focus", "place"]}
   ui.event {event: "human", at: <Unix milliseconds>}
-  ui.toast {title, body}
+  ui.toast {title, body, class?: "info" | "success" | "warning" | "error"}
+  ui.toast.ack {ids: [<projection toast id>]}
   ui.focus {terminal}
   ui.place {terminal, hint: {kind: "tab" | "space" | "background", name?, parent?}}
 
@@ -30,7 +31,11 @@ Acknowledge placement with {event:"placed", request, terminal, where}.
 For failure use {event:"done", request, error:{code,message,hint}}.
 Human input updates selection; latest input wins focus/place. Toast reaches all
 capable UIs. No capable UI, disconnect or a 4 s timeout returns ui_unavailable.
-The built-in herdr-app adapter supports focus/place, never toast.
+The built-in herdr-app adapter supports focus/place and, with the read-model
+mod enabled and a fresh toast-reader lease, toasts through ui/toasts.json.
+Projection delivery requires ui.toast.ack after display; writing alone is not
+delivery. Rows expire in 4 s and the queue holds at most 32. Duplicate/unknown
+acknowledgements are harmless. The mod reserves IDs durably to prevent replay.
 
 CLI switch: ui = true in $XDG_CONFIG_HOME/vega/api.toml (default ~/.config/vega/api.toml).
 This setting is named api.ui. Default off uses the in-process Ui path.
@@ -44,7 +49,7 @@ Examples:
   vega api call ui.toast '{"title":"Ready","body":"Review the result"}'
 
 Read model methods:
-  ui.want {ttl_s, projects?: [<project>], client?: <lease name>}
+  ui.want {ttl_s, projects?: [<project>], client?: <lease name>, toast?: boolean}
   attention.get / attention.watch {project?, host?}
   machines.get {}
   project.overview {project}
@@ -61,3 +66,6 @@ an open read-model watch holds it until disconnect. ui.want leases last at most
 Mods renew 120 s leases once per minute. Host and project sources refresh at
 most once per 60 s. The state.json projection changes only on a material
 revision; state.rev provides a 5 s heartbeat and an availability deadline.
+Only a toast: true lease offers the projection toast capability; ordinary
+reads/watches do not. Expired/revoked leases and missing acknowledgements make
+the adapter unavailable. Toast acknowledgements do not acknowledge notify asks.

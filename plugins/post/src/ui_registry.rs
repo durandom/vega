@@ -58,14 +58,16 @@ pub struct Registry {
     adapter: bool,
     next_registration: AtomicU64,
     adapter_slot: Arc<Semaphore>,
+    toasts: Arc<crate::ui_adapter::toasts::Projection>,
 }
 impl Registry {
-    pub fn new(adapter: bool) -> Self {
+    pub fn new(adapter: bool, model: crate::read_model::Shared, root: std::path::PathBuf) -> Self {
         Self {
             uis: Mutex::new(BTreeMap::new()),
             adapter,
             next_registration: AtomicU64::new(1),
             adapter_slot: Arc::new(Semaphore::new(1)),
+            toasts: Arc::new(crate::ui_adapter::toasts::Projection::new(root, model)),
         }
     }
 
@@ -100,6 +102,10 @@ impl Registry {
 
     pub fn remove(&self, id: u64) {
         self.uis.lock().unwrap().remove(&id);
+    }
+
+    pub fn toast_ack(&self, params: &Value) -> Result {
+        self.toasts.ack(params)
     }
 
     pub fn event(&self, id: u64, params: &Value) -> Result {
@@ -157,8 +163,8 @@ impl Registry {
         if capability != "toast" {
             targets = targets.into_iter().rev().take(1).collect();
         }
-        if targets.is_empty() {
-            if self.adapter && capability != "toast" {
+        if targets.is_empty() && capability != "toast" {
+            if self.adapter {
                 let slot = self
                     .adapter_slot
                     .clone()
@@ -178,7 +184,7 @@ impl Registry {
             }
             return Err(unavailable());
         }
-        let replies = futures_util::future::join_all(targets.into_iter().map(|(_, _, sender)| {
+        let forwarding = futures_util::future::join_all(targets.into_iter().map(|(_, _, sender)| {
             let method = method.clone();
             let params = params.clone();
             async move {
@@ -196,8 +202,16 @@ impl Registry {
                     .and_then(|r| r.ok())
                     .unwrap_or_else(|| Err(unavailable()))
             }
-        }))
-        .await;
+        }));
+        // The projection participates in toast fanout, even with socket UIs.
+        // One deadline covers both; an absent reader adds no wait or file I/O.
+        let projection = async {
+            if self.adapter && capability == "toast" {
+                tokio::time::timeout(WAIT, self.toasts.clone().deliver(params.clone())).await
+                    .unwrap_or_else(|_| Err(unavailable()))
+            } else { Err(unavailable()) }
+        };
+        let (replies, projected) = tokio::join!(forwarding, projection);
         if capability != "toast" {
             return replies
                 .into_iter()
@@ -208,6 +222,7 @@ impl Registry {
         replies
             .into_iter()
             .find(|r| r.is_ok())
+            .or_else(|| projected.is_ok().then_some(projected))
             .unwrap_or_else(|| Err(unavailable()))
     }
 }

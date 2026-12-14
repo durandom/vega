@@ -65,6 +65,10 @@ impl Shared {
             control.demand.active(self.elapsed())
         }
     }
+    pub fn toast_reader(&self) -> bool {
+        let mut control = self.control.0.lock().unwrap();
+        !control.stopped && control.demand.toast_reader(self.elapsed())
+    }
     fn wait(&self, duration: Duration) -> bool {
         let guard = self.control.0.lock().unwrap();
         if guard.stopped {
@@ -361,7 +365,7 @@ fn read(path: &Path) -> Result<Value, String> {
     }
     serde_json::from_slice(&body).map_err(|e| e.to_string())
 }
-fn write_projection(path: &Path, snapshot: &Value) -> std::io::Result<()> {
+pub(crate) fn write_projection(path: &Path, snapshot: &Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(snapshot)?;
     if body.len() > vega_api::MAX_LINE {
         return Err(std::io::Error::other("UI projection exceeds 1 MiB"));

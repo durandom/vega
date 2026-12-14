@@ -23,6 +23,7 @@ pub const METHODS: &[&str] = &[
     "ui.register",
     "ui.event",
     "ui.toast",
+    "ui.toast.ack",
     "ui.focus",
     "ui.place",
 ];

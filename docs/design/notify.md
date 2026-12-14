@@ -242,6 +242,24 @@ logs the failed round and retains the ask in the inbox. `vega notify list` shows
 worker outcome, also available as `delivery` in JSON. Broker workers import and publish these outcomes
 with the existing receipt ledger. A deferred round is recorded separately from a failed delivery.
 
+The built-in herdr-app adapter can deliver through the opt-in read-model mod
+(vega-105f.33). Only an explicit fresh toast-reader lease offers that capability;
+ordinary API demand does not. A bounded sibling projection carries expiring
+rows, and `ui.toast` returns delivered only after the mod calls the app's native
+toast API and acknowledges the ID. The registry waits at most 4 s inside this
+channel's 5 s total deadline. A closed app, expired reader, full queue, file
+error or missing acknowledgement is unavailable, so routing considers fallback.
+A lease left by a closed app never counts as delivery on its own.
+
+The mod durably reserves each ID before display and retries acknowledgement
+without redisplaying, including across app restarts. A crash after reservation
+can lose the display and cause fallback; a lost acknowledgement after display
+can show both the toast and a fallback channel. A toast acknowledgement confirms
+only the native toast call, never a human read or an ask acknowledgement.
+See [the toast projection protocol](vegad-api.md#built-in-toast-projection-vega-105f33).
+The shared `vega.read-model` setting remains false by default and independent
+of `api.ui`; with it off the built-in adapter offers no new toast reader.
+
 `vega mux next` sends a best-effort toast through the same bounded call after focusing a waiter.
 An unavailable toast does not fail the focus command.
 

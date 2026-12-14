@@ -69,7 +69,7 @@ serves the old and the new number for one release.
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
 | Machines | `machines.get` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
-| UI | `ui.register`, `ui.event`, and events to the UI (below) | the `Ui` trait in the CLI |
+| UI | `ui.register`, `ui.event`, `ui.toast.ack`, and events to the UI (below) | the `Ui` trait in the CLI |
 
 Board, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
 needs them.
@@ -93,7 +93,7 @@ Today the CLI detects one app and calls it. With several UIs the direction turns
 
 herdr-app cannot be changed in one step. Until its mods hold a connection, vegad carries a built-in
 herdr-app adapter: the code of `crates/vega-herdr/src/ui/herdr_app.rs`, registered inside vegad as a UI with
-`place` and `focus`. It moves out when the mods register themselves.
+`place` and `focus`, plus leased projection toasts below. It moves out when the mods register themselves.
 
 Placement needs one rule that stays true: a terminal exists in the mux first and gets a place afterwards.
 A host with no UI still spawns.
@@ -298,7 +298,7 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   Focus/place select the latest human timestamp; ties select the most recent registration. Toast fans
   out to all capable UIs and succeeds if at least one acknowledges. Nothing writes `human_at` to beats.
 - The built-in herdr-app adapter is the registry's fallback UI for focus/place, with no human timestamp
-  and no toast capability. A connected capable UI wins ties over it. The adapter detects reachability
+  and the leased toast projection described below. A connected capable UI wins focus/place ties over it. The adapter detects reachability
   on each request using the existing `ui::detect` rules, excluding the offline inherited-space case.
   Its blocking work runs in one bounded worker slot on the API runtime; no app I/O runs on relay loops.
   Spaces are read and interpreted through this same adapter and `vega-herdr::ui::herdr_app` on Unix and
@@ -344,7 +344,7 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   the background and retains its last good cache on failure.
 - Workers sleep with no demand: no source calls, model builds, publications or
   writes. Demand is an open attention/notes watch, a read in the last 30 s, or
-  `ui.want {ttl_s, projects?, client?}`. Leases last at most 300 s; zero revokes
+  `ui.want {ttl_s, projects?, client?, toast?}`. Leases last at most 300 s; zero revokes
   that client's lease. Omitted projects means no per-project source work.
 - With demand, fast sources are sampled at most every 2 s. A separate worker
   refreshes each requested host-wide source at most once per 60 s. Per-project
@@ -385,7 +385,7 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   commands. The inventory path comes from its existing startup call, including
   XDG overrides. The lease reply can also supply the projection path after a
   daemon restart. Data reads start no processes; lease renewals are the explicit
-  one-minute exception.
+  one-minute exception. Showing projected toasts also starts a bounded acknowledgement call.
 
 Project quota, CI and bead counts are local observations. For a project seen only
 on a remote host these fields are null, with `local: false`, rather than the
@@ -399,6 +399,58 @@ Overview's asks, CI, quota and bead counts against the old views. Check that the
 only one ui.want renewal per minute. A stale or
 missing projection must show unavailable/unknown and recover when fresh. Toggle
 false and restart to check the old path. This switch is independent of `api.ui`.
+
+### Built-in toast projection (vega-105f.33)
+
+The status mod advertises `toast: true` on its existing `ui.want` lease only
+when `vega.read-model` is true. Project windows leave it false. Ordinary cached
+reads, watches and data-only leases do not advertise toast. Expiry or revocation
+removes the capability, even if other read-model demand remains. A stopped app
+can leave its 120 s lease behind; that lease permits an attempt, never delivery
+without acknowledgement. With the setting off, no new toast lease, toast file
+reads, toast timers or acknowledgements start. Existing leases expire normally.
+
+Pending toasts use the small sibling `ui/toasts.json`, schema 1 with a `toasts`
+array. Each row has `id`, `title`, `text`, `class` and `expires_at_ms`. IDs are
+unique across daemon restarts. Class is info, success, warning or error; title
+is at most 256 bytes and text at most 4096 bytes. The queue holds at most 32
+rows; a full queue is unavailable instead of evicting an undelivered row. It is
+memory-only and a daemon restart abandons pending requests. Rows expire after
+4 s, including time spent publishing, and are removed after acknowledgement or
+expiry. Expired rows in a file left by a crash are ignored by the mod.
+
+This sibling keeps the full state revision and 2 s material snapshot cadence
+independent of toast arrivals. It is atomically replaced only on a queue change:
+no writes while idle, no periodic timestamp writes, no replacement for duplicate
+or unknown acknowledgements. File work runs in blocking API tasks, off the relay
+loops. Expiry owns its cleanup even if the requesting connection goes away.
+
+Only the status mod consumes the sibling, from async tasks on folder wakes and
+a 1 s recovery timer. No parsing or file I/O runs in render. No acknowledgement
+process starts for an empty queue. A batch uses
+`vega api call ui.toast.ack '{"ids":["<id>"]}'` with a 2 s mod timeout; at most
+32 IDs fit one batch. The method is independent of socket UI registration and
+is idempotent. It removes live rows and completes their pending requests.
+Unknown, expired or already acknowledged IDs do not claim delivery.
+
+The app's `localStorage` ledger reserves an ID and awaits `flush()` before the
+native `herdr.notify` call. After the call it records shown and flushes again,
+then acknowledges. Projection rewrites and app restarts retry acknowledgements
+for shown IDs without showing again. Reserved IDs are never shown again or
+acknowledged as shown. The ledger prunes expired IDs and holds at most 256 live
+IDs; at capacity the reader skips new rows until space expires, rather than
+forgetting IDs that could replay. A crash between reservation and display can
+lose a toast; it receives no acknowledgement and notify can use fallback.
+
+Decision: `ui.toast` succeeds only after an acknowledgement, within the existing
+4 s registry deadline and the notify channel's 5 s total budget. A fresh lease,
+queue write or late acknowledgement is insufficient. The projection participates
+in fanout alongside registered socket UIs; one successful UI is sufficient.
+Missing, expired, overloaded, unwritable or unacknowledged projection delivery
+returns `ui_unavailable`. A lost acknowledgement after a visible toast can cause
+fallback to another channel. This is deliberate: the receipt confirms the app
+accepted the native toast call, not that the human read it. There is no human
+input event or notify-ask acknowledgement in this protocol.
 
 ### Steady-state cost
 
@@ -419,6 +471,10 @@ the commands' own internal work are outside these steady-state direct-child coun
 
 For unchanged material data there are zero state.json replacements per minute
 after the first snapshot, and twelve small heartbeat replacements per minute.
+The toast sibling adds zero idle writes and zero idle processes; its enabled
+status reader reads the small sibling once per second for missed-wake recovery.
+Toast arrivals and successful acknowledgements each cause a material sibling
+replacement, and acknowledgement batches add one short CLI process per batch.
 Actual material changes can cause at most thirty snapshot replacements per minute.
 A simulated minute without demand asserts zero source calls, builds, publications
 and writes; another asserts one initial snapshot and twelve heartbeats for an

@@ -19,11 +19,12 @@ Pane/bead closure resolves asks on the origin's next metadata refresh.
 
 vegad delivers on the host with the newest human input; failed or suppressed sends retry.
 Without config, UI is primary and ntfy is fallback. `ui` calls vegad's registered toast UIs within 5s,
-independently of api.ui; `toast` remains a config alias. No registered UI means unavailable.
+independently of api.ui; `toast` remains a config alias. No registered UI or fresh projection reader means unavailable.
 With notify.toml, info uses UI then ntfy; action uses UI + desktop then ntfy if both fail.
 Urgent uses UI + desktop + ntfy at once. `channels` fan out; `fallback` runs if no primary delivers.
 Suppression, host ownership and quiet hours still apply. Config controls routes and project reminders.
-No real UI registers toast yet, and ntfy is unbuilt. A failed route stays in the inbox;
+The herdr-app read-model mod offers toast with a fresh lease and display acknowledgement.
+ntfy is unbuilt. A failed route stays in the inbox;
 `vega notify list` shows its recorded `no channel available` outcome.
 Action escalates to configured phone channels at 15m and reminds once at 1h; urgent reminds at 15m.
 Quiet hours 22:30–07:30 defer phone sends, except PagerDuty high. Ack stops both later steps.

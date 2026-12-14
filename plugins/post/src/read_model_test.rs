@@ -458,3 +458,20 @@ fn freshness_and_countdowns_do_not_change_material_revision() {
     assert_eq!(revision(&first), revision(&next));
     assert_ne!(revision(&first), revision(&json!({"value":2})));
 }
+
+#[test]
+fn only_explicit_fresh_toast_leases_offer_toast() {
+    let mut demand = Demand::default();
+    demand.read(0, "attention.get", &json!({}));
+    demand.watch(1, "attention.watch", &json!({}));
+    demand.want(0, &json!({"client":"overview","ttl_s":300})).unwrap();
+    assert!(!demand.toast_reader(0));
+    assert!(demand.want(0, &json!({"ttl_s":120,"toast":"yes"})).is_err());
+    demand.want(0, &json!({"client":"status","ttl_s":1,"toast":true})).unwrap();
+    assert!(demand.toast_reader(999));
+    assert!(!demand.toast_reader(1000));
+    assert!(demand.active(1000).is_some(), "other data demand stays active");
+    demand.want(1000, &json!({"client":"status","ttl_s":1,"toast":true})).unwrap();
+    demand.want(1001, &json!({"client":"status","ttl_s":0})).unwrap();
+    assert!(!demand.toast_reader(1001));
+}

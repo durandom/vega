@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-function load(name, {allowFocus=false,crlf=false,consoleKind=null,readModel=false}={}) {
-  const state = new Map(), storage = new Map(), calls = [], tasks = [], commands = [];
+function load(name, {allowFocus=false,crlf=false,consoleKind=null,readModel=false,persistedStorage=null}={}) {
+  const state = new Map(), storage = persistedStorage ?? new Map(), calls = [], tasks = [], commands = [];
   const files = new Map(), fsCalls = [];
   const fakeFs = {
     mkdir: async p => { fsCalls.push(['mkdir', p]); },
@@ -43,7 +43,7 @@ function load(name, {allowFocus=false,crlf=false,consoleKind=null,readModel=fals
     nextCommand:()=>{background=true;return new Promise(r=>commands.push(r));},watchFolder:()=>new Promise(()=>{}),
     exec:async (...a)=>{calls.push(['exec',...a]);return {code:0,stdout:'{}'};},
     startTerminals:()=>{}, refreshTerminals:async()=>{}, inventoryReady:()=>true, terminalsSignature:()=>null, checking:()=>false, appHome:()=>'/scratch/app-home', fs: fakeFs,
-    localStorage:{getItem:k=>storage.get(k)??null,removeItem:k=>storage.delete(k),setItem:(k,v)=>storage.set(k,v)},Date,Map,Set,JSON};
+    localStorage:{getItem:k=>storage.get(k)??null,removeItem:k=>storage.delete(k),setItem:(k,v)=>storage.set(k,v),flush:async()=>{}},Date,Map,Set,JSON};
   let code=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/main.js`,import.meta.url),'utf8');
   if (crlf) code=code.replace(/\r?\n/g,'\r\n');
   code=code.replace(/^import .*;\r?\n/gm,'').replace('export default class','globalThis.Mod = class');
@@ -3918,4 +3918,85 @@ test('projected badge heartbeat renewal avoids shared writes and an outage clear
   snapshot.at_ms=Date.now()-20000;projectionFiles(h,file,snapshot);
   await h.api.refreshReadModel(h.cx);h.mod.applyReadModel(h.cx);
   assert.equal(h.state.get('vega.badges').length,0);
+});
+
+async function toastReader({enabled=true, persistedStorage=null, consumer=true}={}) {
+  const h=load('vega',{readModel:enabled,persistedStorage});
+  h.state.set('vega.mux.inventory.v1',{stream:'/scratch/state/vega/mux/inventory.json'});
+  h.api.startReadModel(h.cx,null,()=>[],consumer);
+  await h.flush();
+  h.calls.length=0;
+  return h;
+}
+const projectedToast = (id,extra={}) => ({id,title:'vega',text:'Please review',class:'warning',expires_at_ms:Date.now()+4000,...extra});
+const setToasts = (h,rows) => h.files.set('/scratch/state/vega/ui/toasts.json',JSON.stringify({schema:1,toasts:rows}));
+const toastAcks = h => h.calls.filter(c=>c[0]==='exec'&&c[2][2]==='ui.toast.ack');
+
+test('projected toast is durable before display, shown once and acknowledged on every retry',async()=>{
+  const h=await toastReader(), row=projectedToast('first');
+  let flushed=0;
+  h.api.localStorage.flush=async()=>{flushed++;};
+  h.api.notify=n=>{
+    assert(flushed>=1,'reserve must reach disk before showing');
+    const entry=JSON.parse(h.storage.get('vega.toasts.seen.v1')).first;
+    assert.equal(entry.shown,false);
+    h.calls.push(['toast',n]);
+  };
+  setToasts(h,[row]);
+  await Promise.all([h.api.refreshToasts(),h.api.refreshToasts()]);
+  assert.equal(h.calls.filter(c=>c[0]==='toast').length,1);
+  assert.equal(flushed,2);
+  assert.deepEqual({...h.calls.find(c=>c[0]==='toast')[1]},{title:'vega',body:'Please review',level:'warning'});
+  assert.equal(toastAcks(h).length,1);
+  assert.deepEqual(JSON.parse(toastAcks(h)[0][2][3]),{ids:['first']});
+  assert.equal(toastAcks(h)[0][3].timeout,2000);
+  // An unchanged or rewritten projection retries ack, never display.
+  h.api.exec=async(...args)=>{h.calls.push(['exec',...args]);throw Error('offline');};
+  await h.api.refreshToasts();
+  setToasts(h,[row]);
+  await h.api.refreshToasts();
+  assert.equal(h.calls.filter(c=>c[0]==='toast').length,1);
+  assert.equal(toastAcks(h).length,3);
+  const restart=await toastReader({persistedStorage:h.storage});
+  setToasts(restart,[row]);await restart.api.refreshToasts();
+  assert.equal(restart.calls.filter(c=>c[0]==='toast').length,0);
+  assert.equal(toastAcks(restart).length,1);
+});
+
+test('toast reader stays off without switch or consumer and rejects expired or oversized queues',async()=>{
+  for(const options of [{enabled:false},{consumer:false}]) {
+    const h=await toastReader(options);setToasts(h,[projectedToast('off')]);
+    await h.api.refreshToasts();assert.equal(h.calls.length,0);
+    assert.equal(h.storage.size,0);
+  }
+  const h=await toastReader();
+  setToasts(h,[projectedToast('expired',{expires_at_ms:Date.now()-1}),projectedToast('invalid',{class:'invalid'})]);
+  await h.api.refreshToasts();assert.equal(h.calls.length,0);
+  setToasts(h,Array.from({length:33},(_,i)=>projectedToast(String(i))));
+  await h.api.refreshToasts();assert.equal(h.calls.length,0);
+  assert.equal(h.storage.size,0);
+});
+
+test('reserved toast survives a crash window without replay or false acknowledgement',async()=>{
+  const h=await toastReader(), row=projectedToast('reserved');
+  setToasts(h,[row]);
+  h.api.localStorage.flush=async()=>{throw Error('disk write interrupted');};
+  await h.api.refreshToasts();
+  assert.equal(h.calls.length,0);
+  const restart=await toastReader({persistedStorage:h.storage});
+  setToasts(restart,[row]);await restart.api.refreshToasts();
+  assert.equal(restart.calls.length,0);
+});
+
+test('toast ledger is bounded without evicting live IDs and missed wakes have a recovery timer',async()=>{
+  const h=await toastReader(), until=Date.now()+4000;
+  h.storage.set('vega.toasts.seen.v1',JSON.stringify(Object.fromEntries(Array.from({length:256},(_,i)=>['id'+i,{expires:until,shown:true}]))));
+  setToasts(h,[projectedToast('overflow')]);await h.api.refreshToasts();
+  assert.equal(h.calls.length,0);
+  h.storage.set('vega.toasts.seen.v1',JSON.stringify({old:{expires:0,shown:true}}));
+  for(const [ms,tick] of h.timers) if(ms===1000) tick(h.cx);
+  await h.flush();
+  assert.equal(h.calls.filter(c=>c[0]==='toast').length,1);
+  assert.equal(toastAcks(h).length,1);
+  assert.deepEqual(Object.keys(JSON.parse(h.storage.get('vega.toasts.seen.v1'))),['overflow']);
 });
