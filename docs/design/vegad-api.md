@@ -450,7 +450,9 @@ runtime probe, terminal input or live app operation was used.
 - The persistent shared mod setting `vega.read-model: true` enables the status
   line and project Overview at the next app start. Missing/false keeps their old
   commands. Rollback: false, then restart the app. No live reload is needed or
-  performed. Legacy starter and dismiss jobs stay in the old path. The opt-in
+  performed. The legacy dismiss timer stays only in the old path. The opt-in
+  path reports viewed waiters and vegad reconciles them as described below. The
+  vegad starter code is unchanged by this step. The opt-in
   reader requires an already running vegad. Other tabs and actions retain their
   commands. The inventory path comes from its existing startup call, including
   XDG overrides. The lease reply can also supply the projection path after a
@@ -591,8 +593,54 @@ host are unchanged after install, then check health after the next planned login
 4. **Read model for mods.** `attention.*`, `machines.get`, `project.overview`, and the projection file if
    mods cannot hold a connection. Mods switch one at a time behind a mod setting, the status line first.
    The switch takes effect at the next app start.
-5. **Jobs back to vegad.** The dismiss timer of the sidebar and the remote vegad start move out of the mods.
-   Needs vega-105f.14.
+5. **Jobs back to vegad.** Waiting reconciliation moves behind read-model demand
+   (vega-105f.26). With `vega.read-model` false, the sidebar keeps its existing
+   1 s dismiss timer; without read/watch/lease demand, vegad does no reconcile.
+   With the setting true, the mod removes that timer. The existing navigation
+   loop samples focus in memory every 300 ms, shared across sidebar copies, and
+   reports `ui.event {event:"viewed", terminal, at}` once per projected waiting
+   episode when its terminal is focused. No turn/seen/dismiss decision stays in
+   that mod path. Missing focus notifications in the checked mod API require
+   this cheap sample; it starts a process only for a new focused waiter, rather
+   than per sample. Report failures leave the explicit dismiss action available.
+   `viewed` accepts registered UIs and one-shot API callers. It requires existing
+   read-model demand and cannot create or renew demand. `at` is Unix milliseconds;
+   events older than 15 s are ignored and more than 30 s ahead are rejected.
+   The pending focus facts are bounded to 128 terminals and consumed at the next
+   fast sample. They are separate from `human` and do not update human activity.
+
+   vegad uses its existing published inventory (agent turn and `herdr.seen`,
+   excluding `vega.window` terminals) and fresh attention rows. It captures the
+   initial seen value and initial turn per project/parent-host/waiting-pane
+   episode. Only `silent` and `asking` qualify. A seen value at least as new as
+   the initial turn becomes viewed if it increased since the first sample, or
+   if a UI reported focus and seen covers the current turn. A later turn beyond
+   that viewed value schedules one dismiss. Unseen output, viewing alone, live
+   input dialogs, stale badges, and missing inventory cannot dismiss. The fast
+   read-model worker decides; the existing slow worker performs queued actions
+   outside API and projection I/O. Both workers sleep without demand. Episodes
+   disappear with their source waiter, and demand expiration drops pending work.
+   A failed action stays visible for explicit retry. Successful actions disappear
+   from the projection while the source badge catches up.
+   Projected rows ignore legacy UI cleared flags, which otherwise outlive the
+   disabled timer and could hide a new episode. Explicit dismiss still uses its
+   existing action command; projected visibility follows the next source update.
+
+   A local action resolves the same parent record and calls the same
+   `state::dismiss` as `vega mux dismiss`: silence is removed, the last brief is
+   answered, and done/park records stay. Legacy and daemon dismissals of the same
+   episode are idempotent. Mirrored rows retain the existing bounded remote
+   `vega mux dismiss` primitive through `Mux::exec` on the parent record's host;
+   it runs only for an actual dismissal, never on a background poll. No new
+   always-on process or inventory producer is added.
+
+   `focused()` also changes for programmatic `pane.focus` commands. `viewed` is
+   no proof of human input; that is the behavior of the old reconcile and stays.
+   Future UIs supply their own focus facts through this event.
+
+   Removing the local and remote vegad starters from the mod is deferred to
+   vega-105f.35. Precondition: login service verified on every host, including a
+   real login. The starter code remains untouched until that follow-up.
 6. **Human input.** vegad persists `ui.event` human reports into `human_at` (vega-105f.27).
    Automatic herdr-app reporting remains blocked on a trustworthy keyboard input hook or a validated
    OS input source; the current mod API supplies neither app-wide keyboard events nor a timestamp.

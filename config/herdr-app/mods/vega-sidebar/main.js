@@ -261,6 +261,9 @@ const LABEL_VIEW = "label:";
 // vega mod qualifies remote panes as hc:<machine>/<pane>, the machine's records say hc:<pane>.
 const dismissArgs = (row, pane) => ["mux", "dismiss", row?.machine ? pane.replace(`hc:${row.machine}/`, "hc:") : pane];
 const waitingKey = (row, w) => JSON.stringify([row.project, row.machine || "", w.pane]);
+// Projected rows are already reconciled by vegad. Legacy UI flags can outlive
+// their old timer, so they must never hide a new projected episode.
+const waitingEpisode = (row, w, state = shared("vega.waiting-state")) => readModelEnabled() && row.read_model ? null : state?.[waitingKey(row, w)];
 // The active view lives in shared state: localStorage is per mod copy, so the filter popup
 // could not reach the sidebar through it. The sidebar copies it to its own localStorage to
 // keep it across restarts; shared state is empty after a restart, so that copy is the fallback.
@@ -283,7 +286,7 @@ function duration(ms) {
 // Shared by all copies on herdr-app 0.1.14+. Overlays do not participate.
 const navigation = { agents: [], spaces: [], panes: new Map(), commands: new Map(), sampled: null, polled: 0,
   // When each agent was last focused (ms); the main copy keeps both in localStorage across restarts.
-  seen: new Map(), dirty: false };
+  seen: new Map(), dirty: false, viewed: new Set() };
 const SWITCHER_ROWS = 10;
 function restoreAgentHistory() {
   if (navigation.agents.length) return;
@@ -504,7 +507,7 @@ export default class Agents extends View {
     if (props()?.spaceMenu || props()?.agentMenu) return;
     restoreAgentHistory();
     this.startNavigation(cx);
-    cx.timer.every(1000, cx => this.reconcileWaiting(cx));
+    if (!readModelEnabled()) cx.timer.every(1000, cx => this.reconcileWaiting(cx));
     this.preferences = { projects: {}, views: {} };
     this.activeView = activeView();
     cx.spawn(cx => this.refreshPreferences(cx));
@@ -553,6 +556,7 @@ export default class Agents extends View {
           navigation.polled = now;
           sampleFocus();
           saveAgentHistory();
+          if (readModelEnabled()) this.reportWaitingViewed(cx);
         }
         await cx.sleep(300);
       }
@@ -925,7 +929,7 @@ export default class Agents extends View {
     this.dismissBusy.add(w.pane); this.dismissResults.delete(w.pane); cx.notify();
     try {
       const r = await inCheckout(row?.machine || null, row?.checkout || "/", "vega", dismissArgs(row, w.pane));
-      if (r.code === 0) {
+      if (r.code === 0 && (!readModelEnabled() || !row.read_model)) {
         const state = shared("vega.waiting-state") ?? {};
         const key = waitingKey(row, w);
         state[key] = { ...(state[key] ?? {}), cleared: true };
@@ -935,6 +939,28 @@ export default class Agents extends View {
         : (r.stderr || r.stdout || `Failed (${r.code})`).trim().split("\n")[0]);
     } catch (e) { this.dismissResults.set(w.pane, String(e)); }
     finally { this.dismissBusy.delete(w.pane); cx.notify(); }
+  }
+
+  // Reuse navigation's cheap in-memory focus sample. Report the UI fact once
+  // per projected waiting episode across copies; vegad makes every decision.
+  reportWaitingViewed(cx) {
+    const active = new Set(), reports = navigation.viewed;
+    const terminal = focused()?.terminal;
+    const send = [];
+    for (const row of shared("vega.badges") ?? []) {
+      if (!row.read_model) continue;
+      for (const w of row.waiting_panes ?? []) {
+        const key = waitingKey(row, w); active.add(key);
+        if (terminal !== w.pane.replace(/^hc:/, "") || reports.has(key)) continue;
+        reports.add(key);
+        send.push(terminal);
+      }
+    }
+    for (const key of reports) if (!active.has(key)) reports.delete(key);
+    for (const terminal of new Set(send)) cx.spawn(async () => {
+      try { await exec("vega", ["api", "call", "ui.event", JSON.stringify({event: "viewed", terminal, at: Date.now()})], {timeout: 2000}); }
+      catch (_) { /* Like legacy dismiss, a failed report needs an explicit action. */ }
+    });
   }
 
   // Shared episodes prevent multiple sidebar copies from dismissing the same viewed turn.
@@ -986,7 +1012,7 @@ export default class Agents extends View {
     const age = at => at ? duration(Date.now() - at) : null;
     return JSON.stringify([
       (row.waiting_panes ?? []).map(w => [w.pane, age(all.get(w.pane.replace(/^hc:/, ""))?.status_ms
-        || shared("vega.waiting-state")?.[waitingKey(row, w)]?.since)]),
+        || waitingEpisode(row, w)?.since)]),
       (row.decision_texts ?? []).map(d => [d.id, age(d.created * 1000)]),
       (Array.isArray(this.notes) ? this.notes : []).filter(n => n.unread).map(n => [n.host, n.id, age(n.id)]),
     ]);
@@ -1015,7 +1041,7 @@ export default class Agents extends View {
         .when(Boolean(done), el => el.child(button(`${id}-done`, doneLabel, done, doneTip))));
     const waiting = (row.waiting_panes ?? []).map(w => {
       const term = visibleTerminals().find(x => x.address === w.pane.replace(/^hc:/, ""));
-      const episode = shared("vega.waiting-state")?.[waitingKey(row, w)];
+      const episode = waitingEpisode(row, w);
       return item(`attention-wait-${w.pane}`, `${w.name || w.pane} · waiting · ${since(term?.status_ms || episode?.since)}`,
         [w.title || w.attention, w.pane, this.dismissResults.get(w.pane)].filter(Boolean).join(" · "),
         () => run("pane.focus", { terminal: w.pane.replace(/^hc:/, "") }),
@@ -2279,7 +2305,7 @@ export default class Agents extends View {
     const row = (shared("vega.badges") ?? []).find(r => r.project === project &&
       (r.machine || "") === machine && (r.read_model || Date.now()/1000-r.at <= 60));
     if (!row) return;
-    const waiting_panes = (row.waiting_panes ?? []).filter(w => !shared("vega.waiting-state")?.[waitingKey(row, w)]?.cleared);
+    const waiting_panes = (row.waiting_panes ?? []).filter(w => !waitingEpisode(row, w)?.cleared);
     return { ...row, waiting_panes, waiting: waiting_panes.length };
   }
 
@@ -2316,7 +2342,7 @@ export default class Agents extends View {
     ];
     const waiting = waitingRows ?? (shared("vega.badges") ?? []).flatMap(row => (row.read_model || Date.now()/1000-row.at <= 60)
       ? (row.waiting_panes ?? []).filter(w => w.pane.replace(/^hc:/, "") === address
-        && !shared("vega.waiting-state")?.[waitingKey(row, w)]?.cleared) : []);
+        && !waitingEpisode(row, w)?.cleared) : []);
     return h_flex().gap(4).flex_none()
       .when(waiting.length > 0, el => el.child(div().id(`vega-${address}-waiting`).text_size(11).text_color(this.colors().waiting)
         .tooltip(waiting.map(w => w.title || w.attention || "Waiting on you").join(" · ")).child(labels["vega.waiting"]?.trim() || "✋")))
@@ -2459,11 +2485,11 @@ export default class Agents extends View {
     const rowStatus = a => kids.has(a.address) ? kidStatus(a, model.listed) : this.topStatus(a);
     const waitingState = shared("vega.waiting-state");
     const waitingAddresses = model.waitingAddresses = new Set(badges.flatMap(r => (r.read_model || now / 1000 - r.at <= 60)
-      ? (r.waiting_panes ?? []).filter(w => !waitingState?.[waitingKey(r, w)]?.cleared).map(w => w.pane.replace(/^hc:/, "")) : []));
+      ? (r.waiting_panes ?? []).filter(w => !waitingEpisode(r, w, waitingState)?.cleared).map(w => w.pane.replace(/^hc:/, "")) : []));
     model.waitingByAddress = new Map();
     for (const row of badges) {
       if (!row.read_model && now / 1000 - row.at > 60) continue;
-      for (const w of (row.waiting_panes ?? []).filter(w => !waitingState?.[waitingKey(row, w)]?.cleared)) {
+      for (const w of (row.waiting_panes ?? []).filter(w => !waitingEpisode(row, w, waitingState)?.cleared)) {
         const pane = w.pane.replace(/^hc:/, "");
         const open = model.waitingByAddress.get(pane);
         if (open) open.push(w); else model.waitingByAddress.set(pane, [w]);
