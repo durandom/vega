@@ -253,9 +253,12 @@ regular files and the literal target for links. `scripts/install-cli.sh` writes
 it atomically after portable files and `install.json` are installed, before
 health checks. It needs no previous receipt. `mise run install` appends the
 workstation wrapper/config and located VS Code extension files after its
-ancillary steps. Python 3.9+ writes the receipt; Python is also the service
-backend's runtime. The old `install.json` format and all public paths stay as
-before. No resolver, cleanup or retirement reads this receipt.
+ancillary steps. The optional writer uses Python 3.9+ and its built-in hashlib;
+it needs no external hash tool. `scripts/install-receipt.sh` prints one stderr
+note and continues if Python is absent or the writer fails (including an
+unwritable state directory). Receipt failures never change the install status.
+The old `install.json` format and all public paths stay as before. No resolver,
+cleanup or retirement reads this receipt.
 
 The receipt covers direct binaries (including optional Cargo packages), shims,
 activation, git hooks, direnv, lanista seats, skill links/forwarders and the local Claude

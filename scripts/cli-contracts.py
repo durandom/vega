@@ -3,7 +3,6 @@
 import argparse
 import difflib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -32,6 +31,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--bin-dir", type=Path, help="use already built binaries (default: build debug workspace)")
+    parser.add_argument("--fixtures-dir", type=Path, default=FIXTURES, help="fixture directory (also used for isolated drift tests)")
     args = parser.parse_args()
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version=1"], cwd=ROOT))
     names = sorted(t["name"] for p in metadata["packages"] for t in p["targets"]
@@ -74,7 +74,7 @@ def main():
                         "argv": flags, "status": result.returncode,
                         "stdout": normalize(result.stdout.decode("utf-8"), replacements),
                         "stderr": normalize(result.stderr.decode("utf-8"), replacements)}
-            filename = FIXTURES / (name.replace(" ", "-") + ".json")
+            filename = args.fixtures_dir / (name.replace(" ", "-") + ".json")
             expected_files.add(filename.name)
             actual = json.dumps(records, indent=2, ensure_ascii=False) + "\n"
             if args.refresh:
@@ -86,7 +86,7 @@ def main():
                     failed = True
                     sys.stderr.writelines(difflib.unified_diff(previous.splitlines(True), actual.splitlines(True),
                                                              fromfile=str(filename), tofile="observed"))
-        stale = {p.name for p in FIXTURES.glob("*.json")} - expected_files
+        stale = {p.name for p in args.fixtures_dir.glob("*.json")} - expected_files
         if stale:
             raise SystemExit("Remove retired fixtures explicitly: " + ", ".join(sorted(stale)))
     if failed:
