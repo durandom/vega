@@ -176,8 +176,12 @@ fn report() -> Report {
     let delivery = spawn(delivery);
     let mux = spawn(|| {
         vega_herdr::mux::current()
-            .and_then(|m| m.list_within(BUDGET))
-            .map(|ts| format!("terminal.list answered ({} terminals)", ts.len()))
+            .and_then(|m| m.list_within(BUDGET).map(|ts| (m.backend(), ts.len())))
+            .map(|(backend, count)| if backend == vega_herdr::mux::Backend::Hc {
+                format!("terminal.list answered ({count} terminals)")
+            } else {
+                format!("{backend} server inventory answered ({count} terminals)")
+            })
             .map_err(|e| format!("mux read failed ({})", e.code))
     });
     let status = receive(status, deadline);

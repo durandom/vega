@@ -16,3 +16,15 @@ Examples:
 Paused recipients still receive stored mail. The result shows `paused until <time>`;
 one pointer covers the queue when the deadline ends or the recipient resumes.
 Urgent `--now` or standalone `stop` and recorded parent mail break through.
+
+Rex addresses: rex:block:<uuid> or rex:<machine>/block:<uuid>.
+The full block ID and backend prefix are retained in mail routes. The machine is
+the registry host; --host cannot remap a qualified address. Hosts can exchange
+mail through the broker even though Rex terminal operations are owner-local.
+
+On Rex all mail waits for `vega post inbox`. This includes --now, standalone stop,
+parent mail and done reports. No automatic pointer is typed: Rex lacks guarded
+idle send, and a screen read cannot protect a draft against a concurrent writer.
+Unknown status and read timeouts keep mail pending; only confirmed closure bounces.
+Notifications use the vegad UI path when a UI is available. For explicit terminal
+input, use `vega mux send <target> --now "<text>"` on the owning host.

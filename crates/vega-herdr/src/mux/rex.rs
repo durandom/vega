@@ -25,7 +25,7 @@ fn unsupported(message: &str) -> Failure {
     Failure::new(
         "rex_unsupported",
         message,
-        "use an operation supported by the selected mux",
+        "use direct vega mux spawn or vega mux run without --keep; use vega mux send --now for explicit input; read mail with vega post inbox",
     )
 }
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, Failure> {
@@ -44,7 +44,7 @@ fn local(machine: Option<&str>) -> Result<(), Failure> {
         return Err(Failure::new(
             "mux_unavailable",
             "Rex operations must run on the owning host",
-            "route the operation through the owner's vegad",
+            "run the command on the owning host; mail can still use vega post send --host <host>",
         ));
     }
     Ok(())
@@ -380,6 +380,8 @@ impl Mux for Rex {
             status: StatusCapability::Reported,
             atomic_idle_send: false,
             merged_inventory: false,
+            first_turn_wait: false,
+            shell_recovery: false,
         }
     }
     fn own(&self) -> Result<Option<TerminalId>, Failure> {

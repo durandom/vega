@@ -286,7 +286,7 @@ fn my_pane_with(
     if let Some(p) = pane.filter(|p| !p.is_empty()) {
         return Ok(p);
     }
-    me().map(|m| m.address()).map_err(|f| match f.code.as_str() {
+    me().map(|m| m.record_address()).map_err(|f| match f.code.as_str() {
         "not_in_terminal" => Failure::new(
             &f.code,
             format!("no pane to mail: {}", f.message),

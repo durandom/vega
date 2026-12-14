@@ -85,13 +85,16 @@ impl Session {
             Place::Background => json!({"kind":"background"}),
         };
         let mut hint = hint;
-        hint["parent"] = caller.map(TerminalId::address).into();
-        if let Err(f) = self.call("ui.place", json!({"terminal":id.address(), "hint":hint})) {
+        hint["parent"] = caller.map(TerminalId::record_address).into();
+        if let Err(f) = self.call(
+            "ui.place",
+            json!({"terminal":id.record_address(), "hint":hint}),
+        ) {
             // A lost reply can follow a completed mutation. Do not replay it
             // against another UI and accidentally create a second space.
             eprintln!(
                 "warning: terminal {} placement was not confirmed ({}: {})",
-                id.address(),
+                id.record_address(),
                 f.code,
                 f.message
             );
@@ -101,7 +104,7 @@ impl Session {
 
 pub fn focus(id: &TerminalId) -> Result<(), Failure> {
     if let Some(mut session) = connect() {
-        match session.call("ui.focus", json!({"terminal": id.address()})) {
+        match session.call("ui.focus", json!({"terminal": id.record_address()})) {
             Ok(_) => return Ok(()),
             Err(f) if f.code == "api_unavailable" => {
                 eprintln!(

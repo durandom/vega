@@ -238,7 +238,7 @@ pub fn spawn(
     let mut ui_api = ui::api::connect();
     // Remote UI placement previously set this before spawn. Keep the terminal
     // across connection loss while its layout is assigned after spawn.
-    if ui_api.is_some() && spec.machine.is_some() {
+    if ui_api.is_some() && spec.machine.is_some() && mux.caps().shell_recovery {
         spec.keep = true;
     }
     let ui = ui_api.is_none().then(|| ui::detect(machine()));
@@ -257,7 +257,7 @@ pub fn spawn(
                 .output();
         }
     }
-    let pane = v.id.address();
+    let pane = v.id.record_address();
     if let Some(api) = &mut ui_api {
         api.place(&v.id, &placement, own.as_ref());
     } else if let Some(ui) = &ui {
@@ -273,7 +273,7 @@ pub fn spawn(
             .as_ref()
             .filter(|_| !no_parent)
             .map(|o| vega_herdr::state::Parent {
-                pane: o.address(),
+                pane: o.record_address(),
                 host: vega_herdr::state::post_host(),
             }),
         mode: mode.as_str().into(),
@@ -287,7 +287,7 @@ pub fn spawn(
         bead: policy.and_then(|p| p.bead.clone()),
         ..Default::default()
     });
-    record.pane = pane.clone();
+    record.pane = if v.id.backend == mux::Backend::Rex { v.id.on_owner(&vega_herdr::state::post_host()).to_string() } else { pane.clone() };
     record.argv = launch_argv;
     record.env = resume_env;
     record.started_ms = Some(vega_herdr::notes::now_ms());
@@ -304,14 +304,15 @@ pub fn spawn(
         lanes::record_if_uac(
             Path::new(&cwd),
             &env::current_dir().unwrap_or_default(),
-            &parent.address(),
+            &parent.record_address(),
         )?;
     }
     vega_herdr::history::emit(
         "spawn",
-        serde_json::json!({"pane":pane,"backend":"hc","kind":kind,"parent":record.parent,"tier":record.tier,"model":record.model,"cwd":cwd,"brief":prompt,"started":true}),
+        serde_json::json!({"pane":pane,"backend":mux.backend().to_string(),"kind":kind,"parent":record.parent,"tier":record.tier,"model":record.model,"cwd":cwd,"brief":prompt,"started":true}),
     );
-    let undelivered = prompt.filter(|_| v.first_message_sent == Some(false));
+    let undelivered = prompt.filter(|_| v.first_message_sent == Some(false)
+        || (!mux.caps().first_turn_wait && v.first_message_sent.is_none()));
     if let Some(text) = undelivered {
         keep_brief(
             &pane,
@@ -339,15 +340,18 @@ pub fn spawn(
             &hint,
         ));
     }
-    if undelivered.is_some() {
+    if prompt.is_some() && v.first_message_sent == Some(false) {
         return Err(Failure::new("brief_not_delivered", format!("terminal {pane} started, but hc did not deliver its first message"), &format!("inspect `vega mux show {pane}`; after resolving startup, use `vega mux spawn --resume {pane}`")));
     }
     println!(
-        "spawned: {name} ({kind})\npane: {pane}\nbackend: hc\ncwd: {}",
-        cell(&cwd)
+        "spawned: {name} ({kind})\npane: {pane}\nbackend: {}\ncwd: {}",
+        mux.backend(), cell(&cwd)
     );
     if prompt.is_some() {
         println!("prompt: passed to harness at launch; use show to inspect startup");
+        if v.first_message_sent.is_none() {
+            println!("delivery: consumption unknown; brief retained; inspect startup before any explicit send");
+        }
     }
     let ledger = vega_herdr::resets::read().unwrap_or_default();
     // Route facts for the spawned model.

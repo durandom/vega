@@ -64,6 +64,8 @@ mod quiet_attention_test;
 mod quota;
 mod reach;
 #[cfg(test)]
+mod rex_policy_test;
+#[cfg(test)]
 mod registry_read_test;
 mod registry_ttl;
 mod resume;
@@ -1599,7 +1601,7 @@ impl Jobs {
 
     fn snapshot(&mut self, panes: HashMap<String, String>, d: &mut Delivery, sup: &mut Supervisor) {
         let now = vega_herdr::notes::now_ms() as i64;
-        let changed = self.waiting.snapshot_where(&panes, now, terminals::is_hc);
+        let changed = self.waiting.snapshot_where(&panes, now, terminals::is_terminal);
         self.waiting_save(changed);
         if let Ok(mut l) = self.live.lock() {
             l.snapshot(panes.keys().cloned());
@@ -1607,7 +1609,7 @@ impl Jobs {
         // A successful hc snapshot proves closure, including children that
         // disappeared while vegad was down. A source error never gets here.
         for c in st::children().into_iter().filter(|c| {
-            c.machine.is_none() && terminals::is_hc(&c.pane) && !panes.contains_key(&c.pane)
+            c.machine.is_none() && terminals::is_terminal(&c.pane) && !panes.contains_key(&c.pane)
         }) {
             sup.gone(&c.pane);
             st::forget(&c.pane);
@@ -1657,7 +1659,7 @@ impl Jobs {
                     l.panes.remove(&p);
                 }
                 sup.gone(&p);
-                if terminals::is_hc(&p) {
+                if terminals::is_terminal(&p) {
                     st::forget(&p);
                 }
                 if d.gone(&p) {
@@ -2907,7 +2909,7 @@ struct Drafts {
 impl Drafts {
     /// True while the pointer must wait (`hc_holds`).
     fn holds(&mut self, pane: &str) -> bool {
-        terminals::is_hc(pane) && HC_DRAFT_HOLD && self.hc_holds(pane, Instant::now())
+        terminals::is_terminal(pane) && HC_DRAFT_HOLD && self.hc_holds(pane, Instant::now())
     }
 
     /// hc terminal (local `t6` or remote `machine/t6`): hold while the input
@@ -2973,7 +2975,7 @@ fn screen(pane: &str) -> Option<String> {
     if !valid_pane_id(pane) {
         return None;
     }
-    if !terminals::is_hc(pane) {
+    if !terminals::is_terminal(pane) {
         return None;
     }
     let id = vega_herdr::mux::TerminalId::parse(pane)?;
@@ -3074,7 +3076,7 @@ fn attentions(
         entry.1 += 1;
         // hc owns exit notes; working children need no parent attention.
         // Keep reports durable until the parent settles them.
-        if terminals::is_hc(&c.pane) && (alive == Some(false) || status == Some("working")) {
+        if terminals::is_terminal(&c.pane) && (alive == Some(false) || status == Some("working")) {
             continue;
         }
         let done = st::done_of(m, &c.pane).map(|x| x.outcome);
@@ -3686,7 +3688,7 @@ impl Layout {
             // recovery the space folder is not evidence (vega-0h4c.73).
             if id.is_none()
                 && p["launch_shell"] != true
-                && terminals::is_hc(p["pane_id"].as_str().unwrap_or_default())
+                && terminals::is_terminal(p["pane_id"].as_str().unwrap_or_default())
             {
                 if let Some(folder) = p["space_folder"].as_str().filter(|s| !s.is_empty()) {
                     id = resolve(folder);
@@ -3755,7 +3757,7 @@ impl Layout {
     ) -> [String; 2] {
         // An hc terminal names itself. A sentinel spawned from another machine
         // has no spawn record here; its role label and name still say what it is.
-        let hc = self.pane(id).filter(|_| terminals::is_hc(id));
+        let hc = self.pane(id).filter(|_| terminals::is_terminal(id));
         let hc_name = hc
             .and_then(|p| p["name"].as_str())
             .filter(|n| !n.is_empty());
@@ -3784,7 +3786,7 @@ impl Layout {
     fn project_token(&self, id: &str) -> [String; 2] {
         match self
             .pane(id)
-            .filter(|_| terminals::is_hc(id))
+            .filter(|_| terminals::is_terminal(id))
             .and_then(|p| p["project_name"].as_str().or(p["project"].as_str()))
         {
             Some(l) => ["--token".into(), format!("project={l}")],
@@ -3890,7 +3892,7 @@ fn report_metadata(
     let sym = sym.as_ref();
     for c in st::children().into_iter().filter(|c| c.machine.is_none()) {
         sentinels.insert(c.pane.clone(), c.name.clone());
-        if terminals::is_hc(&c.pane)
+        if terminals::is_terminal(&c.pane)
             && (sup.alive(&c.pane) == Some(false) || d.status_of(&c.pane) == "working")
         {
             continue;
@@ -3944,7 +3946,7 @@ fn report_metadata(
                 attention: a.as_str().to_string(),
                 title: title.chars().take(80).collect(),
             });
-            if terminals::is_hc(&c.pane) {
+            if terminals::is_terminal(&c.pane) {
                 args.extend([
                     "--token".into(),
                     format!("waiting={}", sym.icon(&vega_herdr::theme::WAITING)),
@@ -4070,7 +4072,7 @@ fn report_metadata(
         if d.unread_since(&pane).is_none() {
             args.extend(["--clear-token".into(), "mail_since".into()]);
         }
-        if !terminals::is_hc(&pane) {
+        if !terminals::is_terminal(&pane) {
             continue;
         }
         if uber_engaged && uber.as_deref() == Some(pane.as_str()) {
@@ -4843,7 +4845,7 @@ fn supervise_mail(
 
 /// An hc terminal address: `t7`, `hc:t7`, `io/t7` or `hc:io/t7`.
 fn valid_pane_id(p: &str) -> bool {
-    vega_herdr::pane::is_address(p)
+    terminals::is_terminal(p)
 }
 
 fn log(line: &str) {

@@ -258,7 +258,7 @@ fn store() -> Result<Store, Failure> {
 fn own_pane() -> Result<String, Failure> {
     vega_herdr::mux::current()?
         .own()?
-        .map(|id| id.address())
+        .map(|id| id.record_address())
         .ok_or_else(|| {
             Failure::new(
                 "not_in_terminal",

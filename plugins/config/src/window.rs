@@ -140,7 +140,7 @@ impl Backend for Live {
     fn start(&mut self, window: &str, t: &Terminal) -> Result<String, String> {
         vega_herdr::mux::current()
             .and_then(|mux| mux.spawn(&spawn_spec(window, t)))
-            .map(|t| t.id.address())
+            .map(|t| t.id.record_address())
             .map_err(|e| format!("starting {} failed: {}", t.name, e.message))
     }
     fn open(&mut self, home: &Path) -> Result<(), String> {
@@ -257,7 +257,7 @@ fn launch(
             ));
         }
         let address = if let Some(existing) = matches.first() {
-            existing.id.address()
+            existing.id.record_address()
         } else {
             if t.optional {
                 match backend.available(t) {

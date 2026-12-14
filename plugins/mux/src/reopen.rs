@@ -108,6 +108,9 @@ pub fn run(target: &str) -> Result<(), Failure> {
         ));
     }
     let r = find(target, spawn_records())?;
+    if !vega_herdr::mux::current()?.caps().shell_recovery {
+        return Err(Failure::new("mux_unsupported", "shell recovery unavailable for this spawn", "use vega mux spawn with a new name and the harness resume arguments"));
+    }
     // A record of the removed herdr TUI backend is stale: never reopened.
     if r.backend != "hc" {
         return Err(Failure::new(

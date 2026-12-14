@@ -273,7 +273,7 @@ pub fn agent_entries_with_project(
             .unwrap_or("");
         let mut entry = json!({
             "pane": pane,
-            "backend": "hc",
+            "backend": a["backend"].as_str().unwrap_or("hc"),
             "address": a["address"].as_str().map(String::from).unwrap_or_else(|| format!("hc:{pane}")),
             "name": vega_herdr::agent_name(a),
             "kind": a["agent"].as_str().unwrap_or(""),
@@ -361,7 +361,7 @@ pub fn local_entries(
                 "parent_host": c.parent.host,
                 "child_host": child_host,
                 "pane": c.pane,
-                "backend": "hc",
+                "backend": vega_herdr::mux::TerminalId::parse(&c.pane).map(|id| id.backend.to_string()),
                 "name": c.name,
                 "done": done.as_ref().map(|d| d.outcome.as_str()),
                 "summary": done.map(|d| d.summary),

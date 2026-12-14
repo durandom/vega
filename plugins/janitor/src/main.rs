@@ -11,6 +11,8 @@ mod index;
 mod live;
 mod peers;
 mod remote;
+#[cfg(test)]
+mod rex_test;
 mod scan;
 mod search;
 mod skills;

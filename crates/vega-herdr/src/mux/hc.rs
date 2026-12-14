@@ -203,6 +203,8 @@ impl Mux for Hc {
             status: StatusCapability::Native,
             atomic_idle_send: true,
             merged_inventory: true,
+            first_turn_wait: true,
+            shell_recovery: true,
         }
     }
     fn own(&self) -> Result<Option<TerminalId>, Failure> {

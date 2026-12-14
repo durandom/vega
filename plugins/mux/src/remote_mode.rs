@@ -1,9 +1,9 @@
 //! Mode belongs to the pane's host, not a caller-side machine-prefixed cache.
 use super::*;
-use vega_herdr::pane::parse;
+use vega_herdr::mux::TerminalId;
 
 pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Failure> {
-    let address = parse(target);
+    let address = TerminalId::parse(target);
     let qualified = address.as_ref().and_then(|p| p.machine.as_deref());
     if let (Some(scope), Some(host)) = (machine(), qualified) {
         if scope != host {
@@ -22,7 +22,7 @@ pub fn run(target: &str, requested: Option<ModeArg>) -> Result<Option<Value>, Fa
     // on the target; do not consult stale local spawn records for their identity.
     let local = address
         .as_ref()
-        .map_or_else(|| target.to_string(), |p| format!("hc:{}", p.pane));
+        .map_or_else(|| target.to_string(), |p| { let mut p=p.clone(); p.machine=None; p.to_string() });
     let wanted = requested.map(|m| match m {
         ModeArg::Headed => "headed",
         ModeArg::Headless => "headless",

@@ -35,7 +35,7 @@ pub fn info(target: &str) -> Result<Terminal, Failure> {
 /// The mux command's existing output schema, enriched with vega policy records.
 pub fn agent_view(t: &Terminal) -> Value {
     let kind = t.agent.as_ref().map_or("", |a| a.kind.as_str());
-    let pane = t.id.address();
+    let pane = t.id.record_address();
     let session =
         vega_herdr::state::spawn_of_on(machine(), &pane, &t.name, kind).and_then(|r| r.session);
     let model = t
@@ -46,7 +46,7 @@ pub fn agent_view(t: &Terminal) -> Value {
     let parent = t
         .parent
         .as_ref()
-        .map(TerminalId::address)
+        .map(TerminalId::record_address)
         .or_else(|| t.meta.get("vega.parent").cloned());
     json!({"parent":parent,
         "tier_why":t.meta.get("vega.tier-why"),"bead":t.meta.get("vega.bead"),
@@ -90,7 +90,7 @@ pub fn read(target: &str, lines: u32) -> Result<String, Failure> {
 }
 pub fn body(text: &str, footer: Footer, remote: bool) -> Result<String, Failure> {
     let caller = own()?;
-    let caller_pane = caller.address();
+    let caller_pane = caller.record_address();
     let (origin, reply, host) = reply_origin(&caller_pane, remote);
     let f = footer_text(
         footer,
@@ -103,9 +103,9 @@ pub fn body(text: &str, footer: Footer, remote: bool) -> Result<String, Failure>
 }
 pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
     let t = info(target)?;
-    let pane = t.id.address();
+    let pane = t.id.record_address();
     let caller = own()?;
-    let caller_pane = caller.address();
+    let caller_pane = caller.record_address();
     if pane == caller_pane && machine().is_none() {
         return Err(Failure::new(
             "self_send",
@@ -129,7 +129,7 @@ pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
 /// input box is empty, at most `VEGA_MUX_DRAFT_WAIT_MS` (default 60 s). A
 /// screen without a known input box (shell, unreadable) goes ahead.
 fn wait_for_empty_input(id: &TerminalId) -> Result<(), Failure> {
-    let pane = id.address();
+    let pane = id.record_address();
     let wait = env::var("VEGA_MUX_DRAFT_WAIT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -168,11 +168,12 @@ pub fn close(target: &str) -> Result<(), Failure> {
         Ok(t) => t,
         Err(f) if f.is_not_found() => {
             if let Some(id) = TerminalId::parse(&address(target)?) {
-                forget(&id.address());
+                forget(&id.record_address());
             } else {
+                let backend = mux::current()?.backend().to_string();
                 let records: Vec<_> = vega_herdr::state::spawn_records()
                     .into_iter()
-                    .filter(|r| r.backend == "hc" && r.name == target.strip_prefix("hc:").unwrap_or(target))
+                    .filter(|r| r.backend == backend && r.name == target.strip_prefix("hc:").unwrap_or(target))
                     .collect();
                 // A stale name can have several occupants; never pick one arbitrarily.
                 if let [record] = records.as_slice() {
@@ -184,8 +185,8 @@ pub fn close(target: &str) -> Result<(), Failure> {
         }
         Err(f) => return Err(f),
     };
-    let pane = t.id.address();
-    if machine().is_none() && own().is_ok_and(|c| c.address() == pane) {
+    let pane = t.id.record_address();
+    if machine().is_none() && own().is_ok_and(|c| c.record_address() == pane) {
         return Err(Failure::new(
             "self_close",
             "refusing to close your own terminal",
@@ -218,11 +219,11 @@ pub fn close(target: &str) -> Result<(), Failure> {
 // A worktree space starts with a shell created by space.new. Only remove that
 // explicitly owned placeholder, and only when nobody else uses its space.
 fn worktree_placeholder<'a>(worker: &Terminal, all: &'a [Terminal]) -> Option<&'a Terminal> {
-    let pane = worker.id.address();
+    let pane = worker.id.record_address();
     let space = worker.meta.get("herdr.space")?;
     let id = worker.meta.get("vega.worktree-placeholder")?;
     let shell = all.iter().find(|t| {
-        t.id.address() == *id
+        t.id.record_address() == *id
             && t.meta.get("vega.worktree-owner") == Some(&pane)
             && t.meta.get("herdr.space") == Some(space)
     })?;

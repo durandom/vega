@@ -163,11 +163,11 @@ fn here() -> Result<Here, Failure> {
         .list()?
         .into_iter()
         .filter(|t| t.state == State::Live && t.id.machine.is_none())
-        .map(|t| t.id.id)
+        .map(|t| t.id.record_address())
         .collect();
     Ok(Here {
         host,
-        pane: me.address(),
+        pane: me.record_address(),
         panes,
         file,
     })

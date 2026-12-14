@@ -46,7 +46,7 @@ impl Waiting {
                 )
             })?;
         if now.saturating_sub(at) <= 15_000 && self.focused.len() < 128 {
-            self.focused.insert(terminal.address(), at);
+            self.focused.insert(terminal.local_on(&vega_herdr::state::post_host()).record_address(), at);
         }
         Ok(json!({"ok":true}))
     }
@@ -56,7 +56,7 @@ impl Waiting {
         let all: BTreeMap<_, _> = terminals
             .iter()
             .filter(|t| !t.meta.contains_key("vega.window"))
-            .map(|t| (t.id.address(), t))
+            .map(|t| (t.id.local_on(&vega_herdr::state::post_host()).record_address(), t))
             .collect();
         let mut active = BTreeSet::new();
         for row in data["attention"]["rows"]

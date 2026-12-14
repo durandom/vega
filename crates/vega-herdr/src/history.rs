@@ -48,7 +48,7 @@ fn event_with_caller(
     let pane = data
         .get("pane")
         .cloned()
-        .or_else(|| caller().map(|id| json!(id.address())));
+        .or_else(|| caller().map(|id| json!(id.record_address())));
     let session = data.get("session").cloned();
     json!({"schema":1,"id":id,"ts":ts.as_millis() as u64,"host":host,"kind":kind,
         "project":data.get("project"),"bead":data.get("bead"),"pane":pane,"session":session,"data":data})

@@ -209,11 +209,11 @@ pub fn answer(key: &str, n: Option<usize>) -> Result<(), Failure> {
     let host = st::post_host();
     let claim = uber_state::file()
         .and_then(|f| uber_state::local(&f, &host))
-        .filter(|c| c["pane"] == me.address());
+        .filter(|c| c["pane"] == me.record_address());
     let Some(epoch) = claim.and_then(|c| c["epoch"].as_u64()) else {
         return Err(Failure::new(
             "not_uber",
-            format!("{} on {host} holds no Uber claim", me.address()),
+            format!("{} on {host} holds no Uber claim", me.record_address()),
             "only the Uber-UAC answers: vega uber claim",
         ));
     };

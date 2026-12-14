@@ -2,8 +2,11 @@ Health checks in parallel: five-second probe deadlines, six seconds
 overall (including blocked files and subprocess cleanup):
 vegad holds its lock; its recorded version equals ~/.local/bin/vega-post and
 its binary is current; broker state is connected or a known local mode;
-the mux answers terminal.list; inventory.rev has a heartbeat younger than 15 s;
+the configured mux answers a complete inventory read; inventory.rev has a heartbeat younger than 15 s;
 a broker loopback reaches vegad's live inbox subscription.
+On Rex this verifies the supported API revision, server incarnation and every
+terminal detail read. A complete empty inventory is healthy; a missing UI is healthy.
+A failed session scan, disconnect or deadline fails the mux check.
 A known local broker state passes. It does not prove broker connectivity.
 
 Exit 0 when all supported checks pass; exit 1 names every failed check.

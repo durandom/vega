@@ -22,7 +22,9 @@ pub fn save(
 ) -> Result<(), Failure> {
     let request = Request {
         schema: 1,
-        target: format!("hc:{pane}"),
+        target: vega_herdr::mux::TerminalId::parse(pane)
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| format!("hc:{pane}")),
         name: name.into(),
         parent: st::Parent {
             pane: parent.into(),
@@ -77,12 +79,12 @@ pub fn receive(args: &[String]) -> Result<(), Failure> {
         return Err(invalid());
     };
     let r: Request = serde_json::from_str(payload).map_err(|_| invalid())?;
-    let address = vega_herdr::pane::parse(&r.target)
+    let address = vega_herdr::mux::TerminalId::parse(&r.target)
         .filter(|a| a.machine.is_none())
         .ok_or_else(invalid)?;
     if r.schema != 1
         || r.parent.host.is_empty()
-        || vega_herdr::pane::parse(&r.parent.pane).is_none_or(|p| p.machine.is_some())
+        || vega_herdr::mux::TerminalId::parse(&r.parent.pane).is_none_or(|p| p.machine.is_some())
         || st::Mode::parse(&r.mode).is_none()
     {
         return Err(invalid());
@@ -96,7 +98,7 @@ pub fn receive(args: &[String]) -> Result<(), Failure> {
             "inspect the pane and retry adoption",
         ));
     }
-    persist(None, &address.pane, &r)?;
+    persist(None, &address.record_address(), &r)?;
     println!(
         "{}",
         serde_json::to_string(&r).expect("serializable adoption")
