@@ -901,9 +901,14 @@ mod tests {
     fn stale_socket_is_replaced_but_files_and_symlinks_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vega/vegad.sock");
-        let (listener, cleanup) = bind(&path).unwrap();
-        std::mem::forget(cleanup);
-        drop(listener);
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        // Never listen: a concurrent process spawn can inherit a listener until
+        // exec, keeping it alive after drop and making the stale probe succeed.
+        // A bound-only socket refuses connections even while inherited.
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+            .unwrap();
+        socket.bind(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+        drop(socket);
         let (listener, cleanup) = bind(&path).unwrap();
         drop(listener);
         drop(cleanup);
