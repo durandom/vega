@@ -520,15 +520,38 @@ fn missing_malformed_old_and_future_inventory_fail() {
 }
 #[test]
 fn installed_version_and_status_helpers_have_deadlines() {
-    let f = Fixture::new();
-    script(
-        &f.home.path().join(".local/bin/vega-post"),
-        "#!/bin/sh\nsleep 20\n",
-    );
-    f.check(&["version"]);
-    let f = Fixture::new();
-    script(&f.home.path().join("bin/date"), "#!/bin/sh\nsleep 20\n");
-    f.check(&["vegad", "version", "broker"]);
+    for (helper, check) in [(".local/bin/vega-post", "version"), ("bin/date", "vegad")] {
+        let f = Fixture::new();
+        let h = f.home.path();
+        assert!(Command::new("mkfifo")
+            .arg(h.join("helper-block"))
+            .status()
+            .unwrap()
+            .success());
+        script(
+            &h.join(helper),
+            "#!/bin/sh\necho started > \"$HOME/helper-started\"\nexec cat \"$HOME/helper-block\"\n",
+        );
+        // The FIFO has no writer: only the subprocess deadline can end this
+        // helper. Other probes may also time out on a loaded host; their health
+        // is not controlled here. Fixture::run bounds the entire CLI check.
+        let out = f.run(&["--json"]);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(
+            fs::read_to_string(h.join("helper-started")).unwrap(),
+            "started\n"
+        );
+        let result = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == check)
+            .unwrap();
+        assert_eq!(result["ok"], false, "{report}");
+        assert_eq!(result["detail"], "probe timed out after 5 s", "{report}");
+    }
 }
 #[test]
 fn blocked_inventory_file_has_a_deadline() {
