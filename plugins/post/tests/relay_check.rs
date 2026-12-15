@@ -403,6 +403,49 @@ fn delivery_endpoint_stall_shares_the_five_second_probe_budget() {
 }
 
 #[test]
+fn missing_api_is_reported_in_status_and_fails_delivery_instead_of_being_omitted() {
+    let f = Fixture::new();
+    for state in ["starting", "unavailable: vegad API already listening"] {
+        f.write(
+            "post-relay-testhost.api.json",
+            &json!({"pid": std::process::id(), "state": state}),
+        );
+        let report = f.check(&["delivery"]);
+        assert_eq!(report["omitted"], json!([]));
+        let delivery = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "delivery")
+            .unwrap();
+        assert_eq!(delivery["detail"], format!("delivery API {state}"));
+        for json in [true, false] {
+            let mut command = f.command(Path::new(env!("CARGO_BIN_EXE_vega-post")));
+            command.args(["relay", "status"]);
+            if json {
+                command.arg("--json");
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success());
+            if json {
+                let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(status["api"], state);
+            } else {
+                assert!(String::from_utf8(out.stdout)
+                    .unwrap()
+                    .contains(&format!("api: {state}")));
+            }
+        }
+    }
+    // A previous relay's failure must not taint the current lock holder.
+    f.write(
+        "post-relay-testhost.api.json",
+        &json!({"pid": 0, "state": "unavailable"}),
+    );
+    f.check(&[]);
+}
+
+#[test]
 fn healthy_and_known_local_mode_pass() {
     let f = Fixture::new();
     f.check(&[]);

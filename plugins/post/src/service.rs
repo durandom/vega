@@ -205,6 +205,28 @@ fn read_mode() -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// API startup failures must be visible even when the endpoint cannot answer.
+pub fn write_api(state: &str) {
+    if let Ok(root) = state_dir() {
+        let path = root.join(format!("post-relay-{}.api.json", host()));
+        let tmp = path.with_extension("tmp");
+        let value = json!({"pid": std::process::id(), "state": state});
+        if fs::write(&tmp, format!("{value}\n")).is_ok() {
+            let _ = fs::rename(tmp, path);
+        }
+    }
+}
+
+fn read_api(pid: &str) -> Option<String> {
+    let path = state_dir().ok()?.join(format!("post-relay-{}.api.json", host()));
+    let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (v["pid"].as_u64()?.to_string() == pid).then(|| v["state"].as_str().map(String::from))?
+}
+
+pub fn api_state() -> Option<String> {
+    read_api(&lock_holder()?)
+}
+
 fn broker_path() -> Result<PathBuf, Failure> {
     Ok(state_dir()?.join(format!("post-relay-{}.broker", host())))
 }
@@ -1128,6 +1150,7 @@ fn status_value() -> Result<Value, Failure> {
             .and_then(|ms| vega_herdr::local_time(Some((ms / 1000) as i64))),
         "mode": holder.as_ref().and_then(|_| read_mode()),
         "broker": holder.as_ref().and_then(|_| read_broker()),
+        "api": holder.as_deref().and_then(read_api),
         "legacy_unit": legacy,
         "login_service": manager().map(login_state_for).transpose()?,
         "log": collapse_home(&log_path()?.display().to_string()),
@@ -1164,6 +1187,7 @@ pub fn status(as_json: bool) -> Result<(), Failure> {
         println!("version: {}, binary {}", s("version"), s("binary"));
         println!("exe: {}", s("exe"));
         println!("mode: {}", s("mode"));
+        println!("api: {}", s("api"));
         let broker = s("broker");
         println!("broker: {broker}");
         if broker.starts_with("local") {

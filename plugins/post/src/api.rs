@@ -19,12 +19,85 @@ const MAX_CLIENTS: usize = 32;
 const CHANGE_GAP: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const WRITE_WAIT: Duration = Duration::from_secs(1);
+const START_RETRY_WINDOW: Duration = Duration::from_secs(3);
+const START_RETRY_GAP: Duration = Duration::from_millis(100);
+const RECOVERY_GAP: Duration = Duration::from_secs(30);
+
+/// Kept inside the relay lock's lifetime, including identity/broker waits.
+pub struct Maintained(tokio::task::JoinHandle<()>);
+impl Drop for Maintained {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn maintain(shared: Published) -> Maintained {
+    Maintained(tokio::spawn(async move {
+        let _server = recover(
+            || start(shared.clone()),
+            |error| match error {
+                Some(error) => {
+                    crate::log(&format!("API unavailable: {error}; retrying every 30 s"))
+                }
+                None => crate::log("API available again"),
+            },
+        )
+        .await;
+        std::future::pending::<()>().await;
+    }))
+}
+
+async fn recover<T, F: std::future::Future<Output = io::Result<T>>>(
+    mut attempt: impl FnMut() -> F,
+    mut report: impl FnMut(Option<&io::Error>),
+) -> T {
+    let mut reported = false;
+    loop {
+        match attempt().await {
+            Ok(server) => {
+                if reported {
+                    report(None);
+                }
+                return server;
+            }
+            Err(error) => {
+                if !reported {
+                    report(Some(&error));
+                    reported = true;
+                }
+                tokio::time::sleep(RECOVERY_GAP).await;
+            }
+        }
+    }
+}
+
+async fn retry_start<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let until = tokio::time::Instant::now() + START_RETRY_WINDOW;
+    loop {
+        match attempt() {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + START_RETRY_GAP).min(until),
+                )
+                .await;
+            }
+            result => return result,
+        }
+    }
+}
 
 pub struct Server {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(test)]
     disconnected: std::sync::mpsc::Receiver<()>,
+    #[cfg(test)]
+    listener_fd: std::os::fd::RawFd,
     _model_worker: Option<crate::read_model::Worker>,
 }
 impl Drop for Server {
@@ -77,6 +150,11 @@ fn bind(path: &Path) -> io::Result<(std::os::unix::net::UnixListener, SocketPath
             match probe.connect_timeout(&socket2::SockAddr::unix(path)?, Duration::from_millis(250))
             {
                 Ok(_) => {
+                    // The relay lock serializes starters. Across self-exec a
+                    // pre-exec child can still hold our old listener, despite
+                    // CLOEXEC. A successful connect is that inherited listener
+                    // or a real foreign listener. Wait for either; never unlink
+                    // a socket that accepts connections, even after retries.
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
                         "vegad API already listening",
@@ -97,26 +175,43 @@ fn bind(path: &Path) -> io::Result<(std::os::unix::net::UnixListener, SocketPath
         Err(e) => return Err(e),
     }
     let listener = std::os::unix::net::UnixListener::bind(path)?;
+    // std creates this fd with CLOEXEC; Tokio's from_std takes the same fd.
+    // The socket2 socket above is only a probe, never the API listener.
     let cleanup = SocketPath(path.into(), std::fs::metadata(path)?.ino());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok((listener, cleanup))
 }
 
-pub fn start(shared: Published) -> io::Result<Server> {
+pub async fn start(shared: Published) -> io::Result<Server> {
+    crate::service::write_api("starting");
+    let result = retry_start(|| {
+        let result = start_once(shared.clone());
+        if let Err(error) = &result {
+            crate::service::write_api(&format!("unavailable: {error}"));
+        }
+        result
+    })
+    .await;
+    if result.is_ok() {
+        crate::service::write_api("ready");
+    }
+    result
+}
+
+fn start_once(shared: Published) -> io::Result<Server> {
     let model = crate::read_model::Shared::default();
     let root = crate::service::state_dir().map_err(|e| io::Error::other(e.message))?;
-    let worker = crate::read_model::start(root.clone(), model.clone(), shared.clone())?;
     let mut server = start_model_server(
         &vega_api::endpoint()?,
-        shared,
+        shared.clone(),
         vega_build::version_line!().into(),
         health,
         true,
-        model,
-        root,
+        model.clone(),
+        root.clone(),
     )?;
-    server._model_worker = Some(worker);
+    server._model_worker = Some(crate::read_model::start(root, model, shared)?);
     Ok(server)
 }
 
@@ -144,6 +239,8 @@ pub(super) fn start_model_server(
 ) -> io::Result<Server> {
     let host = crate::host();
     let (listener, cleanup) = bind(path)?;
+    #[cfg(test)]
+    let listener_fd = std::os::fd::AsRawFd::as_raw_fd(&listener);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -202,6 +299,8 @@ pub(super) fn start_model_server(
         thread: Some(thread),
         #[cfg(test)]
         disconnected,
+        #[cfg(test)]
+        listener_fd,
         _model_worker: None,
     })
 }
@@ -920,6 +1019,126 @@ mod tests {
         assert!(bind(&path).is_err());
     }
 
+    #[test]
+    fn listener_and_probe_are_close_on_exec_including_tokio_conversion() {
+        use std::os::fd::AsRawFd;
+        fn cloexec(fd: std::os::fd::RawFd) {
+            // SAFETY: F_GETFD only reads flags on these owned open fds.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags >= 0);
+            assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (listener, _cleanup) = bind(&dir.path().join("vegad.sock")).unwrap();
+        cloexec(listener.as_raw_fd());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let listener = UnixListener::from_std(listener).unwrap();
+        cloexec(listener.as_raw_fd());
+        let probe =
+            socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        cloexec(probe.as_raw_fd());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_retries_report_foreign_listener_without_unlinking_it() {
+        let (_dir, path, _, _foreign) = fixture();
+        let inode = fs::metadata(&path).unwrap().ino();
+        let started = tokio::time::Instant::now();
+        let error = retry_start(|| start_at(&path, Published::default(), "new".into(), healthy))
+            .await
+            .err()
+            .expect("foreign listener must refuse startup");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert_eq!(tokio::time::Instant::now() - started, START_RETRY_WINDOW);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        let mut client = vega_api::Client::connect(&path).unwrap();
+        assert_eq!(
+            client.call("hello", json!({})).unwrap()["version"],
+            "fixture"
+        );
+        client.call("health", json!({})).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_recovers_after_slow_retry_and_reports_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vegad.sock");
+        let mut unavailable = 0;
+        let mut recovered = 0;
+        let mut attempts = 0;
+        let started = tokio::time::Instant::now();
+        let server = recover(
+            || {
+                attempts += 1;
+                // Model two full busy windows without dropping a live fixture:
+                // another test's concurrent fork could inherit that fixture and
+                // outlive this test's accelerated clock.
+                let busy = attempts < 3;
+                let path = &path;
+                retry_start(move || {
+                    if busy {
+                        Err(io::Error::new(io::ErrorKind::AddrInUse, "fixture busy"))
+                    } else {
+                        start_at(path, Published::default(), "recovered".into(), healthy)
+                    }
+                })
+            },
+            |error| {
+                if error.is_some() {
+                    unavailable += 1;
+                } else {
+                    recovered += 1;
+                }
+            },
+        )
+        .await;
+        assert_eq!((unavailable, recovered, attempts), (1, 1, 3));
+        assert_eq!(
+            tokio::time::Instant::now() - started,
+            2 * (START_RETRY_WINDOW + RECOVERY_GAP)
+        );
+        let mut client = vega_api::Client::connect(&path).unwrap();
+        assert_eq!(
+            client.call("hello", json!({})).unwrap()["version"],
+            "recovered"
+        );
+        client.call("health", json!({})).unwrap();
+        drop(server);
+    }
+
+    // A controlled helper deliberately retains a duplicate across its exec.
+    // No Rust code runs between fork and exec, only the fcntl in pre_exec.
+    #[test]
+    fn listener_holder_fixture() {
+        use std::os::fd::FromRawFd;
+        let Some(root) = std::env::var_os("VEGA_API_LISTENER_HOLDER") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let fd = std::env::var("VEGA_API_LISTENER_FD")
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the isolated parent transferred ownership of this fd at exec.
+        let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
+        fs::write(root.join("holder-ready"), b"").unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !root.join("release-holder").exists() {
+            assert!(Instant::now() < until, "holder release deadline");
+            let state = fs::read_to_string(root.join("state/vega/post-relay-api-fixture.api.json"))
+                .unwrap_or_default();
+            if state.contains("unavailable:") {
+                fs::write(root.join("retrying"), b"").unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(listener);
+    }
+
     // This child uses the real service lock and reexec function, in scratch XDG dirs.
     #[test]
     fn exec_fixture() {
@@ -935,13 +1154,55 @@ mod tests {
         };
         let shared = Published::default();
         shared.publish(view(phase));
-        let _server = start_at(
-            &vega_api::endpoint().unwrap(),
-            shared,
-            phase.into(),
-            healthy,
-        )
-        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Use the relay's recovery path too, so a loaded test host may release
+        // the helper after the fast retry window without losing the endpoint.
+        let server = runtime.block_on(recover(|| start(shared.clone()), |_| {}));
+        if phase == "before" && std::env::var_os("VEGA_API_HOLD_LISTENER").is_some() {
+            use std::os::unix::process::CommandExt;
+            let fd = server.listener_fd;
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "api::tests::listener_holder_fixture",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("HOME", &root)
+                .env("XDG_STATE_HOME", root.join("state"))
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .env("XDG_RUNTIME_DIR", root.join("run"))
+                .env("VEGA_API_LISTENER_HOLDER", &root)
+                .env("VEGA_API_LISTENER_FD", fd.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: fcntl is async-signal-safe. This clears only the child's
+            // descriptor flag; the daemon listener itself remains CLOEXEC.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            #[expect(
+                clippy::zombie_processes,
+                reason = "the new image reaps this helper with waitpid after exec"
+            )]
+            let child = command.spawn().unwrap();
+            fs::write(root.join("holder-pid"), child.id().to_string()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !root.join("holder-ready").exists() {
+                assert!(Instant::now() < until, "holder readiness deadline");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         // Existence must mean the complete readiness record is readable.
         let ready = root.join("ready.tmp");
         fs::write(&ready, std::process::id().to_string()).unwrap();
@@ -950,6 +1211,11 @@ mod tests {
         loop {
             assert!(Instant::now() < until, "fixture deadline");
             if root.join("stop").exists() {
+                if let Ok(pid) = fs::read_to_string(root.join("holder-pid")) {
+                    let pid: libc::pid_t = pid.parse().unwrap();
+                    // SAFETY: wait only for the scratch child this process spawned before exec.
+                    assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+                }
                 return;
             }
             if phase == "before" && root.join("upgrade").exists() {
@@ -964,9 +1230,19 @@ mod tests {
 
     #[test]
     fn reconnect_after_real_self_exec_keeps_pid_and_gets_snapshot() {
-        struct ChildGuard(Option<std::process::Child>);
+        self_exec(false);
+    }
+
+    #[test]
+    fn startup_recovers_inherited_listener_after_real_self_exec() {
+        self_exec(true);
+    }
+
+    fn self_exec(hold_listener: bool) {
+        struct ChildGuard(Option<std::process::Child>, PathBuf);
         impl Drop for ChildGuard {
             fn drop(&mut self) {
+                let _ = fs::write(self.1.join("release-holder"), b"");
                 if let Some(mut child) = self.0.take() {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -977,11 +1253,16 @@ mod tests {
         // Concurrent Cargo runs may replace their output while this child execs.
         let executable = root.path().join("exec-fixture");
         fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
-        let child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command.env_clear();
+        if hold_listener {
+            command.env("VEGA_API_HOLD_LISTENER", "1");
+        }
+        let child = command
             .args(["--exact", "api::tests::exec_fixture", "--nocapture"])
-            .env_clear()
             .env("HOME", root.path())
             .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("XDG_RUNTIME_DIR", root.path().join("run"))
             .env("VEGA_POST_HOST", "api-fixture")
             .env("VEGA_API_EXEC_FIXTURE", root.path())
@@ -989,16 +1270,20 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut child = ChildGuard(Some(child));
+        let mut child = ChildGuard(Some(child), root.path().into());
         let mut wait_file = |name| {
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + Duration::from_secs(if name == "after" { 45 } else { 10 });
             while !root.path().join(name).exists() {
                 let exited = child.0.as_mut().unwrap().try_wait().unwrap().is_some();
                 if exited || Instant::now() >= until {
                     let mut process = child.0.take().unwrap();
                     let _ = process.kill();
                     let output = process.wait_with_output().unwrap();
-                    panic!("waiting for {name}: {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+                    panic!(
+                        "waiting for {name}: {}: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -1007,7 +1292,17 @@ mod tests {
         let path = root.path().join("run/vega/vegad.sock");
         let mut client = vega_api::Client::connect(&path).unwrap();
         let before = client.call("inventory.watch", json!({})).unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
         fs::write(root.path().join("upgrade"), b"").unwrap();
+        if hold_listener {
+            wait_file("retrying");
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+            assert!(
+                BlockingStream::connect(&path).is_ok(),
+                "helper still holds the listener"
+            );
+            fs::write(root.path().join("release-holder"), b"").unwrap();
+        }
         wait_file("after");
         // Events already queued before exec are legal. Drain them through EOF.
         let until = Instant::now() + Duration::from_secs(8);
@@ -1015,6 +1310,8 @@ mod tests {
             assert!(Instant::now() < until, "exec must drop established clients");
         }
         let mut client = vega_api::Client::connect(&path).unwrap();
+        client.call("hello", json!({})).unwrap();
+        client.call("health", json!({})).unwrap();
         let after = client.call("inventory.watch", json!({})).unwrap();
         assert_ne!(before["snapshot"]["rev"], after["snapshot"]["rev"]);
         assert_eq!(
@@ -1033,6 +1330,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
     fn ui(path: &Path, kind: &str, at: u64) -> vega_api::Client {
         let mut client = vega_api::Client::connect(path).unwrap();
         client

@@ -122,6 +122,11 @@ fn inventory_age() -> Probe<String> {
 }
 
 fn delivery() -> Probe<String> {
+    // New daemons record startup failure explicitly. Preserve capability
+    // discovery for old daemons, but never omit a known missing endpoint.
+    if let Some(api) = crate::service::api_state().filter(|s| s != "ready") {
+        return Err(format!("delivery API {api}"));
+    }
     let deadline = Instant::now() + BUDGET;
     let path = vega_api::endpoint().map_err(|_| "delivery API path unavailable".to_string())?;
     let mut client = match vega_api::Client::connect_until(&path, deadline) {

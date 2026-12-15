@@ -193,8 +193,11 @@ Found in vega-105f.5 and vega-105f.8, to keep:
 ## Step 2 implementation (vega-105f.17)
 
 - `plugins/post/src/api.rs` serves Unix clients on a separate thread and Tokio runtime. It starts before
-  identity startup completes, so health remains available while identity is quiesced and in local mode. A bind error
-  is logged and leaves the existing relay work running. `relay --once` does not start the endpoint.
+  identity startup completes, so health remains available while identity is quiesced and in local mode.
+  A busy path is retried every 100 ms for up to 3 s. If startup still fails, the relay logs once and
+  retries after 30 s without blocking its other work. `relay status` exposes the API state; `relay check`
+  fails delivery for a known missing endpoint instead of omitting it as an old daemon's missing capability.
+  `relay --once` does not start the endpoint.
 - `crates/vega-api` holds the protocol and the synchronous Unix client, without a mux or broker dependency.
   `vega api` is built into the umbrella, rather than a new executable: it is pointless without vega
   (the built-in rubric in `single-binary.md`). `vega api --help` and `vega help api` describe it.
@@ -229,6 +232,11 @@ Found in vega-105f.5 and vega-105f.8, to keep:
   the new image holds the inherited relay lock, checks that the old socket refuses connections, removes
   that stale socket, and binds again. The path is unavailable during startup. A live listener, a foreign
   socket, a symlink or a regular file is never replaced. Reconnecting watches receive a fresh snapshot.
+  A concurrently spawned child can retain the old listener between fork and exec even with close-on-exec.
+  Startup waits for that reference to disappear; a successful probe never authorizes unlinking the path.
+  A controlled helper test retains the listener across the real service self-exec, then releases it after
+  the new image reports a failed attempt. Separate tests check foreign listener preservation, slow recovery,
+  and close-on-exec before and after Tokio conversion on Linux and macOS.
 - Windows has no endpoint yet; `vega api` returns `unsupported`. Named pipes and native inventory/health
   integration are follow-up vega-105f.30. Existing native relay behavior is unchanged.
 
