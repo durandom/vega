@@ -1393,45 +1393,58 @@ fn relay(once: bool, wait: bool) -> Result<(), Failure> {
     let mut upgrade = service::Upgrade::new();
     upgrade.write_state();
     let host = self::host();
-    runtime()?.block_on(async {
+    // Drop the runtime (and any cancelled API task) before the relay lock.
+    let runtime = runtime()?;
+    runtime.block_on(async {
         let published = vega_herdr::mux::inventory::Published::default();
-        let _api = (!once).then(|| api::maintain(published.clone()));
-        // Keep the daemon (and its lock/handoff) alive through a failed
-        // cutover. No project worker or publisher exists until startup passes.
-        let mut carry = Carry::from_handoff();
-        wait_for_identity(&lock, &mut upgrade, &carry).await;
-        let mut jobs = Jobs::spawn(once);
-        let _inventory = (!once).then(|| vega_herdr::mux::inventory::start_shared(published.clone()));
-        loop {
-            let (tx, reconnected) = mpsc::unbounded_channel();
-            match outage::bounded("connect", connect("relay", Some(tx))).await {
-                Ok(client) => {
-                    match serve(
-                        client,
-                        reconnected,
-                        &lock,
-                        &mut upgrade,
-                        &host,
-                        once,
-                        &mut jobs,
-                        carry,
-                    )
-                    .await?
-                    {
-                        Served::Done => return Ok(()),
-                        // The broker went away: local mode until a probe
-                        // reaches it again (docs/design/vegad.md).
-                        Served::Lost(c) => carry = *c,
+        let api = if once {
+            None
+        } else {
+            Some(api::maintain(published.clone()).await)
+        };
+        let result = async {
+            // Keep the daemon (and its lock/handoff) alive through a failed
+            // cutover. No project worker or publisher exists until startup passes.
+            let mut carry = Carry::from_handoff();
+            wait_for_identity(&lock, &mut upgrade, &carry).await;
+            let mut jobs = Jobs::spawn(once);
+            let _inventory = (!once).then(|| vega_herdr::mux::inventory::start_shared(published.clone()));
+            loop {
+                let (tx, reconnected) = mpsc::unbounded_channel();
+                match outage::bounded("connect", connect("relay", Some(tx))).await {
+                    Ok(client) => {
+                        match serve(
+                            client,
+                            reconnected,
+                            &lock,
+                            &mut upgrade,
+                            &host,
+                            once,
+                            &mut jobs,
+                            carry,
+                        )
+                        .await?
+                        {
+                            Served::Done => return Ok(()),
+                            // The broker went away: local mode until a probe
+                            // reaches it again (docs/design/vegad.md).
+                            Served::Lost(c) => carry = *c,
+                        }
                     }
+                    // After completed identity migration, an unconfigured or
+                    // configured-but-unreachable broker permits local mode
+                    // until a probe reaches a configured broker.
+                    Err(f) if f.code == "broker_unreachable" && !once => {}
+                    Err(f) => return Err(f),
                 }
-                // After completed identity migration, an unconfigured or
-                // configured-but-unreachable broker permits local mode
-                // until a probe reaches a configured broker.
-                Err(f) if f.code == "broker_unreachable" && !once => {}
-                Err(f) => return Err(f),
+                carry = local(&lock, &mut upgrade, &mut jobs, carry).await;
             }
-            carry = local(&lock, &mut upgrade, &mut jobs, carry).await;
         }
+        .await;
+        if let Some(api) = api {
+            api.stop().await;
+        }
+        result
     })
 }
 

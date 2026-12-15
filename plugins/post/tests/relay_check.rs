@@ -620,3 +620,90 @@ fn all_failures_are_reported_together_and_usage_is_rejected() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("--json"));
 }
+
+#[test]
+fn first_api_attempt_finishes_before_blocking_identity_preparation() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // A regular startup and an exhausted fast retry must both precede identity.
+    for busy in [false, true] {
+        let mut f = Fixture::new();
+        drop(f.held.take());
+        let h = f.home.path();
+        let cutover = h.join("state/vega/identity-cutover");
+        fs::create_dir_all(&cutover).unwrap();
+        let fifo = cutover.join("approved.json");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: name is a valid NUL-terminated scratch path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let endpoint = h.join("runtime/vega/vegad.sock");
+        fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
+        let foreign = busy.then(|| std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
+        let inode = foreign
+            .as_ref()
+            .map(|_| fs::metadata(&endpoint).unwrap().ino());
+        let launcher = h.join("start-relay");
+        // Seed the previous image's ready record with the exact exec PID.
+        script(
+            &launcher,
+            r#"#!/bin/sh
+printf '{"pid":%s,"state":"ready"}' "$$" > "$HOME/state/vega/post-relay-testhost.api.json"
+exec "$1" relay
+"#,
+        );
+        let mut command = f.command(Path::new("/bin/sh"));
+        command
+            .arg(&launcher)
+            .arg(env!("CARGO_BIN_EXE_vega-post"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        struct Relay(std::process::Child);
+        impl Drop for Relay {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut relay = Relay(command.spawn().unwrap());
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut writer = loop {
+            // A writer can open only once identity has begun its synchronous read.
+            match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+            {
+                Ok(writer) => break writer,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => (),
+                Err(e) => panic!("identity FIFO: {e}"),
+            }
+            assert!(
+                relay.0.try_wait().unwrap().is_none(),
+                "relay exited before identity"
+            );
+            assert!(Instant::now() < until, "identity read deadline");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let state: Value = serde_json::from_slice(
+            &fs::read(h.join("state/vega/post-relay-testhost.api.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["pid"], relay.0.id());
+        if busy {
+            assert!(
+                state["state"].as_str().unwrap().starts_with("unavailable:"),
+                "{state}"
+            );
+            assert_eq!(Some(fs::metadata(&endpoint).unwrap().ino()), inode);
+        } else {
+            let mut client = vega_api::Client::connect(&endpoint).unwrap();
+            client.call("hello", json!({})).unwrap();
+            client.call("health", json!({})).unwrap();
+            assert_eq!(state["state"], "ready");
+        }
+        writer.write_all(b"{}").unwrap();
+        drop(writer);
+        drop(relay);
+    }
+}

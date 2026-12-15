@@ -303,13 +303,31 @@ impl Drop for Worker {
         }
     }
 }
-pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventory::Published) -> std::io::Result<Worker> {
+pub fn start(
+    root: PathBuf,
+    shared: Shared,
+    inventory: vega_herdr::mux::inventory::Published,
+) -> std::io::Result<Worker> {
+    start_with_spawner(root, shared, inventory, |name, work| {
+        std::thread::Builder::new().name(name.into()).spawn(work)
+    })
+}
+
+fn start_with_spawner(
+    root: PathBuf,
+    shared: Shared,
+    inventory: vega_herdr::mux::inventory::Published,
+    mut spawn: impl FnMut(
+        &str,
+        Box<dyn FnOnce() + Send>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> std::io::Result<Worker> {
     let updates = Arc::new(Mutex::new(None));
     let update = updates.clone();
     let slow_shared = shared.clone();
-    let slow = std::thread::Builder::new()
-        .name("vegad-ui-sources".into())
-        .spawn(move || {
+    let slow = spawn(
+        "vegad-ui-sources",
+        Box::new(move || {
             let mut cache = Cache::default();
             let mut schedule = Schedule::default();
             let mut sources = worker::DemandedSources {
@@ -320,8 +338,14 @@ pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventor
                     let action = slow_shared.next_dismissal();
                     if let Some(action) = action {
                         let result = action.run();
-                        if let Err(error) = &result { crate::log(&format!("waiting reconcile: {error}")); }
-                        slow_shared.waiting.lock().unwrap().complete(&action, result.is_ok());
+                        if let Err(error) = &result {
+                            crate::log(&format!("waiting reconcile: {error}"));
+                        }
+                        slow_shared
+                            .waiting
+                            .lock()
+                            .unwrap()
+                            .complete(&action, result.is_ok());
                         slow_shared.notify();
                     }
                 }
@@ -341,11 +365,17 @@ pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventor
                     break;
                 }
             }
-        })?;
-    let fast_shared = shared.clone();
-    let fast = std::thread::Builder::new()
-        .name("vegad-read-model".into())
-        .spawn(move || {
+        }),
+    )?;
+    // Own the first thread before any later fallible setup.
+    let mut worker = Worker {
+        shared: shared.clone(),
+        threads: vec![slow],
+    };
+    let fast_shared = shared;
+    let fast = spawn(
+        "vegad-read-model",
+        Box::new(move || {
             let mut cache = Cache::default();
             let mut writer = ProjectionWriter::default();
             while let Some((_, until)) = fast_shared.wait_active() {
@@ -371,8 +401,15 @@ pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventor
                         || {
                             let reg = registry().lock().unwrap().clone();
                             let mut data = cache.snapshot(&root, &reg);
-                            if let Some(terminals) = fast_shared.active().and_then(|_| waiting::terminals(&inventory)) {
-                                fast_shared.waiting.lock().unwrap().tick(&mut data, &terminals, now_ms());
+                            if let Some(terminals) = fast_shared
+                                .active()
+                                .and_then(|_| waiting::terminals(&inventory))
+                            {
+                                fast_shared.waiting.lock().unwrap().tick(
+                                    &mut data,
+                                    &terminals,
+                                    now_ms(),
+                                );
                                 data["attention"]["rev"] = json!(revision(&data["attention"]));
                                 data["rev"] = json!(revision(&data));
                                 fast_shared.notify();
@@ -394,11 +431,10 @@ pub fn start(root: PathBuf, shared: Shared, inventory: vega_herdr::mux::inventor
                     break;
                 }
             }
-        })?;
-    Ok(Worker {
-        shared,
-        threads: vec![fast, slow],
-    })
+        }),
+    )?;
+    worker.threads.insert(0, fast);
+    Ok(worker)
 }
 fn read(path: &Path) -> Result<Value, String> {
     use std::io::Read;

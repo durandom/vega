@@ -31,9 +31,20 @@ impl Drop for Maintained {
     }
 }
 
-pub fn maintain(shared: Published) -> Maintained {
+impl Maintained {
+    /// Cancellation must finish before the relay releases its lock.
+    pub async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+pub async fn maintain(shared: Published) -> Maintained {
+    // Finish the bounded first attempt before synchronous identity preparation.
+    let initial = start(shared.clone()).await;
     Maintained(tokio::spawn(async move {
         let _server = recover(
+            initial,
             || start(shared.clone()),
             |error| match error {
                 Some(error) => {
@@ -48,12 +59,13 @@ pub fn maintain(shared: Published) -> Maintained {
 }
 
 async fn recover<T, F: std::future::Future<Output = io::Result<T>>>(
+    mut result: io::Result<T>,
     mut attempt: impl FnMut() -> F,
     mut report: impl FnMut(Option<&io::Error>),
 ) -> T {
     let mut reported = false;
     loop {
-        match attempt().await {
+        match result {
             Ok(server) => {
                 if reported {
                     report(None);
@@ -68,6 +80,7 @@ async fn recover<T, F: std::future::Future<Output = io::Result<T>>>(
                 tokio::time::sleep(RECOVERY_GAP).await;
             }
         }
+        result = attempt().await;
     }
 }
 
@@ -1071,22 +1084,25 @@ mod tests {
         let mut recovered = 0;
         let mut attempts = 0;
         let started = tokio::time::Instant::now();
+        let mut attempt = || {
+            attempts += 1;
+            // Model two full busy windows without dropping a live fixture:
+            // another test's concurrent fork could inherit that fixture and
+            // outlive this test's accelerated clock.
+            let busy = attempts < 3;
+            let path = &path;
+            retry_start(move || {
+                if busy {
+                    Err(io::Error::new(io::ErrorKind::AddrInUse, "fixture busy"))
+                } else {
+                    start_at(path, Published::default(), "recovered".into(), healthy)
+                }
+            })
+        };
+        let initial = attempt().await;
         let server = recover(
-            || {
-                attempts += 1;
-                // Model two full busy windows without dropping a live fixture:
-                // another test's concurrent fork could inherit that fixture and
-                // outlive this test's accelerated clock.
-                let busy = attempts < 3;
-                let path = &path;
-                retry_start(move || {
-                    if busy {
-                        Err(io::Error::new(io::ErrorKind::AddrInUse, "fixture busy"))
-                    } else {
-                        start_at(path, Published::default(), "recovered".into(), healthy)
-                    }
-                })
-            },
+            initial,
+            attempt,
             |error| {
                 if error.is_some() {
                     unavailable += 1;
@@ -1108,6 +1124,80 @@ mod tests {
         );
         client.call("health", json!({})).unwrap();
         drop(server);
+    }
+
+    #[test]
+    fn maintained_shutdown_finishes_before_releasing_the_relay_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "api::tests::shutdown_fixture", "--nocapture"])
+            .env_clear()
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_RUNTIME_DIR", root.path().join("run"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("HC_SESSION", root.path().join("scratch-core"))
+            .env("VEGA_POST_HOST", "shutdown-fixture")
+            .env("VEGA_API_SHUTDOWN_FIXTURE", root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn shutdown_fixture() {
+        let Some(root) = std::env::var_os("VEGA_API_SHUTDOWN_FIXTURE").map(PathBuf::from) else {
+            return;
+        };
+        let lock = crate::service::lock(false).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let api = runtime.block_on(maintain(Published::default()));
+        // Ensure the successful Server belongs to the maintenance task.
+        runtime.block_on(tokio::task::yield_now());
+        let endpoint = vega_api::endpoint().unwrap();
+        let mut client = raw(&endpoint);
+        request(&mut client, json!({"id":0,"method":"hello"}));
+        let reply: Reply = serde_json::from_value(request(
+            &mut client,
+            json!({"id":1,"method":"health","params":{}}),
+        ))
+        .unwrap();
+        assert!(matches!(reply, Reply::Success { .. }), "{reply:?}");
+        runtime.block_on(api.stop());
+        // The runtime remains alive, just as at relay return. Requesting abort
+        // alone leaves the Server alive here on a current-thread runtime.
+        assert!(!endpoint.exists(), "API socket survived completed shutdown");
+        let mut line = String::new();
+        match client.read_line(&mut line) {
+            Ok(0) => (),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                ) =>
+            {}
+            other => panic!("API connection survived shutdown: {other:?}"),
+        }
+        let contender = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.join("state/vega/post-relay-shutdown-fixture.lock"))
+            .unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(lock);
+        contender.try_lock().unwrap();
     }
 
     // A controlled helper deliberately retains a duplicate across its exec.
@@ -1160,7 +1250,10 @@ mod tests {
             .unwrap();
         // Use the relay's recovery path too, so a loaded test host may release
         // the helper after the fast retry window without losing the endpoint.
-        let server = runtime.block_on(recover(|| start(shared.clone()), |_| {}));
+        let server = runtime.block_on(async {
+            let initial = start(shared.clone()).await;
+            recover(initial, || start(shared.clone()), |_| {}).await
+        });
         if phase == "before" && std::env::var_os("VEGA_API_HOLD_LISTENER").is_some() {
             use std::os::unix::process::CommandExt;
             let fd = server.listener_fd;

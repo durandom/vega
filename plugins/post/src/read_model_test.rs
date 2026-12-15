@@ -534,3 +534,38 @@ fn ready_machine_watch_does_not_leave_a_read_lease_after_disconnect() {
     assert!(cold.request("machines.watch", &json!({})).is_err());
     assert!(cold.active().unwrap().0.machines, "failed setup warms the cache");
 }
+
+#[test]
+fn partial_start_stops_and_joins_the_first_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = Shared::default();
+    let (started, running) = std::sync::mpsc::channel();
+    let (finished, stopped) = std::sync::mpsc::channel();
+    let mut first = true;
+    let result = start_with_spawner(
+        root.path().into(), shared.clone(), Default::default(),
+        |name, work| {
+            if !first {
+                running.recv_timeout(Duration::from_secs(10)).unwrap();
+                return Err(std::io::Error::other("injected second spawn failure"));
+            }
+            first = false;
+            let started = started.clone();
+            let finished = finished.clone();
+            std::thread::Builder::new().name(name.into()).spawn(move || {
+                started.send(()).unwrap();
+                work();
+                finished.send(()).unwrap();
+            })
+        },
+    );
+    assert!(result.is_err());
+    let joined = stopped.try_recv().is_ok();
+    // Also clean up the worker when testing the pre-fix implementation.
+    shared.control.0.lock().unwrap().stopped = true;
+    shared.notify();
+    if !joined {
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    assert!(joined, "partial startup returned before the first worker exited");
+}
