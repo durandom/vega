@@ -80,7 +80,14 @@ esac
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
+    let home = tempfile::tempdir().unwrap();
     let out = Command::new("/usr/bin/git")
+        // core.hooksPath does not disable config-based hooks. Keep fixture
+        // setup and inspection independent of the host's Git configuration.
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
             "core.hooksPath=/dev/null",
