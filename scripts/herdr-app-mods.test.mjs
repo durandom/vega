@@ -2566,7 +2566,7 @@ test('Models tab reads host cells including inbox-only hosts and independent def
   const h=load('vega-sidebar');h.setProps({globalConfig:true});
   const cell={seat:'herdr-agents',lane:'codex',tier:'budget',model:'project-model',source:'project',until:1234567890,allowed:['gpt-6-luna','gpt-6.1-terra']};
   let rows=[{...cell,host:'proteus'},{...cell,host:'puck',model:'gpt-6.1-terra',source:'host'},
-    {...cell,host:'puck',lane:'pi',model:'glm-4.7',source:'global',allowed:['google/gemini-4-argon']}];
+    {...cell,host:'puck',lane:'pi',model:'google/gemini-4-argon',source:'host',allowed:['google/gemini-4-argon']}];
   let mutation={code:0,stdout:'action: set'}, readError=null, defaultError=null;
   h.api.exec=async(bin,args)=>{
     h.calls.push(['exec',bin,[...args]]);
@@ -2580,7 +2580,7 @@ test('Models tab reads host cells including inbox-only hosts and independent def
   assert(nodes.some(n=>n.idValue==='settings-tab-models'));
   assert(nodes.some(n=>n.idValue==='models-group-puck'),'host list is independent of connected hc machines');
   assert(text.includes('project-model · project'));assert(text.includes('gpt-6-luna · default'));
-  assert(text.includes('glm-4.7 · global'),'pi can show its zai fallback outside the pi allowlist');
+  assert(text.includes('google/gemini-4-argon · host'),'pi can show its host pin');
   assert(!nodes.some(n=>typeof n.idValue==='string'&&n.idValue.startsWith('model-default/herdr-agents/pi')));
   assert(!h.calls.some(c=>c[0]==='exec'&&c[2][2]==='pi'&&c[2].includes('--default')));
   const key='puck/herdr-agents/codex/budget';

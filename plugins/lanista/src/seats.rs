@@ -116,12 +116,8 @@ pub fn pick<'a>(pins: &'a [Pin], provider: &str, tier: &str) -> Option<&'a Pin> 
         .find(|p| p.provider == provider && p.tier == tier)
 }
 
-/// Pi has no Google global tiers: retain the historical zai fallback. An
-/// overlay pi pin with a tier (e.g. an EnMaaS gateway) wins over it.
+/// Resolve a tier from the effective pins, including host-local overlays.
 pub fn global<'a>(pins: &'a [Pin], lane: &str, tier: &str) -> Option<&'a Pin> {
-    if lane == "pi" {
-        return pick(pins, "pi", tier).or_else(|| pick(pins, "zai", tier));
-    }
     pick(pins, lane, tier)
 }
 
@@ -367,10 +363,10 @@ mod tests {
     #[test]
     fn repo_copy_has_no_copilot_and_tiers_every_lane() {
         let pins = repo();
-        assert_eq!(providers(&pins), ["pi", "zai", "agy", "claude", "codex"]);
-        for prov in providers(&pins) {
+        assert_eq!(providers(&pins), ["pi", "agy", "claude", "codex"]);
+        for prov in ["agy", "claude", "codex"] {
             for tier in TIERS {
-                assert!(global(&pins, &prov, tier).is_some(), "{prov} lacks {tier}");
+                assert!(global(&pins, prov, tier).is_some(), "{prov} lacks {tier}");
             }
         }
         assert!(pins
@@ -379,13 +375,11 @@ mod tests {
     }
 
     #[test]
-    fn pins_pi_zai_by_tier() {
+    fn pi_has_no_global_tiers() {
         let pins = repo();
-        let m = |p, t| pick(&pins, p, t).unwrap().model.clone();
-        assert_eq!(m("zai", "flagship"), "glm-5.3");
-        assert_eq!(m("zai", "balanced"), "glm-5.2");
-        assert_eq!(m("zai", "budget"), "glm-4.7");
-        assert!(pick(&pins, "github-copilot", "balanced").is_none());
+        for tier in TIERS {
+            assert!(global(&pins, "pi", tier).is_none());
+        }
     }
 
     #[test]
@@ -396,7 +390,7 @@ mod tests {
         assert_eq!(p("claude", "flagship").model, "claude-opus-5-5");
         assert_eq!(p("claude", "balanced").model, "claude-sonnet-5-5");
         assert_eq!(p("claude", "budget").model, "claude-haiku-5-5");
-        assert_eq!(p("codex", "flagship").model, "gpt-6.2-astra");
+        assert_eq!(p("codex", "flagship").model, "gpt-6.3-astra");
         assert_eq!(p("codex", "balanced").model, "gpt-6.1-sol");
         assert_eq!(p("codex", "budget").model, "gpt-6.1-terra");
         assert_eq!(p("claude", "budget").engine, "claude");
@@ -510,8 +504,7 @@ mod tests {
             "enmaas/gome-3.1"
         );
         // Repo pins stay reachable below overlay pins.
-        assert_eq!(global(&merged, "zai", "budget").unwrap().model, "glm-4.7");
-        assert_eq!(global(&merged, "pi", "budget").unwrap().model, "glm-4.7");
+        assert!(global(&merged, "pi", "budget").is_none());
         // A broken file is reported and ignored, never silently used.
         fs::write(&overlay, "not json").unwrap();
         assert_eq!(

@@ -6,8 +6,8 @@ import { h_flex } from "gpui-base";
 import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, focused, props, checking } from "herdr";
 import { openProjectWindow } from "./project-window.js";
 
-// The capacity provider behind an agent kind (vega lanista lanes: pi runs zai).
-const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "zai" };
+// The capacity provider behind an agent kind when it is known from the kind.
+const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex" };
 
 // Shared state survives restarts; overlay ids and in-flight launches do not.
 const KEYCHAIN_SESSION = `${Date.now()}-${Math.random()}`;

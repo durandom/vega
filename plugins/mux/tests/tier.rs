@@ -24,7 +24,7 @@ fn missing_tier_exits_two_with_models_before_reading_a_brief() {
         "--bead <id>",
         "--tier flagship",
         "design/root-cause",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--tier balanced",
         "normal implementation",
         "gpt-6.1-sol",

@@ -15,8 +15,8 @@ Unavailable registry reads fall back to global seats and say so. Writes fail.
 
 Examples:
   vega lanista pin codex --tier budget
-  vega lanista pin zai --tier budget --set glm-5.2 --until 2h
-  vega lanista pin zai --tier budget --clear
+  vega lanista pin codex --tier budget --set gpt-6.1-sol --until 2h
+  vega lanista pin codex --tier budget --clear
 Host layer: `pin <lane> --tier <tier> --host <host> --set <allowed-model>`
 (or `--clear`). Host expiry defaults to never; `--until 2h` expires to global.
 Without --host, private hosts edit the project; inbox-only hosts edit themselves.
@@ -26,5 +26,5 @@ on a private host (default expiry never). It conflicts with --host.
 Inbox-only hosts neither read nor edit defaults. Host source is `host (<host>)`.
 `vega lanista hosts [--host <host>] --json` includes effective pins and allowlists.
 Inbox-only hosts relay through their theme control host and cache exact-key reads.
-Pi project/host overrides win; otherwise Pi resolves the full zai chain.
-Use `pin zai --default --set <glm-model>` for Pi's shared default, not lane pi.
+Pi needs a host or project pin or a host seats overlay; it has no global tier
+or registry default.

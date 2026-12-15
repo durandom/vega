@@ -24,7 +24,7 @@ unless the bead's tier:flagship label authorizes it. Blank reasons are rejected.
 Without --bead, choose --tier flagship|balanced|budget: flagship for design/root-cause,
 balanced for implementation, budget for mechanical work. Flagship still needs --why.
 Models resolve through `vega lanista pin <lane> --tier <tier>` including active project
-overrides; Pi uses zai. Explicit -m/--model after `--` wins over the model pin and needs
+overrides; Pi requires a host or project pin or host seats overlay. Explicit -m/--model after `--` wins over the model pin and needs
 no tier without --bead; --no-parent also permits the harness default. These exceptions
 do not waive bead policy or the flagship reason requirement.
 Reasoning effort defaults to medium at every tier. Set --effort low|medium|high to
@@ -57,7 +57,7 @@ Examples:
   vega mux spawn rev --kind codex --bead <id>
   vega mux spawn analysis --kind codex --tier flagship --why "Investigate a cross-service root cause"
   vega mux spawn helper --kind claude --tier balanced --prompt "Run the tests and report failures."
-  vega mux spawn api --kind pi --cwd ~/src/api -- --model zai/glm-5.3
+  vega mux spawn api --kind pi --cwd ~/src/api -- --model google/gemini-3.8-flash
   vega mux spawn fix --kind claude --bead <id> --worktree fix-login --base origin/main --prompt-file /tmp/task.md
   vega mux spawn gate-rev --kind codex --env VEGA_GATE_ROLE=reviewer -- -m gpt-6-luna
 

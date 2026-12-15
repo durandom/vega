@@ -286,7 +286,9 @@ pub async fn write_default(
 }
 pub fn validate_default(change: &Change) -> Result<(), String> {
     if change.lane == "pi" && !change.clear {
-        return Err("pi has no registry default; use pin zai --default --set <glm-model>".into());
+        return Err(
+            "pi has no registry default; use a host or project pin, or a seats overlay".into(),
+        );
     }
     change.validate(vega_herdr::capacity::now())
 }
@@ -403,20 +405,14 @@ pub fn resolve_cell(
             writer: None,
         });
     }
-    // Pi is an override lane: an overlay pi pin for the tier (e.g. an
-    // EnMaaS gateway) wins over the historical zai chain. Otherwise the
-    // entire zai chain is preserved.
     if lane == "pi" {
-        if let Some(pin) = seats::pick(pins, "pi", tier) {
-            return Some(Resolution {
-                model: pin.model.clone(),
-                source: "overlay",
-                until: None,
-                lane: lane.into(),
-                writer: None,
-            });
-        }
-        return resolve_cell(view, config, defaults, pins, project, seat, "zai", tier);
+        return seats::pick(pins, lane, tier).map(|pin| Resolution {
+            model: pin.model.clone(),
+            source: "overlay",
+            until: None,
+            lane: lane.into(),
+            writer: None,
+        });
     }
     if let Some(pin) = defaults.active(seat, lane, tier, vega_herdr::capacity::now()) {
         return Some(Resolution {
@@ -452,7 +448,7 @@ pub fn rows(host: &str, config: &Config, seats_pins: &[(String, Vec<seats::Pin>)
                 let model = selected
                     .map(|p| p.model.as_str())
                     .or_else(|| seats::global(pins, &lane, tier).map(|p| p.model.as_str()));
-                rows.push(json!({"host":host,"seat":seat,"lane":&lane,"tier":tier,"model":model,"source":if selected.is_some(){"host"}else{"global"},"resolved_lane":if lane == "pi" && selected.is_none(){"zai"}else{&lane},"until":selected.and_then(|p|p.until),"allowed":allowed}));
+                rows.push(json!({"host":host,"seat":seat,"lane":&lane,"tier":tier,"model":model,"source":if selected.is_some(){"host"}else{"global"},"resolved_lane":&lane,"until":selected.and_then(|p|p.until),"allowed":allowed}));
             }
         }
     }
@@ -598,66 +594,6 @@ mod tests {
     fn repo_seats() -> Vec<(String, Vec<seats::Pin>)> {
         seats::effective_seats_at(std::path::Path::new("/nonexistent-overlay"))
     }
-    #[test]
-    fn pi_override_then_entire_zai_chain_and_no_pi_default() {
-        let seat = seats::DEFAULT_SEAT;
-        let change = |lane: &str, model: &str| Change {
-            seat: seat.into(),
-            lane: lane.into(),
-            tier: "budget".into(),
-            model: Some(model.into()),
-            clear: false,
-            until: None,
-        };
-        let mut host = Config::default();
-        let mut defaults = Config::default();
-        let mut view = vega_registry::View::default();
-        let pick = |v: &vega_registry::View, h: &Config, d: &Config| {
-            resolve_cell(
-                v,
-                h,
-                d,
-                &repo_seats()
-                    .into_iter()
-                    .find(|(s, _)| s == seat)
-                    .map(|(_, p)| p)
-                    .unwrap(),
-                Some("github.com/team/project"),
-                seat,
-                "pi",
-                "budget",
-            )
-            .unwrap()
-        };
-        assert_eq!(pick(&view, &host, &defaults).model, "glm-4.7");
-        let google = change("pi", "google/gemini-3.8-flash");
-        assert!(validate_default(&google)
-            .unwrap_err()
-            .contains("pin zai --default"));
-        defaults.apply(&google); // Ignore even a previously stored pi default.
-        assert_eq!(pick(&view, &host, &defaults).model, "glm-4.7");
-        defaults.apply(&change("zai", "glm-5.2"));
-        assert_eq!(pick(&view, &host, &defaults).source, "default");
-        assert_eq!(pick(&view, &host, &defaults).model, "glm-5.2");
-        host.apply(&change("zai", "glm-5.3"));
-        assert_eq!(pick(&view, &host, &defaults).model, "glm-5.3");
-        let project_pin = |lane: &str, model: &str| json!({"schema":2,"project":"github.com/team/project","seat":seat,"lane":lane,"tier":"budget","model":model,"at":1,"expires":null});
-        view.entries.insert(
-            vega_registry::pins::key("proteus", "github.com/team/project", seat, "zai", "budget"),
-            project_pin("zai", "glm-4.7"),
-        );
-        assert_eq!(pick(&view, &host, &defaults).source, "project");
-        assert_eq!(pick(&view, &host, &defaults).model, "glm-4.7");
-        host.apply(&google);
-        assert_eq!(pick(&view, &host, &defaults).source, "host");
-        assert_eq!(pick(&view, &host, &defaults).lane, "pi");
-        view.entries.insert(
-            vega_registry::pins::key("proteus", "github.com/team/project", seat, "pi", "budget"),
-            project_pin("pi", "google/gemini-4-argon"),
-        );
-        assert_eq!(pick(&view, &host, &defaults).model, "google/gemini-4-argon");
-    }
-
     #[test]
     fn every_layer_and_limited_host_default_exclusion() {
         let seat = seats::DEFAULT_SEAT;
@@ -827,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_pi_wins_over_zai_chain_but_not_project_or_host() {
+    fn overlay_pi_is_overridden_by_project_or_host() {
         let seat = seats::DEFAULT_SEAT;
         let mut pins = seats::pins(seats::SEATS, seat).unwrap();
         pins.insert(
@@ -843,7 +779,7 @@ mod tests {
             },
         );
         let mut host = Config::default();
-        let mut defaults = Config::default();
+        let defaults = Config::default();
         let mut view = vega_registry::View::default();
         let pick = |v: &vega_registry::View, h: &Config, d: &Config| {
             resolve_cell(
@@ -858,15 +794,6 @@ mod tests {
             )
             .unwrap()
         };
-        // Overlay beats the entire zai chain, including a zai default.
-        defaults.apply(&Change {
-            seat: seat.into(),
-            lane: "zai".into(),
-            tier: "budget".into(),
-            model: Some("glm-5.2".into()),
-            clear: false,
-            until: None,
-        });
         let resolved = pick(&view, &host, &defaults);
         assert_eq!(
             (
@@ -894,24 +821,18 @@ mod tests {
             json!({"schema":2,"project":"github.com/team/project","seat":seat,"lane":"pi","tier":"budget","model":"google/gemini-4-argon","at":1,"expires":null}),
         );
         assert_eq!(pick(&view, &host, &defaults).model, "google/gemini-4-argon");
-        // Without the overlay pin the historical zai chain returns
-        // (default zai beats repo zai).
         let repo = seats::pins(seats::SEATS, seat).unwrap();
-        assert_eq!(
-            resolve_cell(
-                &view,
-                &Config::default(),
-                &defaults,
-                &repo,
-                None,
-                seat,
-                "pi",
-                "budget"
-            )
-            .unwrap()
-            .model,
-            "glm-5.2"
-        );
+        assert!(resolve_cell(
+            &view,
+            &Config::default(),
+            &defaults,
+            &repo,
+            None,
+            seat,
+            "pi",
+            "budget"
+        )
+        .is_none());
     }
 
     #[test]
@@ -1074,13 +995,13 @@ mod tests {
         // The seats overlay says budget here too; lanista's entry agrees.
         assert_eq!(row["cost"], "budget");
         assert_eq!(row["cost_origin"], "local");
-        // Untouched tiers keep the zai fallback, with no route facts.
+        // Untouched tiers have no global Pi pin.
         let row = rows
             .iter()
             .find(|r| r["lane"] == "pi" && r["tier"] == "budget")
             .unwrap();
-        assert_eq!(row["model"], "glm-4.7");
-        assert_eq!(row["resolved_lane"], "zai");
+        assert_eq!(row["model"], serde_json::Value::Null);
+        assert_eq!(row["resolved_lane"], "pi");
         assert_eq!(row["cost"], serde_json::Value::Null);
     }
 }

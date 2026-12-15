@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 330 · 2026-12-15
+
+- migration: Zai seats and the Pi fallback are removed. Configure Pi host or project
+  pins or a host seats overlay; puck's Google pins remain supported. Codex flagship
+  now selects `gpt-6.3-astra`; the gate defaults to Codex and Claude reviewers.
+
 ## 329 · 2026-12-14
 
 - feature: A host declaring Rex now selects the terminal adapter. It keeps metadata

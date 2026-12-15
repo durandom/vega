@@ -15,8 +15,8 @@ Design: [lanista-catalog.md](../../docs/design/lanista-catalog.md).
 
 A host can extend its own tiers without repo edits in `~/.config/vega/lanista/seats.local.json`
 (entries: provider lane, gateway pin such as `enmaas/<id>`, tier, `cost`); seats sync never touches
-that file, invalid entries are reported and skipped, and an overlay pi pin for a tier wins over the
-zai fallback. Puck's EnMaaS gateway is configured this way; see the design doc's overlay section.
+that file, invalid entries are reported and skipped, and an overlay pi pin supplies a tier without a
+repo global pin. Puck's EnMaaS gateway is configured this way; see the design doc's overlay section.
 
 Agent guide: `vega skills lanista`
 

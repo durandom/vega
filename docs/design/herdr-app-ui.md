@@ -539,7 +539,7 @@ context, the project window holds details and actions.
   vega-inbox does. Reads poll every 15 s and redraw only when the data changed.
 - **Status line** (`vega` mod): after machine, branch and agent count, segments for the focused
   terminal's project: name with decisions, asks and notes; beads in progress and ready; CI;
-  the capacity of the focused agent's provider (claude, codex, zai for pi); beads sync. Each
+  the capacity of the focused agent's provider when known (claude or codex); beads sync. Each
   segment opens the project window on its tab. Local projects only for asks, beads and CI.
 - **Sidebar**: one summary badge per project (decisions + waiting + notes; blocked colour when
   a decision or a waiting agent is in it). A click opens the most urgent view: Decisions, the
@@ -599,9 +599,8 @@ visible. Each host group lists seat, lane and tier, effective model, source
 The Default group is independent of host/project overrides: one read-only
 `vega lanista pin <lane> --tier <tier> --default` per unique seat/lane/tier reads
 its model, source and expiry. That command currently prints named text fields.
-Pi is omitted from Default because the CLI rejects pi default writes; use zai's
-default cells for its fallback. Host pi cells still offer only their own allowlist,
-even when the displayed effective model is inherited from zai.
+Pi is omitted from Default because the CLI rejects pi default writes. Host pi cells
+offer their own allowlist; Pi has no repo global tier.
 
 Choose model opens an inline dropdown containing only the row's `allowed` models.
 Selection runs `vega lanista pin <lane> --tier <tier> --host <host> --set <model>`;

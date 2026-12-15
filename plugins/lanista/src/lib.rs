@@ -10,13 +10,6 @@ use vega_herdr::Failure;
 /// `vega lanista pin`. An unavailable registry falls back to the shipped pins.
 pub fn resolve(provider: &str, tier: &str, cwd: &Path) -> Result<String, Failure> {
     let pins = seats::effective(seats::DEFAULT_SEAT).expect("embedded seats are tested");
-    let pin = seats::global(&pins, provider, tier).ok_or_else(|| {
-        Failure::new(
-            "usage",
-            format!("no {tier} pin for kind {provider}"),
-            "use --kind claude|codex|pi|agy, or pass an explicit --model after --",
-        )
-    })?;
     let local = vega_herdr::state::post_host();
     let host_config = hosts::read(&local).unwrap_or_default();
     let defaults = hosts::read_default(&local).unwrap_or_default();
@@ -30,9 +23,10 @@ pub fn resolve(provider: &str, tier: &str, cwd: &Path) -> Result<String, Failure
         provider,
         tier,
     );
-    let fallback = fallback_pin
-        .as_ref()
-        .map_or_else(|| pin.model.clone(), |p| p.model.clone());
+    let missing = || {
+        Failure::new("tier_missing", format!("no {tier} pin for kind {provider}"),
+        "configure a host or project pin, add a host seats overlay, or pass an explicit --model after --")
+    };
     let report = |p: Option<&hosts::Resolution>| {
         if provider == "pi" {
             if let Some(p) = p {
@@ -53,12 +47,12 @@ pub fn resolve(provider: &str, tier: &str, cwd: &Path) -> Result<String, Failure
         && std::env::var_os("VEGA_LANISTA_PIN_HOSTS").is_none()
     {
         report(fallback_pin.as_ref());
-        return Ok(fallback);
+        return fallback_pin.map(|p| p.model).ok_or_else(missing);
     }
     let project = vega_herdr::project::resolve_optional(cwd, &vega_herdr::state::post_host())?;
     let Some(project) = project else {
         report(fallback_pin.as_ref());
-        return Ok(fallback);
+        return fallback_pin.map(|p| p.model).ok_or_else(missing);
     };
     let record = vega_registry::pins::Pin {
         schema: 2,
@@ -83,12 +77,15 @@ pub fn resolve(provider: &str, tier: &str, cwd: &Path) -> Result<String, Failure
                 tier,
             );
             report(resolved.as_ref());
-            Ok(resolved.map_or(fallback, |p| p.model))
+            resolved
+                .or(fallback_pin)
+                .map(|p| p.model)
+                .ok_or_else(missing)
         }
         Err(e) => {
             eprintln!("vega lanista: registry unavailable: {e}; using host/global fallback");
             report(fallback_pin.as_ref());
-            Ok(fallback)
+            fallback_pin.map(|p| p.model).ok_or_else(missing)
         }
     }
 }
@@ -157,12 +154,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pi_overrides_google_but_defaults_to_zai() {
+    fn pi_overrides_google_without_global_default() {
         let mut config = hosts::Config::default();
         let view = vega_registry::View::default();
         assert_eq!(
-            select(&view, &config, "p", seats::DEFAULT_SEAT, "pi", "budget").unwrap(),
-            "glm-4.7"
+            select(&view, &config, "p", seats::DEFAULT_SEAT, "pi", "budget"),
+            None
         );
         config.apply(&hosts::Change {
             seat: seats::DEFAULT_SEAT.into(),

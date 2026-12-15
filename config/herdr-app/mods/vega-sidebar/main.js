@@ -894,7 +894,7 @@ export default class Agents extends View {
     if (!props()?.globalConfig) body.child(div().text_color(t.dim).child("Project pins override inherited models. New pins do not expire; Reset restores inheritance."));
     return body.children(groups.map(group => v_flex().id(`models-group-${group.name}`).gap(6).p(8).rounded(6).bg(t.surface)
       .child(div().font_semibold().child(group.name))
-      .when(group.defaults, el => el.child(div().text_size(11).text_color(t.dim).child("Pi inherits zai defaults.")))
+      .when(group.defaults, el => el.child(div().text_size(11).text_color(t.dim).child("Pi uses host or project pins or a host overlay.")))
       .children(group.rows.map(row => {
         const key = `${group.defaults ? "default" : row.host}/${row.seat}/${row.lane}/${row.tier}`;
         return v_flex().id(`model-${key}`).gap(3)

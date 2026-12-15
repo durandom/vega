@@ -46,7 +46,7 @@ overlay with one diagnostic. `vega lanista doctor` prints the overlay state.
 The overlay merges once in `seats::effective()` — repo pins plus overlay pins, overlay first, so an overlay
 pin wins for its (provider, tier) — and feeds every resolution site (change validation, `resolve_cell`, the
 `hosts` rows, `lanista pin`, mux tier selection). Precedence stays project > host > registry default >
-overlay > repo global. For lane pi an overlay pin for the tier wins over the historical zai chain; project
+overlay > repo global. For lane pi an overlay supplies the tier when no project or host pin exists; project
 and host pi pins still outrank it. `hosts` rows show such cells with source `overlay` and the resolved
 lane `pi`; the lane allowlist includes the gateway id.
 
@@ -105,17 +105,15 @@ the current checkout's project pins for private targets, returning source
 `project`, `host`, `default`, or `global` per cell, including expiry and allowlists.
 Default keys survive reconciliation and are excluded from legacy project migration.
 
-Pi's explicit project pin, then host pin, wins first. Without either, Pi uses the
-entire zai chain: project zai > host zai > registry default zai > repo zai.
-A stored default for lane pi is ignored; `pin pi --default --set` is refused with
-a hint to use `pin zai --default --set <glm-model>`. This preserves private Pi's
-zai/GLM defaults while allowing puck's explicit Google host pins.
+Pi resolves project pin > host pin > host seats overlay. Pi has no global tier.
+A stored default for lane pi is ignored; `pin pi --default --set` is refused.
+Puck can use its explicit Google host pins.
 
 Puck was inspected read-only: Codex's existing pins are present; Pi accepts
 provider/id and lists `google/gemini-4-argon` and `google/gemini-3.8-flash`.
 The pi lane allowlists Argon and Flash without global tiers. Mux uses lane pi
-project/host overrides first, then the historical zai/GLM global fallback;
-explicit model flags still win. Source output identifies pi versus zai fallback. No puck
+project/host overrides first, then a host seats overlay;
+explicit model flags still win. Without a pin, resolution fails with a hint. No puck
 mapping is hardcoded: host assignments are registry data to set after deploy.
 
 Inbox-only writes send `vega.cmd.<theme-control>.lanista.<self>` with a bounded
@@ -152,7 +150,7 @@ then the host layer and the embedded global seats (`plugins/lanista/seats.json`)
 
 ```
 vega lanista pin codex --tier budget --set gpt-6.1-sol
-vega lanista pin zai --tier budget --set glm-5.2 --until 2h
+vega lanista pin pi --tier budget --set google/gemini-3.8-flash --until 2h
 vega lanista pin codex --tier budget
 vega lanista pin codex --tier budget --clear
 ```

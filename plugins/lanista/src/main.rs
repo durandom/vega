@@ -28,7 +28,7 @@ use vega_herdr::catalog;
     bin_name = "vega lanista",
     disable_version_flag = true,
     about = "Install, configure and use lanista, the LLM model catalog",
-    after_help = "Examples:\n  vega lanista                    # install, catalog, seats (read-only)\n  vega lanista install            # from git main, seats from the vega repo\n  vega lanista pin zai --tier budget"
+    after_help = "Examples:\n  vega lanista                    # install, catalog, seats (read-only)\n  vega lanista install            # from git main, seats from the vega repo\n  vega lanista pin codex --tier budget"
 )]
 struct Cli {
     /// Print the agent guide for this plugin, SKILL.md form (read by `vega skills`)
@@ -69,7 +69,7 @@ enum Cmd {
         after_help = include_str!("../help/pin.md")
     )]
     Pin {
-        /// Provider lane, as in the seats file (zai, agy, claude, codex)
+        /// Provider lane, as in the seats file (pi, agy, claude, codex)
         provider: String,
         #[arg(long, default_value = "balanced", value_parser = seats::TIERS)]
         tier: String,
@@ -663,13 +663,6 @@ fn pin(
             format!("lanes: {}", lanes.join(" ")),
         ));
     }
-    let p = seats::global(&pins, provider, tier).ok_or_else(|| {
-        Failure::new(
-            "tier_missing",
-            format!("no {tier} pin for {provider} in seat {seat}"),
-            "add a `tier` to a pin in plugins/lanista/seats.json, then vega lanista install",
-        )
-    })?;
     let local = host();
     if default {
         if vega_herdr::state::is_inbox_only(&local) {
@@ -707,12 +700,15 @@ fn pin(
         seat,
         provider,
         tier,
-    )
-    .expect("validated global tier");
-    let mut source = resolution_source(&fallback, &local);
-    let mut effective_expiry = fallback.until;
-    let mut effective_lane = fallback.lane;
-    let mut model = fallback.model;
+    );
+    let mut source = fallback
+        .as_ref()
+        .map_or_else(|| "no pin".to_string(), |p| resolution_source(p, &local));
+    let mut effective_expiry = fallback.as_ref().and_then(|p| p.until);
+    let mut effective_lane = fallback
+        .as_ref()
+        .map_or_else(|| provider.to_string(), |p| p.lane.clone());
+    let mut model = fallback.map(|p| p.model);
     let cwd =
         env::current_dir().map_err(|e| Failure::new("project_io", e.to_string(), "check cwd"))?;
     let project = vega_herdr::project::resolve_optional(&cwd, &vega_herdr::state::post_host())
@@ -789,7 +785,7 @@ fn pin(
                     tier,
                 ) {
                     source = resolution_source(&resolved, &local);
-                    model = resolved.model;
+                    model = Some(resolved.model);
                     effective_expiry = resolved.until;
                     effective_lane = resolved.lane;
                 }
@@ -811,6 +807,13 @@ fn pin(
         }
         println!("project: {}", cell(&project));
     }
+    let model = model.ok_or_else(|| {
+        Failure::new(
+            "tier_missing",
+            format!("no {tier} pin for {provider} in seat {seat}"),
+            "configure a host or project pin or add a tier to the host seats overlay",
+        )
+    })?;
     if source != "global seats" {
         println!(
             "expires: {}",
@@ -823,9 +826,12 @@ fn pin(
     if provider == "pi" {
         println!("lane: {effective_lane}");
     }
-    println!("tier: {}", p.tier);
-    println!("role: {}", p.role);
-    println!("engine: {}", p.engine);
+    let p = pins
+        .iter()
+        .find(|p| p.provider == provider && p.model == model);
+    println!("tier: {tier}");
+    println!("role: {}", p.map_or("", |p| p.role.as_str()));
+    println!("engine: {}", p.map_or(provider, |p| p.engine.as_str()));
     // Route facts for the resolved model: lanista owns route id → canonical
     // and cost class (one bounded read); the seats pin's deprecated values
     // are the fallback, and a conflict warns with lanista winning.
@@ -983,11 +989,21 @@ fn host_pin(
         seat,
         lane,
         tier,
-    )
-    .expect("validated global tier");
+    );
     if mutation {
         println!("action: {}", if clear { "cleared" } else { "set" });
     }
+    let Some(selected) = selected else {
+        if clear {
+            println!("model: none\nsource: none\nhost: {host}\nprovider: {lane}\ntier: {tier}\nseat: {seat}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Err(Failure::new(
+            "tier_missing",
+            format!("no {tier} pin for {lane} in seat {seat}"),
+            "configure a host or project pin or add a tier to the host seats overlay",
+        ));
+    };
     println!("model: {}", cell(&selected.model));
     println!("source: {}", resolution_source(&selected, host));
     println!(

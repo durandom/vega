@@ -293,11 +293,7 @@ pub fn select(
     let model = match (&explicit_model, tier) {
         (Some(model), _) => Some(model.clone()),
         (None, Some(tier)) => {
-            let mut model = vega_lanista::resolve(kind, tier, &checkout(cwd)?)?;
-            // Pi accepts provider/model and otherwise may find an ambiguous model id.
-            if kind == "pi" && !model.contains('/') {
-                model = format!("zai/{model}");
-            }
+            let model = vega_lanista::resolve(kind, tier, &checkout(cwd)?)?;
             args.extend(["--model".into(), model.clone()]);
             Some(model)
         }
@@ -399,7 +395,11 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str();
-        for kind in ["codex", "claude", "pi", "agy"] {
+        for tier in ["flagship", "balanced", "budget"] {
+            let err = select("pi", Some(tier), &[], cwd, None).err().unwrap();
+            assert!(err.hint.contains("host or project pin"));
+        }
+        for kind in ["codex", "claude", "agy"] {
             for tier in ["flagship", "balanced", "budget"] {
                 let selected = select(kind, Some(tier), &[], cwd, None).unwrap();
                 let pins = vega_lanista::seats::pins(
@@ -408,11 +408,7 @@ mod tests {
                 )
                 .unwrap();
                 let pin = vega_lanista::seats::global(&pins, kind, tier).unwrap();
-                let expected = if kind == "pi" {
-                    format!("zai/{}", pin.model)
-                } else {
-                    pin.model.clone()
-                };
+                let expected = pin.model.clone();
                 assert_eq!(selected.model.as_deref(), Some(expected.as_str()));
                 let agent_args = spawn_args(kind, &[], &[], &selected.args);
                 assert!(agent_args.windows(2).any(|a| a == ["--model", &expected]));
@@ -478,7 +474,7 @@ mod tests {
         for text in [
             "flagship",
             "design/root-cause",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "balanced",
             "normal implementation",
             "gpt-6.1-sol",

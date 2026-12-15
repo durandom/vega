@@ -5,9 +5,24 @@ fn run(dir: &std::path::Path, args: &[&str]) -> Output {
         .current_dir(dir)
         .env("VEGA_NATS_URL", "nats://127.0.0.1:1")
         .env("VEGA_NATS_NKEY", dir.join("missing-key"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
         .args(args)
         .output()
         .unwrap()
+}
+
+#[test]
+fn pi_without_pin_has_hint_and_codex_flagship_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["pin", "pi", "--tier", "balanced"]);
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("no balanced pin"), "{text}");
+    assert!(text.contains("host or project pin"), "{text}");
+    let out = run(dir.path(), &["pin", "codex", "--tier", "flagship"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("model: gpt-6.3-astra"));
 }
 
 #[test]
@@ -20,7 +35,7 @@ fn pi_registry_default_is_rejected_before_broker_access() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stdout)
         .unwrap()
-        .contains("pin zai --default"));
+        .contains("pi has no registry default"));
 }
 
 #[test]

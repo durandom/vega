@@ -55,7 +55,7 @@ use the local `bd` CLI with a 10-second timeout and fail before launch on error.
 The brief names the bead; notes record tier/model/reason before launch.
 Without `--bead`, choose `--tier flagship|balanced|budget`: design/root-cause,
 implementation, mechanical. Flagship still needs `--why`.
-Lanista project pins resolve the model per kind (Pi uses zai);
+Lanista project and host pins resolve the model per kind (Pi has no global tier);
 `vega lanista pin <lane> --tier <tier>` shows the selected pin. Explicit
 `-m`/`--model` after `--` wins over pins; without a bead it and `--no-parent` need
 no tier. Neither bypasses bead policy or the flagship reason requirement.

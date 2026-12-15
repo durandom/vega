@@ -26,15 +26,14 @@ description: Installs and upgrades the lanista LLM model catalog, ships its seat
 - Host-local tier extensions live in `~/.config/vega/lanista/seats.local.json`
   (`{provider, pin, tier, canonical?, cost}` entries, e.g. pi pins to `enmaas/<id>`).
   Seats sync never touches it; invalid entries are reported and skipped; source
-  shows `overlay`; an overlay pi pin beats the zai fallback for its tier.
+  shows `overlay`; project and host pins take precedence.
   `canonical`/`cost` there are deprecated fallbacks: lanista's
   `~/.config/lanista/routes.local.json` owns route facts (one
   `lanista --json routes` read per command; conflicts warn, lanista wins;
   `vega lanista doctor` checks the mismatch).
 
-Pi project/host overrides may select allowlisted Google models; otherwise Pi
-uses the full zai chain: project > host > registry default > repo seats.
-`pin pi --default --set` is refused; configure `pin zai --default --set <glm-model>`.
+Pi project/host pins may select allowlisted Google models. Pi has no repo global
+tier or registry default; configure a host or project pin or a host seats overlay.
 Explicit spawn model flags win.
 
 Seats live in `plugins/lanista/seats.json`; edit the repo, not host copies.
