@@ -49,6 +49,7 @@ run = [
   "sh scripts/check-stamp.test.sh",
   "sh scripts/install-cli.test.sh",
   "python3 scripts/install-receipt.test.py",
+  "sh scripts/config-drift.test.sh",
   "python3 scripts/target-cache.test.py",
   "python3 scripts/target-profile.test.py",
   # Cargo commands have exited. The sweep also takes Cargo's nonblocking lock.
@@ -82,6 +83,8 @@ run = [
   # Toolbox hosts: new hc terminals enter the toolbox with HC_* intact. Skips elsewhere.
   "sh scripts/install-hc-toolbox-shell.sh",
   "sh scripts/install-receipt.sh --workstation",
+  # Names config units (herdr-app mods, ...) that differ from this checkout; never applies them.
+  "sh scripts/config-drift.sh",
   # Last: surface failures after all workstation install steps as well.
   "sh scripts/vegad-health.sh",
 ]
