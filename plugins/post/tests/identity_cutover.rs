@@ -8,25 +8,36 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-struct Server(Child);
+struct Server(Child, Option<std::path::PathBuf>);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        if let Some(path) = &self.1 {
+            // wait() reaps the daemon, not a child forked immediately before
+            // kill(). The next phase owns the state only after this lock is free.
+            if let Ok(lock) = fs::File::options().read(true).write(true).open(path) {
+                wait_for(|| match lock.try_lock() {
+                    Ok(()) => true,
+                    Err(fs::TryLockError::WouldBlock) => false,
+                    Err(fs::TryLockError::Error(error)) => panic!("relay lock: {error}"),
+                });
+            }
+        }
     }
 }
 /// A core without terminals as `<home>/bin/hc`: it answers `terminal.list`
 /// with an empty inventory, fails every other call, and logs each method to
-/// `$HOME/hc-calls`. Never a real core.
+/// the invoking command's `$HC_SESSION.calls`. Never a real core.
 fn fake_hc(home: &Path) {
     const HC: &str = r#"
 import json, os, sys
 request = json.loads(sys.stdin.readline())
-with open(os.path.join(os.environ['HOME'], 'hc-calls'), 'a') as f: f.write(request['method'] + '\n')
+with open(os.environ['HC_SESSION'] + '.calls', 'a') as f: f.write(request['method'] + '\n')
 if request['method'] != 'terminal.list': sys.exit(1)
 print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'terminals':[],'hidden_finished':0,'machines':[]}}), flush=True)
 "#;
-    let py = Command::new("python3")
+    let py = isolated_command("python3", home)
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
         .unwrap();
@@ -46,17 +57,17 @@ fn post_as(home: &Path, url: &str, host: &str, args: &[&str]) -> Output {
     .unwrap()
     .expect("command timed out")
 }
-fn post_command(home: &Path, url: &str, host: &str, args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vega-post"));
-    cmd.args(args)
-        .env_clear()
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
+    static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let session = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
         .env("HOME", home)
+        .env("HC_SESSION", home.join(format!("scratch-hc-{session}")))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("VEGA_POST_HOST", host)
-        .env("VEGA_NATS_URL", url)
-        // vegad's cadences (identity retry, registry refresh) at 1/20.
-        .env("VEGA_POST_TEST_SPEEDUP", "20")
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
         .env(
             "PATH",
             format!(
@@ -66,6 +77,15 @@ fn post_command(home: &Path, url: &str, host: &str, args: &[&str]) -> Command {
             ),
         )
         .current_dir(home);
+    cmd
+}
+fn post_command(home: &Path, url: &str, host: &str, args: &[&str]) -> Command {
+    let mut cmd = isolated_command(env!("CARGO_BIN_EXE_vega-post"), home);
+    cmd.args(args)
+        .env("VEGA_POST_HOST", host)
+        .env("VEGA_NATS_URL", url)
+        // vegad's cadences (identity retry, registry refresh) at 1/20.
+        .env("VEGA_POST_TEST_SPEEDUP", "20");
     cmd
 }
 #[track_caller]
@@ -83,43 +103,39 @@ fn quiesced(home: &Path, url: &str, host: &str, reason: &str) -> Server {
     quiesced_command(home, url, host, reason, &["relay", "--once"])
 }
 fn quiesced_command(home: &Path, url: &str, host: &str, reason: &str, args: &[&str]) -> Server {
-    let calls = fs::read(home.join("hc-calls")).unwrap_or_default();
     let logfile = home.join("quiesced.log");
     let mut cmd = post_command(home, url, host, args);
     cmd.stdout(fs::File::create(&logfile).unwrap())
         .stderr(Stdio::null());
-    let mut child = Server(cmd.spawn().unwrap());
+    let session = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "HC_SESSION")
+        .unwrap()
+        .1
+        .unwrap()
+        .to_owned();
+    let calls = std::path::PathBuf::from(format!("{}.calls", session.to_string_lossy()));
+    let mut child = Server(
+        cmd.spawn().unwrap(),
+        Some(home.join(format!("state/vega/post-relay-{host}.lock"))),
+    );
     wait_for(|| {
         fs::read_to_string(&logfile)
             .unwrap_or_default()
             .contains(reason)
+            && fs::read_to_string(home.join(format!("state/vega/post-relay-{host}.broker")))
+                .unwrap_or_default()
+                .contains("identity quiesced")
     });
-    std::thread::sleep(Duration::from_millis(200));
     assert!(
         child.0.try_wait().unwrap().is_none(),
         "cutover failure must stay alive"
     );
-    // Only the inventory the cutover itself reads (terminals and the layout
-    // doc): no labels, no typing, no watcher, no project work.
-    let after = fs::read(home.join("hc-calls")).unwrap_or_default();
-    let new = String::from_utf8_lossy(&after[calls.len()..]).into_owned();
-    assert!(
-        new.lines()
-            .all(|l| ["terminal.list", "doc.get"].contains(&l)),
-        "quiesced daemon started project work: {new}"
-    );
-    assert!(
-        fs::read_to_string(home.join(format!("state/vega/post-relay-{host}.broker")))
-            .unwrap()
-            .contains("identity quiesced")
-    );
     // Check the actual shared state API under the child's isolated HOME,
     // without mutating the test runner's process-global environment.
     success(
-        Command::new(std::env::current_exe().unwrap())
+        isolated_command(std::env::current_exe().unwrap(), home)
             .args(["--exact", "quiesced_state_probe", "--nocapture"])
-            .env("HOME", home)
-            .env("XDG_STATE_HOME", home.join("state"))
             .env("VEGA_POST_HOST", host)
             .env("VEGA_IDENTITY_STATE_PROBE", "1")
             .output()
@@ -128,6 +144,29 @@ fn quiesced_command(home: &Path, url: &str, host: &str, reason: &str, args: &[&s
     let status = post_as(home, url, host, &["relay", "status"]);
     assert!(!String::from_utf8_lossy(&status.stdout).contains("off:"));
     success(status);
+    if !args.contains(&"--once") {
+        // The API is available during identity approval, but demand must not
+        // open the read-model source gate or start the shared mux inventory.
+        let mut api = vega_api::Client::connect_until(
+            &home.join("run/vega/vegad.sock"),
+            std::time::Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(api.hello().host.as_deref(), Some(host));
+        api.call("health", json!({})).unwrap();
+        api.call("ui.want", json!({"client":"status", "ttl_s":120}))
+            .unwrap();
+        assert!(api.call("inventory.get", json!({})).is_err());
+        assert!(api.call("attention.get", json!({})).is_err());
+    }
+    // Audit this startup only. A fake hc launched by an earlier approved
+    // daemon may finish after that daemon was killed; it owns another log.
+    let new = fs::read_to_string(calls).unwrap_or_default();
+    assert!(
+        new.lines()
+            .all(|l| ["terminal.list", "doc.get"].contains(&l)),
+        "quiesced daemon started project work: {new}"
+    );
     child
 }
 
@@ -169,13 +208,14 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
     )
     .unwrap();
     let _server = Server(
-        Command::new("nats-server")
+        isolated_command("nats-server", home)
             .arg("-c")
             .arg(conf)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        None,
     );
     let url = format!("nats://127.0.0.1:{port}");
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -205,14 +245,14 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
     drop(quiesced(home, &url, "a", "identity_cutover"));
     let repo = home.join("repo");
     fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
+    assert!(isolated_command("git", home)
         .arg("init")
         .arg("-q")
         .arg(&repo)
         .status()
         .unwrap()
         .success());
-    assert!(Command::new("git")
+    assert!(isolated_command("git", home)
         .arg("-C")
         .arg(&repo)
         .args(["remote", "add", "origin", "git@github.com:team/repo.git"])
@@ -307,7 +347,7 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
             "https://github.com/team/other.git",
         ],
     ] {
-        assert!(Command::new("git")
+        assert!(isolated_command("git", home)
             .arg("-C")
             .arg(&repo)
             .args(args)
@@ -328,7 +368,7 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
             && error.contains("project_remote_ambiguous")
             && error.contains("vega.projectRemote")
     );
-    assert!(Command::new("git")
+    assert!(isolated_command("git", home)
         .arg("-C")
         .arg(&repo)
         .args(["config", "vega.projectRemote", "upstream"])
@@ -493,6 +533,7 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        Some(state.join("post-relay-a.lock")),
     );
     wait_for(|| {
         fs::read_to_string(&log)
@@ -574,6 +615,8 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
     // The exported ACL alone is insufficient: this deliberately overprivileged
     // broker allows STREAM.INFO. Live inbox startup must fail without a marker.
     let reader = home.join("reader");
+    fs::create_dir_all(reader.join("bin")).unwrap();
+    fs::copy(home.join("bin/hc"), reader.join("bin/hc")).unwrap();
     let cutover = reader.join("state/vega/identity-cutover");
     fs::create_dir_all(&cutover).unwrap();
     fs::create_dir_all(reader.join("config/vega")).unwrap();
@@ -844,13 +887,14 @@ fn rekey_journals_a_new_generation_replays_and_rolls_back() {
     )
     .unwrap();
     let _server = Server(
-        Command::new("nats-server")
+        isolated_command("nats-server", home)
             .arg("-c")
             .arg(conf)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        None,
     );
     let url = format!("nats://127.0.0.1:{port}");
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -878,7 +922,7 @@ fn rekey_journals_a_new_generation_replays_and_rolls_back() {
     // The project got its first remote after the flag day.
     let repo = home.join("repo");
     let git = |args: &[&str]| {
-        assert!(Command::new("git")
+        assert!(isolated_command("git", home)
             .arg("-C")
             .arg(&repo)
             .args(args)
