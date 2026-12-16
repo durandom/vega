@@ -4,6 +4,11 @@ use std::{
     time::Instant,
 };
 const BLOCK: &str = "rex:block:12345678-1234-1234-1234-123456789abc";
+// Each two-terminal reconciliation starts 22 fake CLI processes. Under CPU load,
+// the old three-second budget expired even before the initial Snapshot, without
+// any state change or event to lose. Lifecycle assertions allow scheduling time;
+// the deadlines case separately checks that short caller deadlines are enforced.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 fn id() -> TerminalId {
     TerminalId::parse(BLOCK).unwrap()
 }
@@ -419,7 +424,7 @@ fn run_case(case: &str) {
         "event-lifecycle" => {
             let mut stream = mux.events().unwrap();
             assert!(matches!(
-                stream.next(Duration::from_secs(3)).unwrap(),
+                stream.next(EVENT_TIMEOUT).unwrap(),
                 Some(Event::Snapshot(_))
             ));
             control(json!({"finished": true}));
@@ -429,7 +434,7 @@ fn run_case(case: &str) {
             )
             .unwrap();
             assert!(
-                matches!(stream.next(Duration::from_secs(3)).unwrap(), Some(Event::Finished(t)) if t.state == State::Finished { exit_code: Some(3) })
+                matches!(stream.next(EVENT_TIMEOUT).unwrap(), Some(Event::Finished(t)) if t.state == State::Finished { exit_code: Some(3) })
             );
             control(json!({"alive": false}));
             fs::write(
@@ -438,7 +443,7 @@ fn run_case(case: &str) {
             )
             .unwrap();
             assert_eq!(
-                stream.next(Duration::from_secs(3)).unwrap(),
+                stream.next(EVENT_TIMEOUT).unwrap(),
                 Some(Event::Removed(id()))
             );
         }
@@ -483,12 +488,12 @@ fn run_case(case: &str) {
             assert_spawn(mux, &spec(), &id());
             let mut stream = mux.events().unwrap();
             assert!(
-                matches!(stream.next(Duration::from_secs(3)).unwrap(),Some(Event::Snapshot(ts)) if ts.len()==2)
+                matches!(stream.next(EVENT_TIMEOUT).unwrap(),Some(Event::Snapshot(ts)) if ts.len()==2)
             );
             mux.set_meta(&id(), &[("vega.group", Some("events"))])
                 .unwrap();
             assert!(
-                matches!(stream.next(Duration::from_secs(3)).unwrap(),Some(Event::Changed(t)) if t.meta.get("vega.group").is_some_and(|v|v=="events"))
+                matches!(stream.next(EVENT_TIMEOUT).unwrap(),Some(Event::Changed(t)) if t.meta.get("vega.group").is_some_and(|v|v=="events"))
             );
             control(json!({"title":"changed"}));
             fs::write(
@@ -497,19 +502,16 @@ fn run_case(case: &str) {
             )
             .unwrap();
             assert!(
-                matches!(stream.next(Duration::from_secs(3)).unwrap(),Some(Event::Changed(t)) if t.title=="changed")
+                matches!(stream.next(EVENT_TIMEOUT).unwrap(),Some(Event::Changed(t)) if t.title=="changed")
             );
             fs::write(
                 root().join("events"),
                 "{\"type\":\"block_event\",\"seq\":10}\n{\"type\":\"block_event\",\"seq\":12}\n",
             )
             .unwrap();
-            assert_eq!(
-                stream.next(Duration::from_secs(3)).unwrap(),
-                Some(Event::Missed)
-            );
+            assert_eq!(stream.next(EVENT_TIMEOUT).unwrap(), Some(Event::Missed));
             assert!(matches!(
-                stream.next(Duration::from_secs(3)).unwrap(),
+                stream.next(EVENT_TIMEOUT).unwrap(),
                 Some(Event::Snapshot(_))
             ));
             control(json!({"disconnect":true}));
@@ -521,7 +523,7 @@ fn run_case(case: &str) {
             control(json!({}));
             let mut stream = mux.events().unwrap();
             assert!(matches!(
-                stream.next(Duration::from_secs(3)).unwrap(),
+                stream.next(EVENT_TIMEOUT).unwrap(),
                 Some(Event::Snapshot(_))
             ));
         }
