@@ -202,6 +202,7 @@ pub fn spawn(
         .then(vega_herdr::launch::toolbox_launcher)
         .flatten();
     if let Some(p) = prompt {
+        args.extend(prompt_flag(kind).map(String::from));
         args.push(if no_parent && own.is_none() {
             p.into()
         } else {
@@ -568,9 +569,24 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The flag before the launch prompt. agy (1.5.32) rejects a positional
+/// prompt and reads it only from -p, -i or stdin; -i keeps the session
+/// interactive. The other kinds take the prompt as the last argument.
+fn prompt_flag(kind: &str) -> Option<&'static str> {
+    (kind == "agy").then_some("-i")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_gets_its_prompt_through_the_interactive_flag() {
+        assert_eq!(prompt_flag("agy"), Some("-i"));
+        for kind in ["claude", "codex", "pi"] {
+            assert_eq!(prompt_flag(kind), None, "{kind}");
+        }
+    }
 
     #[test]
     fn env_warning_names_keys_not_values_and_only_with_the_launcher() {
