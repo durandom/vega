@@ -172,3 +172,62 @@ impl Identity {
         })
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/rex/cli.rs"]
+mod fixture;
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rex_calls_enforce_their_deadlines() {
+        const CHILD: &str = "VEGA_REX_DEADLINE_METHOD";
+        if let Ok(method) = std::env::var(CHILD) {
+            let params = match method.as_str() {
+                "server.version" => json!({}),
+                "session.describe_block" => {
+                    json!({"session_id":"session:32345678-1234-1234-1234-123456789abc","block_id":fixture::BLOCK.trim_start_matches("rex:")})
+                }
+                _ => {
+                    json!({"session_id":"session:32345678-1234-1234-1234-123456789abc","block_id":fixture::BLOCK.trim_start_matches("rex:"),"args":{}})
+                }
+            };
+            // Call the slow method directly. A get() deadline could expire
+            // in preceding identity/resolve calls without ever reaching it.
+            let start = Instant::now();
+            assert!(
+                call(&method, params, Deadline::new(Duration::from_millis(150)))
+                    .unwrap_err()
+                    .is_timeout()
+            );
+            assert!(start.elapsed() < Duration::from_secs(1));
+            return;
+        }
+        for method in [
+            "server.version",
+            "session.describe_block",
+            "com.superlogical.terminal.process",
+        ] {
+            let f = fixture::Fixture::new();
+            f.control(json!({"slow_method":method}));
+            let out = f
+                .command(std::env::current_exe().unwrap().to_str().unwrap())
+                .args([
+                    "--exact",
+                    "mux::rex::transport::tests::rex_calls_enforce_their_deadlines",
+                    "--nocapture",
+                ])
+                .env(CHILD, method)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{method}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

@@ -9,6 +9,12 @@ use std::{
 };
 pub const BLOCK: &str = "rex:block:12345678-1234-1234-1234-123456789abc";
 pub const SHELL: &str = "rex:block:22345678-1234-1234-1234-123456789abc";
+pub fn install(root: &Path, executable: &Path) {
+    fs::write(executable, include_str!("rex.sh")).unwrap();
+    fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("rex.py"), include_str!("rex.py")).unwrap();
+    fs::write(root.join("schemas.json"), include_str!("schemas.json")).unwrap();
+}
 pub struct Fixture(pub tempfile::TempDir);
 impl Fixture {
     pub fn new() -> Self {
@@ -17,9 +23,7 @@ impl Fixture {
         for dir in ["bin", "config/vega", "state", ".local/bin"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        fs::write(root.join("bin/rex"), include_str!("rex.py")).unwrap();
-        fs::set_permissions(root.join("bin/rex"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(root.join("schemas.json"), include_str!("schemas.json")).unwrap();
+        install(root, &root.join("bin/rex"));
         for name in ["hc", "herdr-app"] {
             let path = root.join("bin").join(name);
             fs::write(

@@ -2,7 +2,7 @@
 """Fake control CLI. Schemas came from read-only api describe, build 2275.
 No unknown command, method, parameter or server/client action is accepted.
 """
-import json, os, re, sys, time
+import itertools, json, os, re, shlex, sys, time
 from pathlib import Path
 root = Path(os.environ['FAKE_REX_ROOT'])
 schemas = json.loads((root / 'schemas.json').read_text())
@@ -44,13 +44,13 @@ S2 = 'session:42345678-1234-1234-1234-123456789abc'
 def row(c, bid):
     return {'block_id': bid, 'label': 'worker' if bid == B else 'shell', 'creator_name': c.get('creator', 'com.superlogical.terminal'), 'flavor': 'com.superlogical.terminal.shell', 'host_id': c.get('block_host', 'owner-files'), 'placement': 'detached' if bid == B else 'placed'}
 
-def request(method, p):
+def request(method, p, preparing=False):
     assert method in schemas, method
     if method.startswith('com.superlogical.terminal.'):
         assert set(p) == {'session_id', 'block_id', 'args'}, p
         validate(p['args'], schemas[method]['input'])
     else: validate(p, schemas[method]['input'])
-    log({'method': method, 'params': p})
+    if not preparing: log({'method': method, 'params': p})
     c = cfg()
     if c.get('offline'): fail()
     if c.get('slow_method') == method: time.sleep(2)
@@ -121,6 +121,37 @@ def request(method, p):
     validate(out, schemas[method]['output'])
     return out
 
+def prepare_reads():
+    # One interpreter per fixture state, rather than one per inventory field.
+    # Only pure reads are prepared. Dynamic/slow fixtures always use Python.
+    original = (root / 'control.json').read_text()
+    c = json.loads(original)
+    if any(c.get(k) for k in ['slow_method', 'delay']): return
+    reads = [(m, {}) for m in ['server.version', 'server.status', 'session.list']]
+    for sid, bid in [(S, B), (S2, N), (S2, B)]:
+        reads.append(('session.list_blocks', {'session_id': sid}))
+        reads.append(('session.describe_block', {'session_id': sid, 'block_id': bid}))
+        for m in ['process', 'title', 'program_status', 'size']:
+            reads.append(('com.superlogical.terminal.' + m, {'session_id': sid, 'block_id': bid, 'args': {}}))
+    for query in [B, N, 'worker', 'shell', '9abc']:
+        reads.append(('target.resolve', {'kinds': ['block'], 'queries': [query]}))
+    lines = ['if [ "$control" = %s ]; then' % shlex.quote(original), 'case "$7 $params" in']
+    for method, params in reads:
+        if c.get('move_once') and method == 'session.describe_block' and params['session_id'] == S:
+            continue # This read deliberately moves the block; never prepare it.
+        try: out = request(method, params, preparing=True)
+        except (SystemExit, AssertionError): continue # Strict fallback owns failures.
+        for keys in itertools.permutations(params):
+            encoded = json.dumps({k: params[k] for k in keys}, separators=(',', ':'))
+            lines.append('%s)' % shlex.quote(method + ' ' + encoded))
+            lines.append('printf \'{"method":"%s","params":%%s}\\n\' "$params" >> "$FAKE_REX_ROOT/requests"' % method)
+            lines.append('printf \'%%s\\n\' %s; exit 0 ;;' % shlex.quote(json.dumps(out)))
+    lines.extend(['esac', 'fi'])
+    # A concurrent state change must never publish replies under another state.
+    if (root / 'control.json').read_text() == original:
+        path = root / ('reads.%d' % os.getpid())
+        path.write_text('\n'.join(lines) + '\n'); path.replace(root / 'reads.sh')
+
 assert os.environ.get('REX_AUTOSTART') == '0'
 assert not any(k in os.environ for k in ['REX_SERVER', 'REX_BLOCK', 'REX_SESSION', 'REX_CLIENT', 'REX_WINDOW'])
 a = sys.argv[1:]
@@ -139,7 +170,9 @@ if a == ['events', '--all', '--json']:
             offset = len(lines)
         time.sleep(0.01)
 elif len(a) == 4 and a[:2] == ['api', 'call'] and a[-1] == '-':
-    print(json.dumps(request(a[2], json.load(sys.stdin))))
+    out = request(a[2], json.load(sys.stdin))
+    prepare_reads()
+    print(json.dumps(out))
 elif a == ['do', '-', '--json']:
     # Interpret only the adapter's literal calls, with an incarnation assertion.
     script = sys.stdin.read().splitlines()
@@ -172,5 +205,6 @@ elif a == ['do', '-', '--json']:
         assert match, line
         assert match.group(1) in ['block.event', 'block.close', 'session.create', 'session.new_block']
         out = request(match.group(1), literal(match.group(2)))
+    prepare_reads()
     print(json.dumps(out))
 else: raise AssertionError(a)

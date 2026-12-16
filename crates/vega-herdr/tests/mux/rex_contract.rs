@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+#[path = "../fixtures/rex/cli.rs"]
+mod fixture;
 const BLOCK: &str = "rex:block:12345678-1234-1234-1234-123456789abc";
 // Each two-terminal reconciliation starts 22 fake CLI processes. Under CPU load,
 // the old three-second budget expired even before the initial Snapshot, without
@@ -46,11 +48,7 @@ fn spec() -> Spawn {
 }
 fn fixture() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rex");
-    for (from, to) in [("rex.py", "rex"), ("schemas.json", "schemas.json")] {
-        fs::copy(src.join(from), d.path().join(to)).unwrap();
-    }
-    fs::set_permissions(d.path().join("rex"), fs::Permissions::from_mode(0o755)).unwrap();
+    fixture::install(d.path(), &d.path().join("rex"));
     fs::create_dir_all(d.path().join("config/vega")).unwrap();
     fs::write(d.path().join("config/vega/mux.toml"), "backend = \"rex\"\n").unwrap();
     fs::write(d.path().join("control.json"), "{}").unwrap();
@@ -81,6 +79,50 @@ fn run_case(case: &str) {
     let mux = mux::current().unwrap();
     assert_eq!(mux.backend(), Backend::Rex);
     match case {
+        "prepared-reads" => {
+            // Model a loaded host's 300 ms interpreter startup. The former
+            // 22 Python starts exceeded the production five-second scan budget.
+            // Prepared reads keep that budget and the real CLI fan-out intact.
+            let script = root().join("rex.py");
+            let original = fs::read_to_string(&script).unwrap();
+            fs::write(&script, format!("import os, time\nwith open(os.environ['FAKE_REX_ROOT'] + '/python-starts', 'a') as f: f.write('started\\n')\ntime.sleep(0.3)\n{original}")).unwrap();
+            let starts = || {
+                fs::read_to_string(root().join("python-starts"))
+                    .unwrap()
+                    .lines()
+                    .count()
+            };
+            assert_eq!(mux.list().unwrap().len(), 2);
+            assert_eq!(requests().len(), 22);
+            assert_eq!(starts(), 1, "one interpreter prepares all pure reads");
+            assert_eq!(mux.list().unwrap().len(), 2);
+            assert_eq!(starts(), 1, "unchanged reads use only shell builtins");
+            control(json!({"title":"worker's $HOME"}));
+            assert_eq!(mux.get(&id()).unwrap().title, "worker's $HOME");
+            assert_eq!(starts(), 2, "state changes invalidate prepared replies");
+            // An unrecognized request must still reach strict schema validation.
+            let input = root().join("invalid.json");
+            fs::write(&input, r#"{"unexpected":true}"#).unwrap();
+            let out = Command::new(root().join("rex"))
+                .args([
+                    "--autostart=false",
+                    "--color=never",
+                    "--timeout",
+                    "5000ms",
+                    "api",
+                    "call",
+                    "server.version",
+                    "-",
+                ])
+                .env_clear()
+                .env("FAKE_REX_ROOT", root())
+                .env("REX_AUTOSTART", "0")
+                .stdin(fs::File::open(input).unwrap())
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert_eq!(starts(), 3);
+        }
         "lifecycle" => {
             assert_eq!(
                 mux.caps(),
@@ -281,19 +323,9 @@ fn run_case(case: &str) {
             );
         }
         "deadlines" => {
-            for field in [
-                "server.version",
-                "session.describe_block",
-                "com.superlogical.terminal.process",
-            ] {
-                control(json!({"slow_method":field}));
-                let start = Instant::now();
-                assert!(mux
-                    .get_within(&id(), Duration::from_millis(150))
-                    .unwrap_err()
-                    .is_timeout());
-                assert!(start.elapsed() < Duration::from_secs(1));
-            }
+            // Individual slow methods are covered directly in transport's
+            // rex_calls_enforce_their_deadlines, without preceding CLI calls.
+            // This case checks that a sequence shares one caller deadline.
             control(json!({"delay":0.055}));
             let start = Instant::now();
             assert!(mux
@@ -301,8 +333,12 @@ fn run_case(case: &str) {
                 .unwrap_err()
                 .is_timeout());
             assert!(start.elapsed() < Duration::from_secs(1));
-            control(json!({"slow_method":"session.list"}));
+            control(json!({}));
             let mut events = mux.events().unwrap();
+            // Subscription startup is a separate operation. Only the next()
+            // scan is deliberately slow; its deadline assertion does not
+            // require unrelated identity reads to beat a short caller budget.
+            control(json!({"slow_method":"server.version"}));
             let start = Instant::now();
             assert!(events
                 .next(Duration::from_millis(200))
@@ -564,6 +600,7 @@ fn rex_terminal_contract() {
         return;
     }
     for case in [
+        "prepared-reads",
         "lifecycle",
         "unsupported",
         "partial",
