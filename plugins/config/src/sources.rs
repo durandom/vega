@@ -14,7 +14,7 @@ macro_rules! default {
 }
 
 /// Every embedded default: (path relative to `config/`, text).
-pub const DEFAULTS: [(&str, &str); 71] = [
+pub const DEFAULTS: [(&str, &str); 73] = [
     default!("instructions/role.md"),
     default!("instructions/interaction.md"),
     default!("instructions/reasoning.md"),
@@ -26,6 +26,7 @@ pub const DEFAULTS: [(&str, &str); 71] = [
     default!("claude/output-styles/caveman-eli5.md"),
     default!("claude/output-styles/caveman-lite.md"),
     default!("claude/settings.json"),
+    default!("codex/statusline.toml"),
     default!("agentsview/LOCAL-SETUP.md"),
     // Read by vega_herdr::capacity (window scopes), not rendered to a target.
     default!("capacity/windows.toml"),
@@ -33,6 +34,7 @@ pub const DEFAULTS: [(&str, &str); 71] = [
     default!("dcg/hook.json"),
     default!("pi/extensions/dcg-guard.ts"),
     default!("pi/extensions/vega.ts"),
+    default!("pi/extensions/vega-statusline.ts"),
     default!("dcg/packs/oc.yaml"),
     default!("herdr-app/mods/vega/main.js"),
     default!("herdr-app/mods/vega/terminals.js"),
@@ -262,6 +264,7 @@ mod tests {
         for dir in [
             "instructions",
             "claude/output-styles",
+            "codex",
             "agentsview",
             "capacity",
             "dcg/packs",

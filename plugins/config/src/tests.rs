@@ -1540,3 +1540,173 @@ fn pi_hooks_are_bounded_managed_whole_file_and_preserve_foreign_extensions() {
     fs::remove_dir_all(ctx.env.home.join(".pi")).unwrap();
     assert!(plan(&ctx, unit).unwrap().skip.is_some());
 }
+
+#[test]
+fn statusline_group_manages_claude_agy_pi_and_codex_units_safely() {
+    let (_d, ctx) = setup();
+    let selected = select(&["statusline".to_string()]).unwrap();
+    assert_eq!(
+        selected,
+        [
+            Unit::ClaudeStatusline,
+            Unit::AgyStatusline,
+            Unit::CodexStatusline,
+            Unit::PiStatusline,
+        ]
+    );
+    assert!(selected.iter().all(|u| u.personal()));
+
+    // Missing ~/.gemini/antigravity-cli and missing ~/.codex/config.toml skip cleanly.
+    assert!(plan(&ctx, Unit::AgyStatusline).unwrap().skip.is_some());
+    assert!(plan(&ctx, Unit::CodexStatusline).unwrap().skip.is_some());
+    assert_eq!(
+        apply(&ctx, Unit::CodexStatusline, &BTreeSet::new()),
+        Outcome::Skipped("no ~/.codex/config.toml".into())
+    );
+    assert!(!ctx.env.home.join(".codex/config.toml").exists());
+
+    // Populate pre-existing user settings to verify key-merge preservation and backups.
+    let claude_path = ctx.env.home.join(".claude/settings.json");
+    fs::write(
+        &claude_path,
+        "{\"outputStyle\":\"caveman-lite\",\"theme\":\"dark\",\"statusLine\":{\"type\":\"command\",\"command\":\"old-ccstatusline\"}}\n",
+    )
+    .unwrap();
+    let agy_dir = ctx.env.home.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_dir).unwrap();
+    let agy_path = agy_dir.join("settings.json");
+    fs::write(
+        &agy_path,
+        "{\"colorScheme\":\"dark\",\"usageIndicators\":[\"context\",\"quota\"]}\n",
+    )
+    .unwrap();
+    let codex_path = ctx.env.home.join(".codex/config.toml");
+    let codex_initial = "# user comment\nmodel = \"gpt-6.3-astra\"\n\n[projects.\"/Users/test/repo\"]\ntrust_level = \"trusted\"\n\n[tui]\ntheme = \"catppuccin-mocha\"\n";
+    fs::write(&codex_path, codex_initial).unwrap();
+
+    // chezmoi refusal on every statusline target.
+    for (unit, target) in [
+        (Unit::ClaudeStatusline, claude_path.clone()),
+        (Unit::AgyStatusline, agy_path.clone()),
+        (Unit::CodexStatusline, codex_path.clone()),
+        (
+            Unit::PiStatusline,
+            ctx.env.home.join(".pi/agent/extensions/vega-statusline.ts"),
+        ),
+    ] {
+        assert!(matches!(
+            apply(&ctx, unit, &BTreeSet::from([target])),
+            Outcome::Managed(_)
+        ));
+    }
+
+    // Apply all four units and verify targets, backups, idempotence, and redacted evidence.
+    for unit in selected {
+        let (out, ev) = apply_report(&ctx, unit, &BTreeSet::new());
+        assert_eq!(out.kind(), "written", "{unit:?}: {out:?}");
+        let ev_str = serde_json::to_string(&ev).unwrap();
+        assert!(!ev_str.contains("old-ccstatusline"), "{ev_str}");
+        assert!(!ev_str.contains("model-with-reasoning"), "{ev_str}");
+        assert_eq!(apply(&ctx, unit, &BTreeSet::new()), Outcome::Unchanged);
+    }
+
+    let expected_cmd = format!(
+        "'{}' statusline",
+        ctx.env.home.join(".local/bin/vega").display()
+    );
+    let claude_json: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
+    assert_eq!(claude_json["outputStyle"], "caveman-lite");
+    assert_eq!(claude_json["theme"], "dark");
+    assert_eq!(
+        claude_json["statusLine"],
+        serde_json::json!({"type": "command", "command": expected_cmd, "padding": 0})
+    );
+    assert!(fs::read_to_string(backup_path(&claude_path))
+        .unwrap()
+        .contains("old-ccstatusline"));
+
+    let agy_json: Value = serde_json::from_str(&fs::read_to_string(&agy_path).unwrap()).unwrap();
+    assert_eq!(agy_json["colorScheme"], "dark");
+    assert_eq!(
+        agy_json["usageIndicators"],
+        serde_json::json!(["context", "quota"])
+    );
+    assert_eq!(
+        agy_json["statusLine"],
+        serde_json::json!({
+            "type": "command",
+            "command": expected_cmd,
+            "enabled": true,
+            "padding": 0,
+            "stack_with_default": false
+        })
+    );
+    assert!(backup_path(&agy_path).is_file());
+
+    let codex_after = fs::read_to_string(&codex_path).unwrap();
+    assert!(codex_after.contains("# user comment\nmodel = \"gpt-6.3-astra\""));
+    assert!(codex_after.contains("[projects.\"/Users/test/repo\"]\ntrust_level = \"trusted\""));
+    assert!(codex_after.contains("theme = \"catppuccin-mocha\""));
+    assert!(codex_after.contains("status_line = [\"model-with-reasoning\", \"context-used\", \"context-window-size\", \"git-branch\", \"run-state\"]"));
+    assert!(codex_after.contains("status_line_use_colors = true"));
+    assert_eq!(
+        fs::read_to_string(backup_path(&codex_path)).unwrap(),
+        codex_initial
+    );
+
+    let pi_target = ctx.env.home.join(".pi/agent/extensions/vega-statusline.ts");
+    assert!(pi_target.is_file());
+
+    // Local overrides work for both pi.statusline and codex.statusline.
+    let local_codex = sources::init(&ctx.env, "codex/statusline.toml").unwrap();
+    fs::write(
+        &local_codex,
+        "[tui]\nstatus_line = [\"model\", \"git-branch\"]\nstatus_line_use_colors = false\n",
+    )
+    .unwrap();
+    assert_eq!(
+        apply(&ctx, Unit::CodexStatusline, &BTreeSet::new()).kind(),
+        "written"
+    );
+    let codex_overridden = fs::read_to_string(&codex_path).unwrap();
+    assert!(codex_overridden.contains("status_line = [\"model\", \"git-branch\"]"));
+    assert!(codex_overridden.contains("status_line_use_colors = false"));
+
+    let local_pi = sources::init(&ctx.env, "pi/extensions/vega-statusline.ts").unwrap();
+    fs::write(&local_pi, "// local custom pi statusline\n").unwrap();
+    assert_eq!(
+        apply(&ctx, Unit::PiStatusline, &BTreeSet::new()).kind(),
+        "written"
+    );
+    assert_eq!(
+        fs::read_to_string(&pi_target).unwrap(),
+        "// local custom pi statusline\n"
+    );
+
+    // Malformed TOML fails cleanly without modifying the target file.
+    fs::write(&codex_path, "tui = [\n").unwrap();
+    assert!(apply(&ctx, Unit::CodexStatusline, &BTreeSet::new()).failed());
+    assert_eq!(fs::read_to_string(&codex_path).unwrap(), "tui = [\n");
+
+    // Verify redacted evidence keys.
+    let events: Vec<Value> =
+        serde_json::from_slice(&fs::read(evidence::path(&ctx.env)).unwrap()).unwrap();
+    assert!(events.iter().any(|e| {
+        e["unit"] == "claude.statusline"
+            && e["result"] == "written"
+            && e["writes"][0]["keys"][0]["key"] == "/statusLine"
+    }));
+    assert!(events.iter().any(|e| {
+        e["unit"] == "agy.statusline"
+            && e["result"] == "written"
+            && e["writes"][0]["keys"][0]["key"] == "/statusLine"
+    }));
+    assert!(events.iter().any(|e| {
+        e["unit"] == "codex.statusline"
+            && e["result"] == "written"
+            && e["writes"][0]["keys"]
+                .as_array()
+                .is_some_and(|ks| ks.iter().any(|k| k["key"] == "/tui/status_line"))
+    }));
+}

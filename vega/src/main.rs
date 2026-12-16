@@ -7,6 +7,7 @@ mod api;
 #[cfg(unix)]
 mod generations;
 mod resolver;
+mod statusline;
 
 use resolver::{Resolved, Resolver, REGISTRY};
 use std::env;
@@ -75,7 +76,8 @@ fn run(
         _ => {}
     }
 
-    if env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty())
+    if name != "statusline"
+        && env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty())
         && ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
             .iter()
             .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
@@ -154,7 +156,7 @@ fn home(registry: &[resolver::Builtin]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn collapse_home(path: Option<PathBuf>) -> String {
+pub(crate) fn collapse_home(path: Option<PathBuf>) -> String {
     let Some(path) = path else {
         return "unknown".into();
     };

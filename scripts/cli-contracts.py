@@ -60,13 +60,13 @@ def main():
         Path(env["HOME"]).mkdir()
         replacements = [(binaries, "<BIN>"), (scratch, "<SCRATCH>"), (ROOT, "<REPO>")]
         expected_files = set()
-        for name in names + ["vega api"]:
+        for name in names + ["vega api", "vega statusline"]:
             records = {}
-            routes = {"direct": [str(bindir / name)]} if name != "vega api" else {}
+            routes = {"direct": [str(bindir / name)]} if not name.startswith("vega ") else {}
             if name.startswith("vega-"):
                 routes["umbrella"] = [str(bindir / "vega"), name[5:]]
-            elif name == "vega api":
-                routes["umbrella"] = [str(bindir / "vega"), "api"]
+            elif name.startswith("vega "):
+                routes["umbrella"] = [str(bindir / "vega"), name[5:]]
             for route, command in routes.items():
                 records[route] = {}
                 for case, flags in CASES.items():

@@ -9,6 +9,7 @@ pub mod hc;
 pub mod inventory;
 pub mod live;
 pub mod rex;
+pub mod statusline;
 pub use live::{live, Live};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

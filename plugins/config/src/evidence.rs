@@ -31,49 +31,66 @@ pub fn event(unit: Unit, result: &str, changes: Vec<Value>) -> Value {
 pub fn change(ctx: &Ctx, unit: Unit, plan: &Plan, f: &FilePlan) -> Value {
     let mut keys = Vec::new();
     if f.follow {
-        let old: Value = f
-            .live
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or(json!({}));
-        let new: Value = serde_json::from_str(&f.text).unwrap_or(json!({}));
-        if matches!(unit, Unit::ClaudeSettings | Unit::HerdrAppSettings) {
-            let names: BTreeSet<_> = old
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.keys())
-                .chain(new.as_object().into_iter().flat_map(|m| m.keys()))
-                .collect();
-            for name in names {
+        if unit == Unit::CodexStatusline {
+            let old: Value = f
+                .live
+                .as_deref()
+                .and_then(|s| toml_edit::de::from_str(s).ok())
+                .unwrap_or(json!({}));
+            let new: Value = toml_edit::de::from_str(&f.text).unwrap_or(json!({}));
+            diff("", Some(&old), Some(&new), &mut keys);
+        } else {
+            let old: Value = f
+                .live
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or(json!({}));
+            let new: Value = serde_json::from_str(&f.text).unwrap_or(json!({}));
+            if matches!(unit, Unit::ClaudeStatusline | Unit::AgyStatusline) {
                 leaf(
-                    &format!("/{}", name.replace('~', "~0").replace('/', "~1")),
-                    old.get(name),
-                    new.get(name),
+                    "/statusLine",
+                    old.get("statusLine"),
+                    new.get("statusLine"),
                     &mut keys,
                 );
+            } else if matches!(unit, Unit::ClaudeSettings | Unit::HerdrAppSettings) {
+                let names: BTreeSet<_> = old
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                    .chain(new.as_object().into_iter().flat_map(|m| m.keys()))
+                    .collect();
+                for name in names {
+                    leaf(
+                        &format!("/{}", name.replace('~', "~0").replace('/', "~1")),
+                        old.get(name),
+                        new.get(name),
+                        &mut keys,
+                    );
+                }
+            } else {
+                diff("", Some(&old), Some(&new), &mut keys);
             }
-        } else {
-            diff("", Some(&old), Some(&new), &mut keys);
-        }
-        if matches!(unit, Unit::ClaudeSettings | Unit::HerdrAppSettings) {
-            let last = crate::last_seeds(&ctx.env, unit);
-            for key in &mut keys {
-                // Seeded keys are compared as top-level keys; values stay private.
-                let name = key["key"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim_start_matches('/')
-                    .replace("~1", "/")
-                    .replace("~0", "~");
-                key["source_changed"] = json!(plan
-                    .seeds
-                    .as_ref()
-                    .is_some_and(|s| last.get(&name) != s.get(&name)));
-                key["reason"] = json!(if old.get(&name).is_none() {
-                    "missing_key"
-                } else {
-                    "source_changed"
-                });
+            if matches!(unit, Unit::ClaudeSettings | Unit::HerdrAppSettings) {
+                let last = crate::last_seeds(&ctx.env, unit);
+                for key in &mut keys {
+                    // Seeded keys are compared as top-level keys; values stay private.
+                    let name = key["key"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim_start_matches('/')
+                        .replace("~1", "/")
+                        .replace("~0", "~");
+                    key["source_changed"] = json!(plan
+                        .seeds
+                        .as_ref()
+                        .is_some_and(|s| last.get(&name) != s.get(&name)));
+                    key["reason"] = json!(if old.get(&name).is_none() {
+                        "missing_key"
+                    } else {
+                        "source_changed"
+                    });
+                }
             }
         }
     }

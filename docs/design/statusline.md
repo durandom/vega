@@ -1,6 +1,6 @@
 # Agent statusline: low-overhead statusline across claude, agy, pi and codex
 
-Status: design approved by the Slayer on 2026-12-16 (vega-s40nh); not yet implemented
+Status: approved by the Slayer on 2026-12-16 (vega-s40nh); implemented in vega-m7q6m
 Date: 2026-12-16
 Bead: vega-s40nh
 Builds on: [config.md](config.md), [vegad-api.md](vegad-api.md), [single-binary.md](single-binary.md), [theme-symbols.md](theme-symbols.md)
@@ -61,6 +61,7 @@ for this worktree (warm 5 s `ccstatusline` git cache, with and without a synthet
 | `vega api call health` (`vegad` Unix socket, small reply) | 0.09 s | **4.5 ms** | 0.03 + 0.04 = **0.07 s** | **3.5 ms** | 2.9 MB | 0 |
 | Native Rust prototype + 243 KiB `mux/inventory.json` + `.git/HEAD` | 0.09 s | **4.5 ms** | 0.03 + 0.04 = **0.07 s** | **3.5 ms** | **2.8 MB** | **0** |
 | **Native Rust prototype + 350 B compact `vegad` cache + `.git/HEAD`** | **0.08 s** | **4.0 ms** | 0.02 + 0.04 = **0.06 s** | **3.0 ms** | **2.8 MB** | **0** |
+| **Shipped `vega statusline` (`vega-m7q6m`) + 31-pane `statusline.json` + `theme.toml` + worktree `.git/HEAD`** | **0.06 s** | **3.0 ms** | 0.01 + 0.02 = **0.03 s** | **1.5 ms** | **3.0 MB** | **0** |
 
 Why ~22 Claude sessions pegged ~99% CPU on `proteus`: at **301 ms CPU per call**, just ~3.3 refreshes/s across
 22 sessions (~1 refresh every 6.6 s per session) burns **1.0 full CPU core continuously**, and concurrent tool/turn
@@ -193,10 +194,11 @@ rubric rules 1 and 3: reads vega state and is pointless without vega; no extra b
   and the cached `vegad` status projection, writes one ANSI-styled line to `stdout`, and exits 0. On malformed
   JSON, empty `stdin`, or missing state files it degrades gracefully (rendering whatever segments succeeded, or an
   empty line on unreadable `stdin`) and exits 0 so a statusline glitch never breaks a harness turn.
-- **Interactive / agent CLI mode (`stdin.is_terminal()`, no args):** Fulfils the AXI home-view contract
+- **Interactive / agent CLI mode (`stdin.is_terminal()` with no args, or `vega statusline status`):** Fulfils the AXI home-view contract
   ([agent-tooling-principles.md](agent-tooling-principles.md)): prints `bin:`, `description:`, the current
   terminal's resolved statusline facts (or a definitive empty state outside a vega terminal) and configured unit
-  states in TOON, plus `help` hints (`vega config diff statusline`, `vega statusline --help`).
+  states in TOON, plus `help` hints (`vega config diff statusline`, `vega statusline --help`). The explicit
+  `status` subcommand renders the same TOON view when `stdin` is redirected in an agent tool shell.
 - **Standard flags:** `--help` (`plugins/statusline/help/statusline.md` via `include_str!` if over 15 lines),
   `-v`/`-V`/`--version`, and `--skill` (`plugins/statusline/SKILL.md` with `name: vega-statusline` frontmatter,
   verified by `vega_plugin::assert_guide`). Unknown flags fail with exit code 2 and a structured `error` + `help`

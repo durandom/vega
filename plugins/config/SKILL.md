@@ -15,24 +15,21 @@ vega config check            # dcg version and per-agent guard registration
 vega config infra            # the infra vega needs: required/optional, state, next step
 ```
 
-- `vega config` lists units; groups: instructions, hooks, herdr-app.
-- `mise run install-dcg` installs checksum-pinned dcg 0.16.0 and rolls back on strict doctor failure.
-- `pi.hooks`: pi state telemetry; restart pi.
-- `pi.dcg` (in `hooks`) manages `~/.pi/agent/extensions/dcg-guard.ts`; restart pi after apply.
+- `vega config` lists units; groups: `instructions`, `hooks`, `statusline`, `herdr-app`.
+- `statusline` (`claude.statusline`, `agy.statusline`, `pi.statusline`, `codex.statusline`):
+  built-in `vega statusline`, Pi `setFooter` extension, Codex `[tui].status_line`.
+- `mise run install-dcg` installs pinned dcg 0.16.0 (rolls back on strict doctor failure).
+- `pi.hooks`: pi state telemetry; `pi.dcg` (`hooks`): `~/.pi/agent/extensions/dcg-guard.ts`; restart pi.
   `claude.settings` and `codex.hooks` merge dcg PreToolUse from `dcg/hook.json`.
-- Guards require `~/.local/bin/dcg`; absent binaries remove managed guards. Bootstrap with
+- Guards need `~/.local/bin/dcg`; absent binaries remove managed guards. Bootstrap:
   `mise run install-dcg -- --configure-hooks` (`claude.dcg` preserves preferences).
-- `dcg.config` and `dcg.packs` replace config.toml and their YAML pack targets;
-  `allowlist.toml` stays user-owned. Preview: `vega config diff dcg.config dcg.packs`.
-- Sources in `~/.config/vega/config/` override `config/` at the same relative path.
-  Edit sources; whole-file apply keeps `<file>.vega-bak`.
-- Shared JSON is key-merged. Seeded preferences preserve local choices until their source changes.
-- `claude.hooks` installs/enables `vega-hooks@vega-local` through Claude's CLI in user scope.
-  Verified installation precedes legacy hook removal. Restart Claude sessions.
-- `managed (chezmoi)`: the dotfiles still own the target; apply leaves it until they drop it.
-- `vega deploy apply` runs `vega config apply` on every host; install-cli.sh applies only `hooks`.
-- Apply retains 256 redacted results in `$XDG_STATE_HOME/vega/config-evidence.json`:
-  phases, targets, operations and presence, never values.
+- `dcg.config` and `dcg.packs` replace config.toml and YAML packs (`allowlist.toml` stays user-owned).
+- `~/.config/vega/config/` overrides `config/` at the same relative path; writes keep `<file>.vega-bak`.
+- Shared JSON/TOML is key-merged; seeded preferences preserve local edits until source changes.
+- `claude.hooks` installs/enables `vega-hooks@vega-local` via Claude CLI before removing legacy hooks.
+- `managed (chezmoi)`: dotfiles still own the target; apply leaves it alone.
+- `vega deploy apply` applies all units; `install-cli.sh` applies `hooks` only.
+- Apply retains 256 redacted events in `$XDG_STATE_HOME/vega/config-evidence.json` (never values).
 - `infra`: 50k deps warning (`mise run target-sweep`), BatchMode Git SSH auth.
   `--fleet`: auth on hc machines and registry-name checks; failures exit 1.
   Name fix: `hc machine rename <old> <host>`; SSH setup: docs/design/ssh-agent.md.

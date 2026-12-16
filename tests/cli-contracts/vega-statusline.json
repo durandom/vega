@@ -1,0 +1,44 @@
+{
+  "umbrella": {
+    "help": {
+      "argv": [
+        "--help"
+      ],
+      "status": 0,
+      "stdout": "Low-overhead agent statusline built into `vega`.\n\nUsage:\n  vega statusline           TTY: live TOON status; pipe: render 1-line ANSI statusline\n  vega statusline status    Print live TOON status (also when stdin is not a TTY)\n  vega statusline --help    Show this help\n  vega statusline --version Show the build version\n  vega statusline --skill   Print the agent guide\n\nPipe mode (`!stdin.is_terminal()`, no arguments):\n  Reads one JSON object from stdin (Claude Code or Antigravity CLI `statusLine`\n  schema: `model.{id,display_name,effort}`, `effort.level`, `conversation_id`,\n  `workspace.current_dir`, `cwd`, `context_window.{used_percentage,context_window_size}`),\n  resolves `.git/HEAD` directly (worktrees included) with zero subprocesses, reads\n  `$XDG_STATE_HOME/vega/statusline.json` (fallback: `mux/inventory.json`) using\n  `$HC_TERMINAL_ID` or `$REX_BLOCK`, reads `~/.config/vega/theme.toml` colors, and\n  writes one ANSI SGR line to stdout. Exits 0 on missing or malformed input.\n\nEnvironment:\n  HC_TERMINAL_ID / REX_BLOCK  Passive terminal lookup key in vegad projections\n  COLUMNS                     Override `/dev/tty` TIOCGWINSZ width (before TUI chrome)\n  NO_COLOR                    Non-empty disables ANSI SGR escapes\n\nExamples:\n  vega statusline status\n  vega config diff statusline\n  printf '{\"model\":{\"id\":\"claude-opus-4-6\"},\"effort\":{\"level\":\"high\"}}' | vega statusline\n",
+      "stderr": ""
+    },
+    "skill": {
+      "argv": [
+        "--skill"
+      ],
+      "status": 0,
+      "stdout": "---\nname: vega-statusline\ndescription: Renders the single-line agent statusline for Claude Code and Antigravity CLI and shows live statusline facts and unit states. Use when inspecting statusline facts or configuring agent statuslines.\n---\n\n# vega statusline\n\nBuilt-in low-overhead statusline renderer and diagnostic view across Claude Code,\nAntigravity CLI (`agy`), Pi, and Codex.\n\n```\nvega statusline           # TTY: live TOON status; pipe: render 1-line ANSI statusline\nvega statusline status    # live TOON status even when stdin is redirected\nvega statusline --help    # pipe JSON contract, environment variables and examples\n```\n\n- **Pipe mode (`!stdin.is_terminal()`, no args):** reads one Claude Code or `agy`\n  `statusLine` JSON payload from `stdin`, probes `.git/HEAD` directly with zero child\n  processes, reads `$XDG_STATE_HOME/vega/statusline.json` (falling back to\n  `mux/inventory.json`), queries `/dev/tty` width via `TIOCGWINSZ`, writes one\n  ANSI-styled Variant C line (model, effort, 8-cell half-step context hairline, git\n  branch/state, and right-aligned `bead · ↑parent · ✉ mail` or UAC attention badges),\n  and exits 0. Empty or malformed `stdin` degrades gracefully and exits 0.\n- **Interactive / `status` mode:** prints the current terminal's resolved `vegad`\n  statusline facts (keyed by `$HC_TERMINAL_ID` or `$REX_BLOCK`), git branch, and the\n  four `vega config` units under group `statusline`: `claude.statusline`,\n  `agy.statusline`, `pi.statusline`, and `codex.statusline`.\n- **Manage across harnesses:** preview with `vega config diff statusline`, apply with\n  `vega config apply statusline`. Pi uses the in-process `setFooter` extension\n  (`~/.pi/agent/extensions/vega-statusline.ts`); Codex uses `[tui].status_line` in\n  `~/.codex/config.toml`.\n",
+      "stderr": ""
+    },
+    "version": {
+      "argv": [
+        "--version"
+      ],
+      "status": 0,
+      "stdout": "vega-statusline <VERSION>\n",
+      "stderr": ""
+    },
+    "unknown-command": {
+      "argv": [
+        "contract-unknown-command"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown argument contract-unknown-command,\"valid flags: --help, --version, --skill, or `vega statusline status`; pipe Claude/AGY JSON on stdin\"\n",
+      "stderr": ""
+    },
+    "bad-flag": {
+      "argv": [
+        "--contract-bad-flag"
+      ],
+      "status": 2,
+      "stdout": "error{code,message,hint}:\n  usage,unknown argument --contract-bad-flag,\"valid flags: --help, --version, --skill, or `vega statusline status`; pipe Claude/AGY JSON on stdin\"\n",
+      "stderr": ""
+    }
+  }
+}

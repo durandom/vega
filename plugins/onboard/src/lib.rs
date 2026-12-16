@@ -189,6 +189,7 @@ pub fn whole_file(u: Unit) -> bool {
             | Unit::CodexMd
             | Unit::PiMd
             | Unit::ClaudeStyles
+            | Unit::PiStatusline
             | Unit::Agentsview
             | Unit::HerdrAppKeys
             | Unit::HerdrAppThemes
@@ -212,6 +213,32 @@ pub fn decide(ctx: &Ctx, u: Unit) -> Result<Step, String> {
         } else {
             Step::Apply
         });
+    }
+    if matches!(u, Unit::ClaudeStatusline | Unit::AgyStatusline) {
+        let f = plan.files.first();
+        let live: Value = f
+            .and_then(|f| f.live.as_deref())
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or(Value::Null);
+        let next: Value = f
+            .and_then(|f| serde_json::from_str(&f.text).ok())
+            .unwrap_or(Value::Null);
+        if live
+            .get("statusLine")
+            .is_some_and(|l| Some(l) != next.get("statusLine"))
+        {
+            return Ok(Step::Keep("you set statusLine".into()));
+        }
+    }
+    if u == Unit::CodexStatusline {
+        if let Some(f) = plan.files.first() {
+            if let Some(live) = f.live.as_deref() {
+                let set = vega_config::merge::codex_statusline_custom_keys(live, &f.text);
+                if !set.is_empty() {
+                    return Ok(Step::Keep(format!("you set {}", set.join(" "))));
+                }
+            }
+        }
     }
     if matches!(u, Unit::ClaudeSettings | Unit::HerdrAppSettings) {
         let seeds = plan.seeds.unwrap_or_default();

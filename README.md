@@ -35,6 +35,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 | [`capacity`](plugins/capacity/) | Subscription capacity from token-burn: every window, the resets ledger, token-burn's health |
 | [`lanista`](plugins/lanista/) | Install, configure and use lanista, the LLM model catalog |
 | [`skills`](plugins/skills/) | Index and loader for the plugins' agent guides |
+| [`statusline`](plugins/statusline/) | Built-in low-overhead agent statusline for Claude Code and Antigravity CLI, and statusline diagnostics |
 | [`config`](plugins/config/) | The agents', herdr-app's and dcg's config from one source; the infra model (`vega config infra`) |
 | [`onboard`](plugins/onboard/) | First run and upgrades: required and optional infra, defaults, changes since the last look |
 

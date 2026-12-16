@@ -3886,8 +3886,9 @@ fn report_metadata(
     let mut cmds: Vec<Vec<String>> = Vec::new();
     let mut phases = Phases::new();
     let mut panes: HashMap<String, Vec<String>> = HashMap::new();
-    // Local sentinels by pane, for `$label`.
+    // Local sentinels by pane, for `$label` and statusline lineage.
     let mut sentinels: HashMap<String, String> = HashMap::new();
+    let mut sentinel_parents: HashMap<String, String> = HashMap::new();
     // Headed sentinels that wait on the Slayer (`vega uac`: for the user).
     let mut for_user: Vec<vega_herdr::badges::Waiting> = Vec::new();
     let watching = vega_ci_watch::store::waiting(vega_ci_watch::unix_now());
@@ -3896,6 +3897,7 @@ fn report_metadata(
     let sym = sym.as_ref();
     for c in st::children().into_iter().filter(|c| c.machine.is_none()) {
         sentinels.insert(c.pane.clone(), c.name.clone());
+        sentinel_parents.insert(c.pane.clone(), c.parent.pane.clone());
         if terminals::is_terminal(&c.pane)
             && (sup.alive(&c.pane) == Some(false) || d.status_of(&c.pane) == "working")
         {
@@ -4000,8 +4002,10 @@ fn report_metadata(
         (b, waiting, open)
     };
     let mut tidy: Vec<hygiene::Project> = Vec::new();
+    let mut uac_badges: HashMap<String, (String, vega_herdr::badges::Badges)> = HashMap::new();
     for (key, pane, _) in &uacs {
         let (b, waiting, open) = badges_of(key);
+        uac_badges.insert(pane.clone(), (key.clone(), b));
         tidy.push(hygiene::Project {
             key: key.clone(),
             uac: live.contains(pane).then(|| pane.clone()),
@@ -4046,6 +4050,10 @@ fn report_metadata(
     // Every agent pane on this hc names its host, project and what it
     // is; remote panes get theirs from their own vegad.
     let host = st::post_host();
+    let mut sl_overlay: std::collections::BTreeMap<
+        String,
+        vega_herdr::mux::statusline::OverlayFacts,
+    > = std::collections::BTreeMap::new();
     for pane in &live {
         let uac = uacs.iter().any(|(_, p, _)| p == pane);
         let label = layout.label_token(sym, pane, sentinels.get(pane).map(String::as_str), uac);
@@ -4061,11 +4069,56 @@ fn report_metadata(
         }
         args.extend(label);
         let cwd = layout.pane(pane).and_then(|p| p["cwd"].as_str());
-        match cwd.and_then(git_of) {
+        let git = cwd.and_then(git_of);
+        match &git {
             Some(g) => args.extend(["--token".into(), format!("git={g}")]),
             None => args.extend(["--clear-token".into(), "git".into()]),
         }
+        let sl_key = vega_herdr::mux::statusline::normalize_terminal_key(pane);
+        if !sl_key.is_empty() {
+            let mail = if d.has_mail(pane) {
+                format!("\u{2709} {}", d.mail_count(pane))
+            } else {
+                String::new()
+            };
+            let mut ov = vega_herdr::mux::statusline::OverlayFacts {
+                parent: sentinel_parents.get(pane).cloned(),
+                mail: Some(mail),
+                git: Some(git.unwrap_or_default()),
+                project: layout
+                    .pane(pane)
+                    .and_then(|p| p["project"].as_str())
+                    .map(str::to_owned),
+                ..Default::default()
+            };
+            if let Some((proj_key, b)) = uac_badges.get(pane) {
+                ov.role = Some("uac".into());
+                ov.project.get_or_insert_with(|| proj_key.clone());
+                ov.uac = Some(sym.uac_name());
+                ov.notes = Some(if b.notes > 0 {
+                    format!("{}{}", sym.icon(&vega_herdr::theme::NOTES), b.notes)
+                } else {
+                    String::new()
+                });
+                ov.decisions = Some(if b.decisions > 0 {
+                    format!("{}{}", sym.icon(&vega_herdr::theme::DECISIONS), b.decisions)
+                } else {
+                    String::new()
+                });
+                ov.waiting = Some(if b.waiting > 0 {
+                    format!("{}{}", sym.icon(&vega_herdr::theme::WAITING), b.waiting)
+                } else {
+                    String::new()
+                });
+            } else if uber.as_deref() == Some(pane.as_str()) {
+                ov.role = Some("uber".into());
+            } else if sentinels.contains_key(pane) {
+                ov.role = Some("sentinel".into());
+            }
+            sl_overlay.insert(sl_key, ov);
+        }
     }
+    vega_herdr::mux::statusline::set_overlay(sl_overlay);
     for (pane, mut args) in panes {
         if !valid_pane_id(&pane) || !live.contains(&pane) {
             continue;

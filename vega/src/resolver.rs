@@ -14,7 +14,7 @@ pub struct Builtin {
 }
 
 // API is an existing umbrella control, reserved before plugin resolution.
-pub static REGISTRY: &[Builtin] = &[];
+pub static REGISTRY: &[Builtin] = &[crate::statusline::BUILTIN];
 
 pub enum Resolved<'a> {
     Builtin(&'a Builtin),

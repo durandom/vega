@@ -82,12 +82,16 @@ pub enum Unit {
     PiMd,
     ClaudeStyles,
     ClaudeSettings,
+    ClaudeStatusline,
     ClaudeDcg,
     ClaudeHooks,
+    AgyStatusline,
     CodexHooks,
+    CodexStatusline,
     PiPrefix,
     PiDcg,
     PiHooks,
+    PiStatusline,
     HcConfig,
     Skills,
     Agentsview,
@@ -106,7 +110,7 @@ pub enum Unit {
 }
 
 impl Unit {
-    pub const ALL: [Unit; 29] = [
+    pub const ALL: [Unit; 33] = [
         Unit::DcgConfig,
         Unit::DcgPacks,
         Unit::ClaudeMd,
@@ -114,12 +118,16 @@ impl Unit {
         Unit::PiMd,
         Unit::ClaudeStyles,
         Unit::ClaudeSettings,
+        Unit::ClaudeStatusline,
         Unit::ClaudeHooks,
         Unit::ClaudeDcg,
+        Unit::AgyStatusline,
         Unit::CodexHooks,
+        Unit::CodexStatusline,
         Unit::PiPrefix,
         Unit::PiDcg,
         Unit::PiHooks,
+        Unit::PiStatusline,
         Unit::HcConfig,
         Unit::Skills,
         Unit::Agentsview,
@@ -151,12 +159,16 @@ impl Unit {
             Unit::PiMd => "pi.md",
             Unit::ClaudeStyles => "claude.styles",
             Unit::ClaudeSettings => "claude.settings",
+            Unit::ClaudeStatusline => "claude.statusline",
             Unit::ClaudeDcg => "claude.dcg",
             Unit::ClaudeHooks => "claude.hooks",
+            Unit::AgyStatusline => "agy.statusline",
             Unit::CodexHooks => "codex.hooks",
+            Unit::CodexStatusline => "codex.statusline",
             Unit::PiPrefix => "pi.prefix",
             Unit::PiDcg => "pi.dcg",
             Unit::PiHooks => "pi.hooks",
+            Unit::PiStatusline => "pi.statusline",
             Unit::HcConfig => "hc.config",
             Unit::Skills => "skills",
             Unit::Agentsview => "agentsview",
@@ -186,12 +198,16 @@ impl Unit {
             Unit::PiMd => "~/.pi/agent/AGENTS.md",
             Unit::ClaudeStyles => "~/.claude/output-styles/",
             Unit::ClaudeSettings => "~/.claude/settings.json",
+            Unit::ClaudeStatusline => "~/.claude/settings.json",
             Unit::ClaudeDcg => "~/.claude/settings.json",
             Unit::ClaudeHooks => "~/.local/share/vega/claude-marketplace/, ~/.claude/settings.json",
+            Unit::AgyStatusline => "~/.gemini/antigravity-cli/settings.json",
             Unit::CodexHooks => "~/.codex/hooks.json",
+            Unit::CodexStatusline => "~/.codex/config.toml",
             Unit::PiPrefix => "~/.pi/agent/settings.json",
             Unit::PiDcg => "~/.pi/agent/extensions/dcg-guard.ts",
             Unit::PiHooks => "~/.pi/agent/extensions/vega.ts",
+            Unit::PiStatusline => "~/.pi/agent/extensions/vega-statusline.ts",
             Unit::HcConfig => "~/.config/herdr-core/config.toml",
             Unit::Skills => "~/.agents/skills/, ~/.claude/skills/",
             Unit::Agentsview => "*/skills/agentsview-finding-history/LOCAL-SETUP.md",
@@ -216,6 +232,7 @@ impl Unit {
             Unit::DcgConfig
             | Unit::PiDcg
             | Unit::PiHooks
+            | Unit::PiStatusline
             | Unit::HerdrAppKeys
             | Unit::HerdrAppLayouts
             | Unit::HerdrAppProfiles => "whole file",
@@ -229,7 +246,13 @@ impl Unit {
             Unit::DcgPacks | Unit::ClaudeStyles | Unit::HerdrAppThemes => "whole file each",
             Unit::ClaudeSettings | Unit::HerdrAppSettings => "seeded keys",
             Unit::ClaudeHooks => "plugin + legacy hook migration",
-            Unit::ClaudeDcg | Unit::CodexHooks | Unit::PiPrefix | Unit::HcConfig => "key-merge",
+            Unit::ClaudeDcg
+            | Unit::ClaudeStatusline
+            | Unit::AgyStatusline
+            | Unit::CodexHooks
+            | Unit::CodexStatusline
+            | Unit::PiPrefix
+            | Unit::HcConfig => "key-merge",
             Unit::Browser => "pinned runtime",
             Unit::Skills => "library",
         }
@@ -244,6 +267,10 @@ impl Unit {
                 | Unit::PiMd
                 | Unit::ClaudeStyles
                 | Unit::ClaudeSettings
+                | Unit::ClaudeStatusline
+                | Unit::AgyStatusline
+                | Unit::CodexStatusline
+                | Unit::PiStatusline
                 | Unit::Agentsview
                 | Unit::DcgConfig
                 | Unit::DcgPacks
@@ -264,7 +291,7 @@ impl Unit {
 }
 
 /// Unit groups for the command line.
-pub const GROUPS: [(&str, &[Unit]); 3] = [
+pub const GROUPS: [(&str, &[Unit]); 4] = [
     ("instructions", &[Unit::ClaudeMd, Unit::CodexMd, Unit::PiMd]),
     (
         "hooks",
@@ -275,6 +302,15 @@ pub const GROUPS: [(&str, &[Unit]); 3] = [
             Unit::PiPrefix,
             Unit::PiDcg,
             Unit::PiHooks,
+        ],
+    ),
+    (
+        "statusline",
+        &[
+            Unit::ClaudeStatusline,
+            Unit::AgyStatusline,
+            Unit::PiStatusline,
+            Unit::CodexStatusline,
         ],
     ),
     (
@@ -566,6 +602,36 @@ pub fn plan(ctx: &Ctx, unit: Unit) -> Result<Plan, String> {
                 home.join(".claude/settings.json"),
             )
         }
+        Unit::ClaudeStatusline => {
+            if let Some(p) = need_dir(env, ".claude") {
+                return Ok(p);
+            }
+            let vega_bin = home.join(".local/bin/vega");
+            let (f, _) = json_plan(home.join(".claude/settings.json"), true, |v| {
+                merge::claude_statusline(v, &vega_bin)
+            })?
+            .expect("created when missing");
+            Ok(Plan {
+                files: vec![f],
+                ..Plan::default()
+            })
+        }
+        Unit::AgyStatusline => {
+            if let Some(p) = need_dir(env, ".gemini/antigravity-cli") {
+                return Ok(p);
+            }
+            let vega_bin = home.join(".local/bin/vega");
+            let (f, _) = json_plan(
+                home.join(".gemini/antigravity-cli/settings.json"),
+                true,
+                |v| merge::agy_statusline(v, &vega_bin),
+            )?
+            .expect("created when missing");
+            Ok(Plan {
+                files: vec![f],
+                ..Plan::default()
+            })
+        }
         Unit::ClaudeHooks => claude_plugin::plan(ctx),
         Unit::ClaudeDcg => {
             if let Some(p) = need_dir(env, ".claude") {
@@ -611,6 +677,28 @@ pub fn plan(ctx: &Ctx, unit: Unit) -> Result<Plan, String> {
                     vec![]
                 },
                 sources: src.into_iter().collect(),
+                ..Plan::default()
+            })
+        }
+        Unit::CodexStatusline => {
+            let path = home.join(".codex/config.toml");
+            let (live, link) = read_live(&path)?;
+            let Some(live_text) = live else {
+                return Ok(Plan::skip("no ~/.codex/config.toml"));
+            };
+            let src = sources::get(env, "codex/statusline.toml")?;
+            let text = merge::codex_statusline(&live_text, &src.text)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(Plan {
+                files: vec![FilePlan {
+                    path,
+                    live: Some(live_text),
+                    link,
+                    text,
+                    follow: true,
+                    remove: false,
+                }],
+                sources: vec![src],
                 ..Plan::default()
             })
         }
@@ -669,6 +757,20 @@ pub fn plan(ctx: &Ctx, unit: Unit) -> Result<Plan, String> {
             Ok(Plan {
                 files: vec![whole(
                     home.join(".pi/agent/extensions/dcg-guard.ts"),
+                    src.text.clone(),
+                )?],
+                sources: vec![src],
+                ..Plan::default()
+            })
+        }
+        Unit::PiStatusline => {
+            if let Some(p) = need_dir(env, ".pi/agent") {
+                return Ok(p);
+            }
+            let src = sources::get(env, "pi/extensions/vega-statusline.ts")?;
+            Ok(Plan {
+                files: vec![whole(
+                    home.join(".pi/agent/extensions/vega-statusline.ts"),
                     src.text.clone(),
                 )?],
                 sources: vec![src],

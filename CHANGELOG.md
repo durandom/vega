@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 332 · 2026-12-16
+
+- unit: `claude.statusline`, `agy.statusline`, `pi.statusline` and `codex.statusline`
+  (group `statusline`) configure the low-overhead built-in `vega statusline` command
+  in Claude Code and Antigravity CLI, the in-process `setFooter` extension in Pi, and
+  `[tui].status_line` in Codex, backed by vegad's compact `statusline.json` projection.
+  Preview with `vega config diff statusline`, apply with `vega config apply statusline`,
+  and restart running agent sessions.
+
 ## 331 · 2026-12-16
 
 - unit: `pi.hooks` installs `~/.pi/agent/extensions/vega.ts` with bounded, fail-open

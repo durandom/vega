@@ -268,6 +268,137 @@ pub fn hc_draft_wait(live: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+pub fn statusline_command(vega: &Path) -> String {
+    format!(
+        "'{}' statusline",
+        vega.display().to_string().replace('\'', "'\\''")
+    )
+}
+
+/// `claude.statusline`: sets top-level `statusLine` in `~/.claude/settings.json`.
+pub fn claude_statusline(root: &mut Value, vega: &Path) -> Result<bool, String> {
+    let o = root.as_object_mut().ok_or("not a JSON object")?;
+    let want = json!({
+        "type": "command",
+        "command": statusline_command(vega),
+        "padding": 0,
+    });
+    if o.get("statusLine") == Some(&want) {
+        return Ok(false);
+    }
+    o.insert("statusLine".into(), want);
+    Ok(true)
+}
+
+/// `agy.statusline`: sets top-level `statusLine` in `~/.gemini/antigravity-cli/settings.json`.
+pub fn agy_statusline(root: &mut Value, vega: &Path) -> Result<bool, String> {
+    let o = root.as_object_mut().ok_or("not a JSON object")?;
+    let want = json!({
+        "type": "command",
+        "command": statusline_command(vega),
+        "enabled": true,
+        "padding": 0,
+        "stack_with_default": false,
+    });
+    if o.get("statusLine") == Some(&want) {
+        return Ok(false);
+    }
+    o.insert("statusLine".into(), want);
+    Ok(true)
+}
+
+/// `codex.statusline`: sets `[tui].status_line` and `[tui].status_line_use_colors`
+/// in `~/.codex/config.toml`, preserving all other sections, comments and ordering.
+pub fn codex_statusline(live: &str, src: &str) -> Result<String, String> {
+    let mut doc = live
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("not TOML: {e}"))?;
+    let src_doc = src
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("codex/statusline.toml: not TOML: {e}"))?;
+    let src_tui = src_doc
+        .get("tui")
+        .and_then(|t| t.as_table_like())
+        .ok_or("codex/statusline.toml: missing [tui] table")?;
+    let want_items: Vec<&str> = src_tui
+        .get("status_line")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.iter().map(|i| i.as_str()).collect())
+        .ok_or("codex/statusline.toml: [tui].status_line must be an array of strings")?;
+    let want_colors = src_tui
+        .get("status_line_use_colors")
+        .and_then(|v| v.as_bool())
+        .ok_or("codex/statusline.toml: [tui].status_line_use_colors must be a boolean")?;
+    if let Some(item) = doc.get("tui") {
+        if !item.is_table_like() {
+            return Err("tui is not a table".into());
+        }
+    }
+    let got_items: Option<Vec<&str>> = doc
+        .get("tui")
+        .and_then(|t| t.as_table_like())
+        .and_then(|t| t.get("status_line"))
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.iter().map(|i| i.as_str()).collect());
+    let got_colors = doc
+        .get("tui")
+        .and_then(|t| t.as_table_like())
+        .and_then(|t| t.get("status_line_use_colors"))
+        .and_then(|v| v.as_bool());
+    if got_items.as_deref() == Some(want_items.as_slice()) && got_colors == Some(want_colors) {
+        return Ok(live.to_string());
+    }
+    if !doc.contains_key("tui") {
+        doc["tui"] = toml_edit::table();
+    }
+    let mut arr = toml_edit::Array::new();
+    for item in want_items {
+        arr.push(item);
+    }
+    doc["tui"]["status_line"] = toml_edit::value(arr);
+    doc["tui"]["status_line_use_colors"] = toml_edit::value(want_colors);
+    Ok(doc.to_string())
+}
+
+/// Keys under `[tui]` already configured in `live` that differ from `expected`.
+pub fn codex_statusline_custom_keys(live: &str, expected: &str) -> Vec<&'static str> {
+    let (Ok(live_doc), Ok(exp_doc)) = (
+        live.parse::<toml_edit::DocumentMut>(),
+        expected.parse::<toml_edit::DocumentMut>(),
+    ) else {
+        return Vec::new();
+    };
+    let Some(live_tui) = live_doc.get("tui").and_then(|t| t.as_table_like()) else {
+        return Vec::new();
+    };
+    let Some(exp_tui) = exp_doc.get("tui").and_then(|t| t.as_table_like()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(got) = live_tui.get("status_line") {
+        let got_arr: Option<Vec<&str>> = got
+            .as_array()
+            .and_then(|a| a.iter().map(|i| i.as_str()).collect());
+        let exp_arr: Option<Vec<&str>> = exp_tui
+            .get("status_line")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.iter().map(|i| i.as_str()).collect());
+        if got_arr != exp_arr {
+            out.push("tui.status_line");
+        }
+    }
+    if let Some(got) = live_tui.get("status_line_use_colors") {
+        if got.as_bool()
+            != exp_tui
+                .get("status_line_use_colors")
+                .and_then(|v| v.as_bool())
+        {
+            out.push("tui.status_line_use_colors");
+        }
+    }
+    out
+}
+
 /// What [`seed`] did per key.
 #[derive(Debug, Default, PartialEq)]
 pub struct Seeded {

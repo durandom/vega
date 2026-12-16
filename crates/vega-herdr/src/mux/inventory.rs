@@ -151,12 +151,24 @@ struct Writer {
     published: Option<u64>,
     last_write: Option<Instant>,
     last_beat: Option<Instant>,
+    statusline: super::statusline::Projector,
+    last_statusline_write: Option<Instant>,
 }
 impl Writer {
     /// How long until a pending change may be written; None when nothing is pending.
     fn due(&self, key: u64, now: Instant) -> Option<Duration> {
         (self.published != Some(key)).then(|| {
             self.last_write
+                .map_or(Duration::ZERO, |w| MIN_WRITE_GAP.saturating_sub(now - w))
+        })
+    }
+    fn statusline_due(
+        &self,
+        next: &BTreeMap<String, super::statusline::TerminalFacts>,
+        now: Instant,
+    ) -> Option<Duration> {
+        self.statusline.changed(next).then(|| {
+            self.last_statusline_write
                 .map_or(Duration::ZERO, |w| MIN_WRITE_GAP.saturating_sub(now - w))
         })
     }
@@ -168,6 +180,21 @@ impl Writer {
         }
         self.shared.observe(true);
         let terminals = qualified(inventory.terminals());
+        let owner = crate::state::post_host();
+        let sl_terminals = super::statusline::build_terminals(
+            &terminals,
+            &owner,
+            &super::statusline::current_overlay(),
+        );
+        if self.statusline_due(&sl_terminals, now) == Some(Duration::ZERO) {
+            let sl_path = super::statusline::sibling_of_inventory(path);
+            if self
+                .statusline
+                .write_if_changed(&sl_path, sl_terminals.clone())
+            {
+                self.last_statusline_write = Some(now);
+            }
+        }
         let key = material_key(&terminals);
         match self.due(key, now) {
             Some(d) if d.is_zero() => {
@@ -189,8 +216,9 @@ impl Writer {
         let beat = self
             .last_beat
             .map_or(HEARTBEAT, |b| HEARTBEAT.saturating_sub(now - b));
-        self.due(key, now)
-            .map_or(beat, |d| d.min(beat))
+        let inv_wait = self.due(key, now).map_or(beat, |d| d.min(beat));
+        self.statusline_due(&sl_terminals, now)
+            .map_or(inv_wait, |d| d.min(inv_wait))
             .max(Duration::from_millis(50))
     }
 }
@@ -431,6 +459,11 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(second["terminals"].as_array().unwrap().len(), 2);
         assert_ne!(second["rev"], v["rev"]);
+        let sl: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("statusline.json")).unwrap())
+                .unwrap();
+        assert_eq!(sl["schema"], 1);
+        assert_eq!(sl["terminals"].as_object().unwrap().len(), 2);
 
         // The heartbeat refreshes only the tiny revision file.
         let full = modified(&path);

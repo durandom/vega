@@ -130,7 +130,7 @@ fn own_files_are_kept_and_claude_hooks_wait_for_the_cli() {
     fs::write(claude.join("CLAUDE.md"), "# mine\n").unwrap();
     fs::write(
         claude.join("settings.json"),
-        "{\"outputStyle\": \"Explanatory\"}\n",
+        "{\"outputStyle\": \"Explanatory\", \"statusLine\": {\"type\": \"command\", \"command\": \"my-status\"}}\n",
     )
     .unwrap();
     let ctx = ctx(d.path());
@@ -145,6 +145,10 @@ fn own_files_are_kept_and_claude_hooks_wait_for_the_cli() {
         of(Unit::ClaudeSettings),
         &Done::Kept("you set outputStyle".into())
     );
+    assert_eq!(
+        of(Unit::ClaudeStatusline),
+        &Done::Kept("you set statusLine".into())
+    );
     assert!(matches!(
         of(Unit::ClaudeHooks),
         Done::Config(Outcome::Skipped(_))
@@ -154,7 +158,62 @@ fn own_files_are_kept_and_claude_hooks_wait_for_the_cli() {
         "# mine\n"
     );
     let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
-    assert_eq!(settings, "{\"outputStyle\": \"Explanatory\"}\n");
+    assert_eq!(
+        settings,
+        "{\"outputStyle\": \"Explanatory\", \"statusLine\": {\"type\": \"command\", \"command\": \"my-status\"}}\n"
+    );
+}
+
+#[test]
+fn onboard_seeds_unconfigured_statuslines_and_keeps_custom_ones() {
+    let d = tempfile::tempdir().unwrap();
+    for dir in [
+        ".claude",
+        ".gemini/antigravity-cli",
+        ".codex",
+        ".pi/agent/extensions",
+    ] {
+        fs::create_dir_all(d.path().join(dir)).unwrap();
+    }
+    fs::write(
+        d.path().join(".claude/settings.json"),
+        "{\"theme\":\"dark\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.path().join(".gemini/antigravity-cli/settings.json"),
+        "{\"statusLine\":{\"type\":\"command\",\"command\":\"custom-agy\"}}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.path().join(".codex/config.toml"),
+        "[tui]\nstatus_line = [\"model\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        d.path().join(".pi/agent/extensions/vega-statusline.ts"),
+        "// custom pi footer\n",
+    )
+    .unwrap();
+    let ctx = ctx(d.path());
+    let done = apply(&ctx, &BTreeSet::new());
+    let of = |u| &done.iter().find(|(x, _)| *x == u).unwrap().1;
+    assert!(matches!(
+        of(Unit::ClaudeStatusline),
+        Done::Config(Outcome::Written(_))
+    ));
+    assert_eq!(
+        of(Unit::AgyStatusline),
+        &Done::Kept("you set statusLine".into())
+    );
+    assert_eq!(
+        of(Unit::CodexStatusline),
+        &Done::Kept("you set tui.status_line".into())
+    );
+    assert_eq!(
+        of(Unit::PiStatusline),
+        &Done::Kept("your own file differs".into())
+    );
 }
 
 #[test]
