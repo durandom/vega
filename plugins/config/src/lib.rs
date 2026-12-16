@@ -87,6 +87,7 @@ pub enum Unit {
     CodexHooks,
     PiPrefix,
     PiDcg,
+    PiHooks,
     HcConfig,
     Skills,
     Agentsview,
@@ -105,7 +106,7 @@ pub enum Unit {
 }
 
 impl Unit {
-    pub const ALL: [Unit; 28] = [
+    pub const ALL: [Unit; 29] = [
         Unit::DcgConfig,
         Unit::DcgPacks,
         Unit::ClaudeMd,
@@ -118,6 +119,7 @@ impl Unit {
         Unit::CodexHooks,
         Unit::PiPrefix,
         Unit::PiDcg,
+        Unit::PiHooks,
         Unit::HcConfig,
         Unit::Skills,
         Unit::Agentsview,
@@ -154,6 +156,7 @@ impl Unit {
             Unit::CodexHooks => "codex.hooks",
             Unit::PiPrefix => "pi.prefix",
             Unit::PiDcg => "pi.dcg",
+            Unit::PiHooks => "pi.hooks",
             Unit::HcConfig => "hc.config",
             Unit::Skills => "skills",
             Unit::Agentsview => "agentsview",
@@ -188,6 +191,7 @@ impl Unit {
             Unit::CodexHooks => "~/.codex/hooks.json",
             Unit::PiPrefix => "~/.pi/agent/settings.json",
             Unit::PiDcg => "~/.pi/agent/extensions/dcg-guard.ts",
+            Unit::PiHooks => "~/.pi/agent/extensions/vega.ts",
             Unit::HcConfig => "~/.config/herdr-core/config.toml",
             Unit::Skills => "~/.agents/skills/, ~/.claude/skills/",
             Unit::Agentsview => "*/skills/agentsview-finding-history/LOCAL-SETUP.md",
@@ -211,6 +215,7 @@ impl Unit {
             Unit::ClaudeMd | Unit::CodexMd | Unit::PiMd | Unit::Agentsview => "whole file",
             Unit::DcgConfig
             | Unit::PiDcg
+            | Unit::PiHooks
             | Unit::HerdrAppKeys
             | Unit::HerdrAppLayouts
             | Unit::HerdrAppProfiles => "whole file",
@@ -269,6 +274,7 @@ pub const GROUPS: [(&str, &[Unit]); 3] = [
             Unit::CodexHooks,
             Unit::PiPrefix,
             Unit::PiDcg,
+            Unit::PiHooks,
         ],
     ),
     (
@@ -605,6 +611,29 @@ pub fn plan(ctx: &Ctx, unit: Unit) -> Result<Plan, String> {
                     vec![]
                 },
                 sources: src.into_iter().collect(),
+                ..Plan::default()
+            })
+        }
+        Unit::PiHooks => {
+            if let Some(p) = need_dir(env, ".pi/agent") {
+                return Ok(p);
+            }
+            let path = home.join(".pi/agent/extensions/vega.ts");
+            let (live, _) = read_live(&path)?;
+            if live
+                .as_ref()
+                .is_some_and(|text| !text.starts_with("// Managed by vega config (pi.hooks);"))
+            {
+                return Ok(Plan::skip("unmanaged ~/.pi/agent/extensions/vega.ts"));
+            }
+            let src = sources::get(env, "pi/extensions/vega.ts")?;
+            let text = src.text.replace(
+                "const MUX_BIN = \"vega-mux\";",
+                &format!("const MUX_BIN = {};", serde_json::to_string(&mux).unwrap()),
+            );
+            Ok(Plan {
+                files: vec![whole(path, text)?],
+                sources: vec![src],
                 ..Plan::default()
             })
         }

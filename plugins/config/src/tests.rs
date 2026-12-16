@@ -174,7 +174,8 @@ fn select_takes_units_and_groups_in_order() {
             Unit::ClaudeDcg,
             Unit::CodexHooks,
             Unit::PiPrefix,
-            Unit::PiDcg
+            Unit::PiDcg,
+            Unit::PiHooks
         ]
     );
     assert!(s(&["herdr"]).is_err());
@@ -1503,4 +1504,39 @@ fn browser_runtime_unit_fails_when_the_status_fails() {
         apply(&ctx, Unit::Browser, &BTreeSet::new()),
         Outcome::Failed(_)
     ));
+}
+
+#[test]
+fn pi_hooks_are_bounded_managed_whole_file_and_preserve_foreign_extensions() {
+    let (_d, ctx) = setup();
+    let unit = Unit::PiHooks;
+    let dir = ctx.env.home.join(".pi/agent/extensions");
+    fs::create_dir_all(&dir).unwrap();
+    let foreign = dir.join("moshi-hooks.ts");
+    fs::write(&foreign, "foreign extension").unwrap();
+    let target = dir.join("vega.ts");
+    fs::write(&target, "user extension").unwrap();
+    assert!(matches!(
+        apply(&ctx, unit, &BTreeSet::new()),
+        Outcome::Skipped(_)
+    ));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "user extension");
+    fs::remove_file(&target).unwrap();
+    assert_eq!(apply(&ctx, unit, &BTreeSet::new()).kind(), "written");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.contains("const MUX_BIN = \"/opt/vega/bin/vega-mux\";"));
+    assert_eq!(apply(&ctx, unit, &BTreeSet::new()), Outcome::Unchanged);
+    fs::write(&target, "// Managed by vega config (pi.hooks); old").unwrap();
+    assert_eq!(apply(&ctx, unit, &BTreeSet::new()).kind(), "written");
+    assert_eq!(
+        fs::read_to_string(backup_path(&target)).unwrap(),
+        "// Managed by vega config (pi.hooks); old"
+    );
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign extension");
+    assert!(matches!(
+        apply(&ctx, unit, &BTreeSet::from([target])),
+        Outcome::Managed(_)
+    ));
+    fs::remove_dir_all(ctx.env.home.join(".pi")).unwrap();
+    assert!(plan(&ctx, unit).unwrap().skip.is_some());
 }

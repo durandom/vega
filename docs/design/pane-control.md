@@ -235,6 +235,24 @@ installs and enables Claude's `vega-hooks@vega-local` plugin in user scope. Its 
 enabled plugin is verified, preserving other hooks. Restart existing Claude sessions after installation.
 For codex it key-merges `~/.codex/hooks.json` (matcher `request_user_input|request_user_input_async`),
 replacing its older entry, keeping other hooks and key order, and backing up to `<file>.vega-bak`.
+For pi, `pi.hooks` installs the whole-file extension `~/.pi/agent/extensions/vega.ts`,
+leaving foreign extensions (including moshi) alone and skipping an unmanaged `vega.ts`.
+Restart pi after applying. It sends the same JSON stdin contract to `vega-mux hook state`:
+`session_start` → `SessionStart` (source = reason), `agent_start` → `UserPromptSubmit`,
+`agent_settled` → `Stop`, and `session_shutdown` → `SessionEnd`. `agent_end` captures the
+last assistant text for Stop's question detection; it does not mark idle before automatic
+retries, compaction, or queued continuations settle. Session IDs come from
+`ctx.sessionManager.getSessionId()`. Every helper has a five-second timeout with SIGKILL,
+an independent completion deadline, and silent fail-open handling.
+
+These events were verified against the installed `@earendil-works/pi-coding-agent`
+extension type definitions (2026-12-16) and the existing moshi extension. Pi's built-in
+ToolName union is `read|bash|powershell|edit|write|grep|find|ls`: there is no dialog/question
+tool to intercept. `ui_prompt_start`/`ui_prompt_end` only notify about extension UI and
+cannot deny it, so pi ask-parent is skipped. Custom third-party question tools are not
+intercepted. Lifecycle mapping and deadlines are tested with fake helpers and scratch
+HOMEs; a live pi session has not been verified.
+
 See [config.md](config.md#claude-hook-plugin-vega-lhc243) and Limits for codex.
 
 Tested 2026-10-09 with Claude Code 2.1.295 (haiku): a spawned sentinel got `PreToolUse:AskUserQuestion hook error:

@@ -26,6 +26,7 @@ select units on the command line; `hooks` and `instructions` are groups. Sources
 | Unit | Target | Ownership | Source |
 |---|---|---|---|
 | `dcg.config` | `$XDG_CONFIG_HOME/dcg/config.toml` | whole file | `dcg/config.toml` |
+| `pi.hooks` | `~/.pi/agent/extensions/vega.ts` | whole file; in `hooks` group; preserves unmanaged target | `pi/extensions/vega.ts` |
 | `pi.dcg` | `~/.pi/agent/extensions/dcg-guard.ts` | whole file; in `hooks` group | `pi/extensions/dcg-guard.ts` |
 | `dcg.packs` | `$XDG_CONFIG_HOME/dcg/packs/<name>.yaml` (also `.yml`) | whole file each; other live packs untouched | `dcg/packs/` |
 | `claude.md` | `~/.claude/CLAUDE.md` | whole file | `instructions/*.md`, parts per agent |
@@ -46,7 +47,7 @@ select units on the command line; `hooks` and `instructions` are groups. Sources
 | `herdr-app.layouts` | `~/.config/herdr-app/layouts/vega.json` | whole file; first apply selects it through the app | `herdr-app/layouts/vega.json` |
 | `agentsview` | `LOCAL-SETUP.md` in `~/.claude/skills/agentsview-finding-history/` and `~/.agents/skills/agentsview-finding-history/` | whole file each, only where agentsview generated the skill (`SKILL.md` exists) | `agentsview/LOCAL-SETUP.md` |
 
-Groups: `instructions` = `claude.md codex.md pi.md`; `hooks` = `claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg`;
+Groups: `instructions` = `claude.md codex.md pi.md`; `hooks` = `claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg pi.hooks`;
 `herdr-app` = `herdr-app.keys herdr-app.themes herdr-app.mods herdr-app.layouts herdr-app.settings`
 (in apply order; mods precede layouts, both precede settings).
 

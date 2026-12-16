@@ -11,8 +11,9 @@
 //! parent gets a copy by mail (docs/design/pane-control.md "Codex async
 //! questions").
 //!
-//! `vega config apply hooks` installs it (units claude.hooks and codex.hooks,
-//! plugins/config/src/merge.rs); `vega mux hook install` is an alias for that.
+//! `vega config apply hooks` installs it (units claude.hooks, codex.hooks and pi.hooks;
+//! plugins/config). Pi has state telemetry but no built-in dialog tool.
+//! `vega mux hook install` is an alias for that.
 //! Every new codex session shows "Hooks need review" until the user trusts
 //! the hook (per command and matcher, so again after either changes).
 
@@ -94,7 +95,7 @@ pub fn ask_parent() {
     }
 }
 
-/// Shadow telemetry: all failures are silent and leave Claude running.
+/// Shadow telemetry: all failures are silent and leave the agent running.
 pub fn state() {
     let mut input = String::new();
     if std::io::stdin()
@@ -238,6 +239,32 @@ fn questions(input: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_state_contract_needs_no_harness_specific_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pi.jsonl");
+        for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
+            let input = json!({
+                "hook_event_name": event,
+                "session_id": "pi-session",
+                "cwd": "/scratch/project",
+                "source": "resume",
+                "last_assistant_message": "Ready?",
+            });
+            assert_eq!(
+                capture_state(input.to_string().as_bytes(), || Some(path.clone())),
+                Some(())
+            );
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        let records: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0]["source"], "resume");
+        assert_eq!(records[2]["question"], true);
+        assert!(records.iter().all(|r| r["session_id"] == "pi-session"));
+        assert!(!text.contains("Ready?"));
+    }
 
     #[test]
     fn state_capture_read_errors_and_missing_path_do_not_write() {

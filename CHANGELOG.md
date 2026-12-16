@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 331 · 2026-12-16
+
+- unit: `pi.hooks` installs `~/.pi/agent/extensions/vega.ts` with bounded, fail-open
+  state telemetry through vega-mux. Apply the `hooks` group and restart pi. Existing
+  foreign extensions are preserved. Pi has no built-in question tool, so ask-parent
+  interception is unavailable.
+
 ## 330 · 2026-12-15
 
 - migration: Zai seats and the Pi fallback are removed. Configure Pi host or project

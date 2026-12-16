@@ -43,6 +43,7 @@ run = [
   "node --test scripts/herdr-app-mods.test.mjs",
   "python3 scripts/vega-services.test.py",
   "node --test scripts/dcg-guard.test.mjs",
+  "node --test scripts/pi-hooks.test.mjs",
   "python3 scripts/install-dcg.test.py",
   "sh scripts/install-vscode-ext.test.sh",
   "sh scripts/install-hc-toolbox-shell.test.sh",

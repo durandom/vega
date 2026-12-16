@@ -17,6 +17,7 @@ vega config infra            # the infra vega needs: required/optional, state, n
 
 - `vega config` lists units; groups: instructions, hooks, herdr-app.
 - `mise run install-dcg` installs checksum-pinned dcg 0.16.0 and rolls back on strict doctor failure.
+- `pi.hooks`: pi state telemetry; restart pi.
 - `pi.dcg` (in `hooks`) manages `~/.pi/agent/extensions/dcg-guard.ts`; restart pi after apply.
   `claude.settings` and `codex.hooks` merge dcg PreToolUse from `dcg/hook.json`.
 - Guards require `~/.local/bin/dcg`; absent binaries remove managed guards. Bootstrap with
