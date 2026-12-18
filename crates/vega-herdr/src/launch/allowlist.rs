@@ -208,7 +208,7 @@ enum Handler {
     McpTool {
         server: String,
         tool: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "mcp_input")]
         input: serde_json::Map<String, Value>,
         timeout: Option<u64>,
         #[serde(rename = "statusMessage")]
@@ -216,6 +216,39 @@ enum Handler {
     },
     #[serde(other)]
     Unsupported,
+}
+
+fn mcp_input<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    let input = serde_json::Map::deserialize(d)?;
+    fn representable(v: &Value) -> bool {
+        match v {
+            Value::Null => false,
+            Value::Number(n) => !n.is_u64() || n.as_i64().is_some(),
+            Value::Array(a) => a.iter().all(representable),
+            Value::Object(o) => o.values().all(representable),
+            _ => true,
+        }
+    }
+    if !input.values().all(representable) {
+        return Err(serde::de::Error::custom(
+            "MCP hook input must be representable as TOML",
+        ));
+    }
+    Ok(input)
+}
+
+/// Upstream enables serde_json arbitrary_precision: serializing JSON numbers
+/// through TOML preserves serde_json's private Number wrapper in the fingerprint.
+/// Only MCP input uses JSON values; typed handler timeout/limit fields do not.
+fn fingerprint_input(value: &mut Value) {
+    match value {
+        Value::Number(n) => *value = json!({"$serde_json::private::Number": n.to_string()}),
+        Value::Array(a) => a.iter_mut().for_each(fingerprint_input),
+        Value::Object(o) => o.values_mut().for_each(fingerprint_input),
+        _ => (),
+    }
 }
 
 fn event_label(event: &str) -> Option<&'static str> {
@@ -287,6 +320,8 @@ fn normalize(event: &str, handler: Handler) -> Option<Value> {
             if event == "session_end" || server.trim().is_empty() || tool.trim().is_empty() {
                 return None;
             }
+            let mut input = Value::Object(input);
+            fingerprint_input(&mut input);
             (
                 json!({"type": "mcp_tool", "server": server, "tool": tool, "input": input, "timeout": timeout(t)}),
                 status_message,
@@ -392,6 +427,30 @@ mod tests {
         }
         f.apply(Kind::Codex);
         assert_eq!(fs::read_to_string(&f.codex).unwrap(), text);
+    }
+
+    #[test]
+    fn mcp_structured_input_matches_codex_and_rejects_non_toml_values() {
+        let f = Fixture::new();
+        let hooks = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"mcp_tool","server":"fixture","tool":"fixture","input":{"nested":{"number":7},"items":[1,2]},"timeout":23}]}]}}"#;
+        let file = Path::new(&f.repo.top).join(".codex/hooks.json");
+        fs::write(&file, hooks).unwrap();
+        // Independent installed Codex 0.172.0 hooks/list fingerprint.
+        assert_eq!(
+            current_hooks(Path::new(&f.repo.top)).unwrap()[0].1,
+            "sha256:3c4087a6947988e28210341e59df7dcc8b47201aba3f6cefb2e910559809f937"
+        );
+        f.apply(Kind::Codex);
+        let before = fs::read_to_string(&f.codex).unwrap();
+        for invalid in ["null", "18446744073709551615"] {
+            fs::write(
+                &file,
+                hooks.replace("\"number\":7", &format!("\"number\":{invalid}")),
+            )
+            .unwrap();
+            assert!(f.apply(Kind::Codex).unwrap().contains("not written"));
+            assert_eq!(fs::read_to_string(&f.codex).unwrap(), before);
+        }
     }
 
     #[test]
