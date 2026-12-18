@@ -68,7 +68,7 @@ fn macos_preference() -> Mode {
     macos(text.is_some(), text.as_deref().unwrap_or(""))
 }
 
-/// `defaults` succeeded with `Dark`: dark; the key is absent: light.
+/// A present string preference equal to `Dark` means dark; absent or other values mean light.
 pub fn macos(success: bool, stdout: &str) -> Mode {
     if success && stdout.trim() == "Dark" {
         Mode::Dark

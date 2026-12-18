@@ -36,8 +36,9 @@ have no appearance of their own.
 - Due mode (`resolve`): a fixed mode wins; `auto` follows the OS; on a headless host it follows the control
   host's `<host>.theme` registry entry (fresh hosts only; inbox-only hosts: see vegad). Nothing known means
   nothing changes.
-- Headless: `headless` in theme.toml, else no readable appearance (macOS: `defaults read -g
-  AppleInterfaceStyle`; Linux: `gsettings … color-scheme` when `DISPLAY`/`WAYLAND_DISPLAY` is set).
+- Headless: `headless` in theme.toml, else no readable appearance (macOS reads the global
+  `AppleInterfaceStyle` preference in process with CoreFoundation; an absent key means light mode.
+  Linux uses `gsettings … color-scheme` when `DISPLAY`/`WAYLAND_DISPLAY` is set).
 
 ## Adapters
 
