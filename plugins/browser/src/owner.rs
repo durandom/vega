@@ -217,6 +217,7 @@ mod tests {
     #[test]
     fn upsert_keeps_first_seen_and_remove_drops() {
         let tmp = tempfile::tempdir().unwrap();
+        let _env = crate::test_env::Guard::new(&["XDG_STATE_HOME"]);
         env::set_var("XDG_STATE_HOME", tmp.path().join("state"));
         upsert("s1", record(Some("w1:p2"), 100, 100));
         upsert("s1", record(Some("w1:p9"), 100, 200));
@@ -228,7 +229,6 @@ mod tests {
         assert_eq!(all["s2"].pane, None);
         remove("s1");
         assert!(!load().contains_key("s1"));
-        env::remove_var("XDG_STATE_HOME");
     }
 
     #[test]

@@ -218,6 +218,7 @@ mod tests {
     #[test]
     fn marks_are_written_once_and_only_for_safe_names() {
         let tmp = tempfile::tempdir().unwrap();
+        let _env = crate::test_env::Guard::new(&["XDG_STATE_HOME"]);
         env::set_var("XDG_STATE_HOME", tmp.path().join("state"));
         let path = mark_for("vega-shim-test", Some("vega")).unwrap();
         assert!(path.ends_with("vega-shim-test.js"));
@@ -242,12 +243,16 @@ mod tests {
         assert!(mark_for("../escape", None).is_none());
         assert!(mark_for("", None).is_none());
         assert!(mark_for(".hidden", None).is_none());
-        env::remove_var("XDG_STATE_HOME");
     }
 
     #[test]
     fn with_mark_prepends_the_flag_or_passes_through() {
         let tmp = tempfile::tempdir().unwrap();
+        let _env = crate::test_env::Guard::new(&[
+            "XDG_STATE_HOME",
+            "AGENT_BROWSER_HEADED",
+            "VEGA_BROWSER_MARK",
+        ]);
         env::set_var("XDG_STATE_HOME", tmp.path().join("state"));
         env::remove_var("AGENT_BROWSER_HEADED");
         env::remove_var("VEGA_BROWSER_MARK");
@@ -281,6 +286,5 @@ mod tests {
         env::remove_var("VEGA_BROWSER_MARK");
         // An unsafe session name never gets a mark, headed or not.
         assert_eq!(with_mark(&headed, "../escape", None), headed);
-        env::remove_var("XDG_STATE_HOME");
     }
 }
