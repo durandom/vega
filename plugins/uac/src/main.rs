@@ -11,6 +11,7 @@
 //! a remote path is never resolved on this host.
 
 mod adoption;
+mod audit;
 mod beads;
 #[cfg(unix)]
 mod grants;
@@ -63,6 +64,15 @@ fn run(mode: Mode) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "audit") {
+        return match audit::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(f) => {
+                print_failure(&f);
+                ExitCode::from(if f.code == "usage" { 2 } else { 1 })
+            }
+        };
+    }
     if args.first().is_some_and(|a| a == "record-adoption") {
         return match adoption::receive(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
