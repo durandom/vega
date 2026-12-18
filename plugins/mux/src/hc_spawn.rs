@@ -134,10 +134,9 @@ pub fn spawn(
         println!("{line}");
     }
     let actor = beads_actor(&cwd);
-    let socket = env::var("SSH_AUTH_SOCK")
-        .ok()
-        .filter(|_| machine().is_none());
-    let vars = spawn_env(kind, actor.as_deref(), socket.as_deref(), user);
+    let caller_socket = env::var("SSH_AUTH_SOCK").ok();
+    let socket = spawn_socket(machine(), caller_socket.as_deref());
+    let vars = spawn_env(kind, actor.as_deref(), socket, user);
     let mut labels = serde_json::json!({
         "vega.kind":kind, "vega.harness":kind, "vega.mode":mode.as_str(), "vega.role":"sentinel"
     });
@@ -178,7 +177,7 @@ pub fn spawn(
         }
     }
     let mut args = vec![executable];
-    let mut agent_args = spawn_args(kind, &[("SSH_AUTH_SOCK", socket.as_deref())], user, &[]);
+    let mut agent_args = spawn_args(kind, &[("SSH_AUTH_SOCK", socket)], user, &[]);
     if kind == "codex" {
         // The child ID/socket are created by hc, not the parent's environment.
         agent_args.extend([
@@ -569,6 +568,12 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Socket paths belong to their host. Remote spawns use the target's login
+/// environment unless the caller explicitly supplies a target path via --env.
+fn spawn_socket<'a>(target: Option<&str>, caller: Option<&'a str>) -> Option<&'a str> {
+    caller.filter(|_| target.is_none())
+}
+
 /// The flag before the launch prompt. agy (1.5.32) rejects a positional
 /// prompt and reads it only from -p, -i or stdin; -i keeps the session
 /// interactive. The other kinds take the prompt as the last argument.
@@ -579,6 +584,33 @@ fn prompt_flag(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_spawn_does_not_forward_host_local_socket() {
+        let caller = Some("/tmp/caller-agent.sock");
+        assert_eq!(spawn_socket(None, caller), caller);
+        assert_eq!(spawn_socket(None, None), None);
+        for kind in ["codex", "claude", "pi", "agy"] {
+            let socket = spawn_socket(Some("target"), caller);
+            let vars = spawn_env(kind, None, socket, &[]);
+            assert!(!vars.iter().any(|v| v.starts_with("SSH_AUTH_SOCK=")));
+            let args = spawn_args(kind, &[("SSH_AUTH_SOCK", socket)], &[], &[]);
+            assert!(!args.iter().any(|v| v.contains("SSH_AUTH_SOCK")));
+            for value in ["/tmp/target-agent.sock", ""] {
+                let user = [format!("SSH_AUTH_SOCK={value}")];
+                let vars = spawn_env(kind, None, socket, &user);
+                assert!(vars.contains(&user[0]));
+                let args = spawn_args(kind, &[("SSH_AUTH_SOCK", socket)], &user, &[]);
+                assert!(!args.iter().any(|v| v.contains("/tmp/caller-agent.sock")));
+                if kind == "codex" {
+                    assert!(args.iter().any(|v| v == &format!(
+                        "shell_environment_policy.set.SSH_AUTH_SOCK={}",
+                        serde_json::to_string(value).unwrap()
+                    )));
+                }
+            }
+        }
+    }
 
     #[test]
     fn agy_gets_its_prompt_through_the_interactive_flag() {

@@ -71,13 +71,14 @@ An --env BEADS_ACTOR replaces the lane's. The `env:` line lists the keys, never 
 A local spawn runs at nice 10 so vegad keeps its pace on a loaded host: the returned
 process is reniced immediately after launch. The agent's later tools inherit it.
 
-Spawns forward the caller's SSH_AUTH_SOCK when set to the agent process. An explicit
---env SSH_AUTH_SOCK=... wins, including an empty value. This covers every agent kind and placement, including worktrees. For
---machine, use --env SSH_AUTH_SOCK=<remote-path> if the socket path differs there.
+Local spawns forward the caller's SSH_AUTH_SOCK when set, including worktrees.
+Remote spawns (--machine) use the target's login environment and never forward
+the caller's socket path. An explicit --env SSH_AUTH_SOCK=... wins for every
+agent kind and placement, including an empty value; use a target-host path remotely.
 
 Codex spawns also pass `-c shell_environment_policy.set.SSH_AUTH_SOCK="<socket>"`
 so tool shells keep the socket even with project `inherit = "core"`. The value comes
-from the caller, with `--env SSH_AUTH_SOCK=...` taking precedence (including an empty
+from the local caller, with `--env SSH_AUTH_SOCK=...` taking precedence (including an empty
 value). Without either value, no socket config is added. Explicit Codex `-c` / `--config`
 arguments after `--` come last and win. The dotted key merges with project config,
 preserving the rest of `shell_environment_policy`; an `include_only` allowlist must
