@@ -187,6 +187,16 @@ fn status_names_unconfigured_provisioning_without_changing_recorded_remotes() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{text}");
         assert!(text.contains("projects[1]"), "{text}");
+        assert!(
+            text.contains("beads_sync: Beads databases (Dolt replication by vegad)"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "git_sync: Git repositories (branches and worktrees; not Beads databases)"
+            ),
+            "{text}"
+        );
         assert_eq!(std::fs::read(&record).unwrap(), original);
         text
     };
