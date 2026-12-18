@@ -121,3 +121,6 @@ updates vega supervision/mail lineage; hc's native parent is separate.
 On Windows, hc adoption and the project agent view use the native relay. Landing,
 pruning, mail grant management, the capacity alias and shim call counters require
 a Unix coordinator.
+
+Pre-move inventory: vega uac audit [--repo PATH] (read-only local state).
+See vega uac audit --help for tables and cached-state limitations.

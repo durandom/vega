@@ -5,7 +5,7 @@
         "--help"
       ],
       "status": 0,
-      "stdout": "bin: <SCRATCH>/bin/vega\ndescription: Vega: agent tools; built-in api and `vega-<name>` on PATH\nplugins[28]:\n  api\n  bd\n  browser\n  capacity\n  ci\n  config\n  deploy\n  gate\n  history\n  janitor\n  lanista\n  mux\n  notify\n  onboard\n  orchestration\n  post\n  project\n  review\n  secrets\n  service\n  skills\n  statusline\n  theme\n  tui\n  uac\n  uber\n  upgrade\n  window\nhelp: run `vega <plugin>` for its live view, `vega <plugin> --help` for reference, `vega skills` for the agent guides\n",
+      "stdout": "bin: <BIN>/vega\ndescription: Vega: agent tools; built-in api and `vega-<name>` on PATH\nplugins[28]:\n  api\n  bd\n  browser\n  capacity\n  ci\n  config\n  deploy\n  gate\n  history\n  janitor\n  lanista\n  mux\n  notify\n  onboard\n  orchestration\n  post\n  project\n  review\n  secrets\n  service\n  skills\n  statusline\n  theme\n  tui\n  uac\n  uber\n  upgrade\n  window\nhelp: run `vega <plugin>` for its live view, `vega <plugin> --help` for reference, `vega skills` for the agent guides\n",
       "stderr": ""
     },
     "skill": {
