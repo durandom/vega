@@ -128,7 +128,8 @@ fn project<'a>(doc: &'a toml_edit::DocumentMut, path: &str) -> Option<&'a toml_e
 /// codex-rs/config/src/fingerprint.rs::version_for_toml (openai/codex).
 /// This approves declarations, not the contents of scripts they invoke.
 fn current_hooks(top: &Path) -> Result<Vec<(String, String)>, String> {
-    let path = top.join(".codex/hooks.json");
+    // Separate components keep the key native on Windows, including verbatim paths.
+    let path = top.join(".codex").join("hooks.json");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -366,7 +367,7 @@ mod tests {
                 .status()
                 .unwrap()
                 .success());
-            fs::write(top.join(".codex/hooks.json"), HOOKS).unwrap();
+            fs::write(top.join(".codex").join("hooks.json"), HOOKS).unwrap();
             let repo = Repo::of(top.to_str().unwrap()).unwrap();
             let policy = home.path().join("trust.toml");
             fs::write(&policy, "roots = ['~/src']\n").unwrap();
@@ -419,7 +420,8 @@ mod tests {
                 "sha256:6679131a65994c5a503803af69661023f20b6929f62c2f86d65bb538d23a774b",
             ),
         ] {
-            let key = format!("{}/.codex/hooks.json:{event}:0:0", f.repo.top);
+            let path = Path::new(&f.repo.top).join(".codex").join("hooks.json");
+            let key = format!("{}:{event}:0:0", path.display());
             assert_eq!(
                 doc["hooks"]["state"][&key]["trusted_hash"].as_str(),
                 Some(hash)
@@ -433,7 +435,7 @@ mod tests {
     fn mcp_structured_input_matches_codex_and_rejects_non_toml_values() {
         let f = Fixture::new();
         let hooks = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"mcp_tool","server":"fixture","tool":"fixture","input":{"nested":{"number":7},"items":[1,2]},"timeout":23}]}]}}"#;
-        let file = Path::new(&f.repo.top).join(".codex/hooks.json");
+        let file = Path::new(&f.repo.top).join(".codex").join("hooks.json");
         fs::write(&file, hooks).unwrap();
         // Independent installed Codex 0.172.0 hooks/list fingerprint.
         assert_eq!(
@@ -457,13 +459,14 @@ mod tests {
     fn existing_trust_still_refreshes_hooks_and_keeps_disabled_state_and_comments() {
         let f = Fixture::new();
         f.apply(Kind::Codex);
-        let key = format!("{}/.codex/hooks.json:stop:0:0", f.repo.top);
+        let path = Path::new(&f.repo.top).join(".codex").join("hooks.json");
+        let key = format!("{}:stop:0:0", path.display());
         let mut doc: toml_edit::DocumentMut =
             fs::read_to_string(&f.codex).unwrap().parse().unwrap();
         doc["hooks"]["state"][&key]["enabled"] = toml_edit::value(false);
         fs::write(&f.codex, format!("# keep me\n{doc}")).unwrap();
         fs::write(
-            Path::new(&f.repo.top).join(".codex/hooks.json"),
+            Path::new(&f.repo.top).join(".codex").join("hooks.json"),
             HOOKS.replace("echo fixture", "echo changed"),
         )
         .unwrap();
@@ -519,7 +522,7 @@ mod tests {
         fs::write(
             &f.claude,
             serde_json::to_vec(
-                &json!({"projects": {&f.repo.top: {"hasTrustDialogAccepted": true}}}),
+                &json!({"projects": {claude_key(&f.repo.top): {"hasTrustDialogAccepted": true}}}),
             )
             .unwrap(),
         )
