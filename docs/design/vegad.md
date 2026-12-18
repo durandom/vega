@@ -113,10 +113,13 @@ Jobs, all in one process:
    15 minutes, and a fourth abort in a row holds it until new input; retyping at once only met the
    next 429 (a Codex pane got a pointer every 5 s). New input resets the count: a turn vegad's
    pointer did not start (the human typed, `vega mux send`), a read inbox, or a turn that ends
-   without an abort. A working agent lifts any hold; `--now` mail goes through. Safety net: mail
-   whose last pointer was typed 5 minutes ago and is still unread gets one more pointer when the
-   agent is `idle` or `done` and no hold stands, at most once per 5 minutes; the log marks it
-   `again`. It also catches aborts vegad does not detect (a child that reported earlier).
+   without an abort. A working agent lifts any hold; `--now` mail goes through.
+
+   If the first pointer did not lead to an inbox read, vegad sends one reminder after 5 minutes
+   when the agent is free and no hold stands. After that it checks for acknowledgements quietly.
+   An unchanged unread count and ack floor cannot wake an agent forever, even across a working
+   turn, a rescan or a relay upgrade. A live arrival, an increased count or a higher ack floor
+   makes new delivery possible. The separate provider-abort and pause rules still apply.
 
    A live subscription can announce mail before its durable unread count reflects it.
    For 10 seconds after arrival, a zero count keeps the pane pending. A positive
