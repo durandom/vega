@@ -56,8 +56,6 @@ Follow-ups: work the task cannot do, `discovered-from`; without beads, handover 
 `vega uac status` resets "since"; triage: `vega uac rules`.
 
 Before moving: `vega uac audit --help`.
-Host-bound state outside the repo (XDG config/data directories, host-local inventories,
-and browser state) stays on the old host; inventory it and arrange access or migration separately.
 
 ## Landing
 

@@ -23,3 +23,6 @@ Beads counts are cached, with last sync time; unregistered is not zero.
 Existing .beads without provisioning warns to run vega bd init --adopt on
 the old host first; plain init on the new host would strand its history.
 No files are copied, no credential values read, no bd command invoked.
+Not covered: host-bound state outside the repo (XDG config/data dirs,
+host-local inventories, browser state); it stays on the old host, so
+inventory it and arrange access or migration separately.
