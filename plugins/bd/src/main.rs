@@ -417,7 +417,8 @@ fn check_stealth_git(top: &Path) -> Result<(), Failure> {
     }
     if tracked {
         commands.push("git rm -r --cached -- .beads");
-        commands.push("git commit -m 'Stop tracking local beads state'");
+        commands.push("ensure .beads/ is ignored (use .git/info/exclude for a local-only rule)");
+        commands.push("if the latest commit introduced tracked .beads and is still unpushed, use git commit --amend --no-edit; otherwise git commit -m 'Stop tracking local beads state'");
     }
     Err(Failure::new(
         "beads_git_cleanup_required",
@@ -490,6 +491,14 @@ fn ensure_database(dolt: &Path, url: &str, database: &str) -> Result<bool, Failu
 
 /// `bd init` in server mode, cloned from the remote; the error is bd's last line.
 fn bd_init(p: &Target, prefix: &str) -> Result<(), String> {
+    // Upstream init can rewrite the repository's .gitignore even in stealth
+    // mode. Both fresh provisioning and adoption must preserve local edits too.
+    let ignore = p.top.join(".gitignore");
+    let original = match std::fs::read(&ignore) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot snapshot {}: {e}", ignore.display())),
+    };
     let args = [
         "init",
         "--prefix",
@@ -505,6 +514,24 @@ fn bd_init(p: &Target, prefix: &str) -> Result<(), String> {
         "--non-interactive",
     ];
     let r = run_bd(&p.bd_bin, &p.top, &args, 600);
+    let restored = match original {
+        Some(bytes) => std::fs::write(&ignore, bytes),
+        None => match std::fs::remove_file(&ignore) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    };
+    if let Err(e) = restored {
+        return Err(format!(
+            "cannot restore {} after bd init ({}): {e}",
+            ignore.display(),
+            if r.ok {
+                "succeeded".into()
+            } else {
+                bd::last_line(&r.out)
+            }
+        ));
+    }
     if r.ok {
         Ok(())
     } else {
@@ -1119,6 +1146,47 @@ fn find_project(arg: &str, projects: &[Project]) -> Result<Project, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bd_init_preserves_gitignore_even_when_upstream_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for fail in [false, true] {
+            for original in [
+                None,
+                Some(b"".as_slice()),
+                Some(b"# custom\r\n/target\r\n*.db\nlocal edits\xff".as_slice()),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let repo = tmp.path().join("repo");
+                std::fs::create_dir(&repo).unwrap();
+                let ignore = repo.join(".gitignore");
+                if let Some(bytes) = original {
+                    std::fs::write(&ignore, bytes).unwrap();
+                }
+                let stub = tmp.path().join("bd");
+                std::fs::write(
+                    &stub,
+                    format!("#!/bin/sh\nprintf '/target\\n' > .gitignore\necho 'fixture init result'\nexit {}\n", u8::from(fail)),
+                ).unwrap();
+                std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let p = Target {
+                    key: "fixture".into(),
+                    common: repo.join(".git"),
+                    top: repo,
+                    bd_bin: stub,
+                    database: "TEST".into(),
+                    url: "http://remote.invalid/TEST".into(),
+                };
+                let result = bd_init(&p, "test");
+                assert_eq!(result.is_err(), fail, "{result:?}");
+                if fail {
+                    assert_eq!(result.unwrap_err(), "fixture init result");
+                }
+                assert_eq!(std::fs::read(&ignore).ok().as_deref(), original);
+            }
+        }
+    }
 
     #[test]
     fn deregister_is_per_clone_idempotent_and_preserves_data() {
