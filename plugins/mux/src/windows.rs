@@ -58,7 +58,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Prepare a native executable and existing repository trust (JSON)
+    /// Prepare a native executable and repository trust using host-local policy (JSON)
     Prepare {
         #[arg(long, value_parser = ["codex", "claude"])]
         kind: String,

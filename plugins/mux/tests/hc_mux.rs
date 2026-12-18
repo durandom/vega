@@ -2739,3 +2739,94 @@ fn startup_dialog_reads_mux_screen_and_keeps_brief_without_an_app() {
         .exists());
     assert!(!f.root().join("app-calls").exists());
 }
+
+#[test]
+fn prepare_authorizes_fresh_clone_only_under_host_policy_roots() {
+    let f = Fixture::new();
+    let origin = f.root().join("origin");
+    let clone = f.root().join("src/clone");
+    fs::create_dir_all(origin.join(".codex")).unwrap();
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        success(
+            Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+    };
+    git(&origin, &["init", "-b", "main"]);
+    fs::write(
+        origin.join(".codex/hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    git(&origin, &["add", ".codex/hooks.json"]);
+    git(&origin, &["commit", "-m", "fixture"]);
+    git(
+        f.root(),
+        &["clone", origin.to_str().unwrap(), clone.to_str().unwrap()],
+    );
+    fs::create_dir_all(f.root().join("config/vega")).unwrap();
+    fs::write(
+        f.root().join("config/vega/trust.toml"),
+        "roots = ['~/src']\n",
+    )
+    .unwrap();
+
+    for kind in ["claude", "codex"] {
+        let outside: Value = serde_json::from_str(&f.run(&[
+            "prepare",
+            "--kind",
+            kind,
+            "--cwd",
+            origin.to_str().unwrap(),
+        ]))
+        .unwrap();
+        assert!(outside["trust"].is_null(), "{outside}");
+        let inside: Value = serde_json::from_str(&f.run(&[
+            "prepare",
+            "--kind",
+            kind,
+            "--cwd",
+            clone.to_str().unwrap(),
+        ]))
+        .unwrap();
+        assert!(
+            inside["trust"].as_str().unwrap().contains("authorized by"),
+            "{inside}"
+        );
+    }
+    let clone = clone.canonicalize().unwrap();
+    let clone = clone.to_str().unwrap();
+    let claude: Value =
+        serde_json::from_slice(&fs::read(f.root().join(".claude.json")).unwrap()).unwrap();
+    assert_eq!(claude["projects"][clone]["hasTrustDialogAccepted"], true);
+    let config_file = f.root().join(".codex/config.toml");
+    let config = fs::read_to_string(&config_file).unwrap();
+    assert!(config.contains(&format!("[projects.{}]", serde_json::json!(clone))));
+    assert!(config.contains("trust_level = \"trusted\""));
+    let key = format!("{clone}/.codex/hooks.json:stop:0:0");
+    assert!(config.contains(&format!("[hooks.state.{}]", serde_json::json!(key))));
+    assert!(config.contains("trusted_hash = \"sha256:6679131a65994c5a503803af69661023f20b6929f62c2f86d65bb538d23a774b\""));
+    let distrusted = config.replace("\"trusted\"", "\"untrusted\"");
+    fs::write(&config_file, &distrusted).unwrap();
+    let reply: Value =
+        serde_json::from_str(&f.run(&["prepare", "--kind", "codex", "--cwd", clone])).unwrap();
+    assert!(reply["trust"]
+        .as_str()
+        .unwrap()
+        .contains("explicitly untrusted"));
+    assert_eq!(fs::read_to_string(config_file).unwrap(), distrusted);
+}

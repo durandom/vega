@@ -106,10 +106,10 @@ enum Cmd {
     /// Persist remote spawn metadata on the pane host (internal JSON protocol)
     #[command(hide = true)]
     RecordSpawn { payload: String },
-    /// Apply this machine's existing repository trust before a remote hc launch (JSON)
+    /// Prepare repository trust using this machine's policy before a remote hc launch (JSON)
     #[command(
         hide = true,
-        after_help = "Used by remote spawn; never creates trust for an untrusted repository.\nExample: vega mux prepare --kind codex --cwd /src/repo"
+        after_help = "Used by remote spawn; applies host-local trust.toml roots or existing repository trust.\nExample: vega mux prepare --kind codex --cwd /src/repo"
     )]
     Prepare {
         #[arg(long, value_parser = ["claude", "codex", "pi", "agy"])]
