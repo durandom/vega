@@ -206,13 +206,13 @@ pub fn apply(kind: &str, dir: &str) -> Option<String> {
     let repo = Repo::of(dir)?;
     let claude = claude_file();
     let codex = codex_file();
-    let policy = crate::platform::config_home()?.join("vega/trust.toml");
+    let policy = crate::platform::config_home().map(|p| p.join("vega/trust.toml"));
     apply_in(
         kind,
         &repo,
         &claude,
         &codex,
-        &policy,
+        policy.as_deref(),
         crate::platform::home().as_deref(),
     )
 }
@@ -222,10 +222,10 @@ fn apply_in(
     repo: &Repo,
     claude_file: &Path,
     codex_file: &Path,
-    policy: &Path,
+    policy: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<String> {
-    if let Some(root) = allowlist::root(policy, &repo.top, home) {
+    if let Some(root) = policy.and_then(|p| allowlist::root(p, &repo.top, home)) {
         let result = match kind {
             Kind::Claude => trust_claude_in(claude_file, &repo.top, true).map(|()| String::new()),
             Kind::Codex => allowlist::codex(codex_file, repo),

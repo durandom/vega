@@ -119,11 +119,11 @@ fn project_key(doc: &toml_edit::DocumentMut, path: &str) -> String {
 }
 
 fn project<'a>(doc: &'a toml_edit::DocumentMut, path: &str) -> Option<&'a toml_edit::Item> {
-    doc.get("projects")?.get(&project_key(doc, path))
+    doc.get("projects")?.get(project_key(doc, path))
 }
 
 /// Codex 0.162–0.172 declaration fingerprint: normalized single handler + event
-/// + effective matcher, encoded as sorted JSON after dropping absent TOML fields.
+/// and effective matcher, encoded as sorted JSON after dropping absent TOML fields.
 /// Upstream: codex-rs/hooks/src/engine/discovery.rs::hook_hash and
 /// codex-rs/config/src/fingerprint.rs::version_for_toml (openai/codex).
 /// This approves declarations, not the contents of scripts they invoke.
@@ -352,7 +352,7 @@ mod tests {
                 &self.repo,
                 &self.claude,
                 &self.codex,
-                &self.policy,
+                Some(&self.policy),
                 Some(self.home.path()),
             )
         }
