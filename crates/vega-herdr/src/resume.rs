@@ -7,6 +7,7 @@ use crate::Failure;
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Shells whose syntax `command_line` uses (`K=V cmd`, `&&`).
 const SHELLS: &[&str] = &["zsh", "bash", "sh", "dash", "ksh", "fish"];
@@ -529,34 +530,81 @@ pub struct Pass {
     pub failed: Vec<String>,
 }
 
-/// One resume pass per boot. `Ok(None)`: this boot was already handled.
-/// An error (hc unreachable) leaves the boot unhandled for a retry.
-pub fn boot_pass(mode: Mode) -> Result<Option<Pass>, Failure> {
-    if !crate::mux::current()?.caps().shell_recovery {
-        return Ok(None);
+/// A list can succeed before hc finishes restoring its kept terminals.
+/// Old records also survive deliberate closes, so never wait indefinitely.
+const RESTORE_GRACE: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub struct BootRecovery {
+    first_incomplete: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BootPoll {
+    AlreadyHandled,
+    Restoring,
+    Finished(Pass),
+}
+
+impl BootRecovery {
+    /// Start the grace period on the first *successful* incomplete list.
+    /// Use monotonic time even when wall time jumps during login.
+    fn waiting(&mut self, now: Instant, list: &Value, records: &[SpawnRecord]) -> bool {
+        let visible: std::collections::HashSet<_> = list["terminals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| {
+                t["state"] == "finished"
+                    || (t["state"] == "live"
+                        && t["foreground"]["pid"].as_u64().is_some_and(|p| p > 0))
+            })
+            .filter_map(|t| t["address"].as_str())
+            .collect();
+        let incomplete = records.iter().any(|r| {
+            r.backend == "hc"
+                && crate::pane::is_hc_id(&r.pane)
+                && (r.session.as_ref().is_some_and(|s| !s.is_empty())
+                    || (r.kind == "pi" && r.started_ms.is_some()))
+                && !visible.contains(r.pane.as_str())
+        });
+        incomplete && now.duration_since(*self.first_incomplete.get_or_insert(now)) < RESTORE_GRACE
     }
-    let Some(epoch) = boot_epoch() else {
-        return Ok(None);
-    };
-    let file = epoch_file();
-    if file
-        .as_ref()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .is_some_and(|e| e.trim() == epoch)
-    {
-        return Ok(None);
+
+    /// Check once without sleeping on the caller's thread. Incomplete lists
+    /// produce neither input nor an epoch marker, even for a partial restore.
+    pub fn poll(&mut self, mode: Mode) -> Result<BootPoll, Failure> {
+        if !crate::mux::current()?.caps().shell_recovery {
+            return Ok(BootPoll::AlreadyHandled);
+        }
+        let Some(epoch) = boot_epoch() else {
+            return Ok(BootPoll::AlreadyHandled);
+        };
+        let file = epoch_file();
+        if file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .is_some_and(|e| e.trim() == epoch)
+        {
+            return Ok(BootPoll::AlreadyHandled);
+        }
+        let pass = if mode == Mode::Off {
+            Pass::default()
+        } else {
+            let list = crate::hc::terminal_list()?;
+            let records = spawn_records();
+            if self.waiting(Instant::now(), &list, &records) {
+                return Ok(BootPoll::Restoring);
+            }
+            run_pass(mode, &list, &records)
+        };
+        if let Some(f) = file {
+            let _ = f.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(f, &epoch);
+        }
+        self.first_incomplete = None;
+        Ok(BootPoll::Finished(pass))
     }
-    let pass = if mode == Mode::Off {
-        Pass::default()
-    } else {
-        let list = crate::hc::terminal_list()?;
-        run_pass(mode, &list, &spawn_records())
-    };
-    if let Some(f) = file {
-        let _ = f.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(f, &epoch);
-    }
-    Ok(Some(pass))
 }
 
 fn run_pass(mode: Mode, list: &Value, records: &[SpawnRecord]) -> Pass {
@@ -657,6 +705,21 @@ mod tests {
             extra: vec!["--model".into(), "m1".into()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_stale_record_cannot_hold_up_restored_shells_forever() {
+        let now = Instant::now();
+        let records = [record("codex", "t1", Some("s"))];
+        let pending = json!({"terminals":[{"address":"t1","state":"live","foreground":null}]});
+        let mut recovery = BootRecovery::default();
+        assert!(recovery.waiting(now, &pending, &records));
+        assert!(recovery.waiting(now + Duration::from_secs(119), &pending, &records));
+        assert!(!recovery.waiting(now + RESTORE_GRACE, &pending, &records));
+        let mut recovery = BootRecovery::default();
+        assert!(!recovery.waiting(now, &pending, &[]));
+        assert!(!recovery.waiting(now, &pending, &[record("codex", "peer/t2", Some("s"))]));
+        assert!(!recovery.waiting(now, &pending, &[record("codex", "t2", None)]));
     }
 
     #[test]

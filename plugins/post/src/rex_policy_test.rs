@@ -100,10 +100,11 @@ fn no_guarded_idle_send_means_no_automatic_pointer_in_any_status() {
         );
         assert!(vega_herdr::resume::record_own(BLOCK).is_none());
         assert!(vega_herdr::resume::lost(BLOCK).is_none());
-        assert!(
-            vega_herdr::resume::boot_pass(vega_herdr::resume::Mode::Auto)
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            vega_herdr::resume::BootRecovery::default()
+                .poll(vega_herdr::resume::Mode::Auto)
+                .unwrap(),
+            vega_herdr::resume::BootPoll::AlreadyHandled
         );
         let terminal = vega_herdr::mux::current()
             .unwrap()
