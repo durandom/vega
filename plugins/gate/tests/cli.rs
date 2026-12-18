@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -574,13 +575,45 @@ fn hc_stale_context_is_an_error_not_no_terminal_fail_open() {
 #[test]
 fn hc_verdict_requires_label_and_ancestry_and_routes_directly_to_hc() {
     let tmp = tempfile::tempdir().unwrap();
+    // Observe the detached command's exit, rather than counting calls while
+    // cleanup is still running. The timeout is only a hung-process watchdog.
+    let completion = UnixDatagram::bind(tmp.path().join("cleanup.sock")).unwrap();
+    completion
+        .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    common::script(&bin, "nohup", include_str!("fixtures/nohup.sh"));
+    let fake_path = fakes(tmp.path())
+        .into_iter()
+        .find(|(k, _)| k == "PATH")
+        .unwrap()
+        .1;
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&fake_path)))
+        .unwrap();
+    common::write(tmp.path(), "config/vega/mux.toml", "backend = \"hc\"\n");
+    let config = tmp.path().join("config");
+    let config = config.to_str().unwrap();
     let work = feature(tmp.path());
-    let o = run(&work, tmp.path(), &[("HC_TERMINAL_ID", "t1")], &["start"]);
+    let o = run(
+        &work,
+        tmp.path(),
+        &[
+            ("HC_TERMINAL_ID", "t1"),
+            ("XDG_CONFIG_HOME", config),
+            ("VEGA_MUX", "hc"),
+        ],
+        &["start"],
+    );
     assert!(o.status.success(), "{}", out(&o));
     let state_file = tmp.path().join("state/vega/gate/hc-743131.json");
     let state: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
-    let env = [("HC_TERMINAL_ID", "t11")];
+    let env = [
+        ("HC_TERMINAL_ID", "t11"),
+        ("XDG_CONFIG_HOME", config),
+        ("VEGA_MUX", "hc"),
+    ];
     let before = log(tmp.path(), "bd");
     let wrong_label = run(&work, tmp.path(), &env, &["verdict", "pass"]);
     assert!(!wrong_label.status.success(), "{}", out(&wrong_label));
@@ -597,29 +630,35 @@ fn hc_verdict_requires_label_and_ancestry_and_routes_directly_to_hc() {
     assert_eq!(log(tmp.path(), "bd"), before);
     fs::remove_file(tmp.path().join("hc-stale")).unwrap();
     fs::write(tmp.path().join("hc-rm-busy"), "2").unwrap();
-    let verdict = run(&work, tmp.path(), &env, &["verdict", "pass"]);
+    let mut cleanup_env = env.to_vec();
+    cleanup_env.push(("PATH", path.to_str().unwrap()));
+    let verdict = run(&work, tmp.path(), &cleanup_env, &["verdict", "pass"]);
     assert!(verdict.status.success(), "{}", out(&verdict));
     assert!(out(&verdict).contains("t1 mailed"));
     assert!(log(tmp.path(), "hc").contains("send t1 gate pass"));
     assert!(log(tmp.path(), "hc").contains("Next: push again."));
     assert!(log(tmp.path(), "bd").contains("verdict=pass"));
     assert!(!state_file.exists());
-    // Wait only for this detached cleanup, never a real core.
-    for _ in 0..70 {
-        if log(tmp.path(), "hc")
-            .lines()
-            .filter(|l| l.contains("rm t11"))
-            .count()
-            >= 3
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut status = [0; 16];
+    let size = completion.recv(&mut status).unwrap_or_else(|e| {
+        panic!(
+            "detached cleanup did not complete: {e}; {}",
+            log(tmp.path(), "hc")
+        )
+    });
+    assert_eq!(&status[..size], b"0", "cleanup command failed");
+    for key in ["clone", "work"] {
+        assert!(!Path::new(state[key].as_str().unwrap()).exists(), "{key}");
     }
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("hc-rm-busy")).unwrap(),
+        "0"
+    );
     let calls = log(tmp.path(), "hc");
     assert!(calls.contains("kill t11"), "{calls}");
-    assert!(
-        calls.lines().filter(|l| l.contains("rm t11")).count() >= 3,
+    assert_eq!(
+        calls.lines().filter(|l| *l == "rm t11").count(),
+        3,
         "{calls}"
     );
 }
