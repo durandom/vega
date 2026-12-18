@@ -94,7 +94,9 @@ fn environment_config_precedence_diagnostic_once_and_override_off() {
 
 #[test]
 fn broken_overrides_never_fall_back_and_self_links_and_hardlinks_are_rejected() {
-    let root = tempfile::tempdir().unwrap();
+    // The hard link needs the same filesystem as the binary: TMPDIR may sit on
+    // another volume (ganymede's external ~/src, triton's /tmp).
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     fixture(root.path(), "vega-external", "echo should-not-run");
     let alias = root.path().join("core-link");
     symlink(env!("CARGO_BIN_EXE_vega"), &alias).unwrap();
