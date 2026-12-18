@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 vega-herdr = { path = "../../crates/vega-herdr" }
-vega-build = { path = "../../crates/vega-build" }
 
 [build-dependencies]
 vega-build = { path = "../../crates/vega-build" }

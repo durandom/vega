@@ -355,3 +355,24 @@ fn history_guide_uses_registry_before_path_and_obeys_override() {
         format!("vega: override history: {}\n", replacement.display())
     );
 }
+#[test]
+#[cfg(unix)]
+fn service_guide_uses_registry_and_explicit_override() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path(), "vega-service", "exit 93");
+    let guide = cmd(dir.path())
+        .args(["skills", "service"])
+        .output()
+        .unwrap();
+    assert!(guide.status.success());
+    assert_eq!(stdout(&guide), vega_service::guide());
+    fixture(dir.path(), "replacement", "echo replacement-guide");
+    let overridden = cmd(dir.path())
+        .env("VEGA_PLUGIN_SERVICE", dir.path().join("replacement"))
+        .args(["skills", "vega-service"])
+        .output()
+        .unwrap();
+    assert!(overridden.status.success());
+    assert_eq!(stdout(&overridden), "replacement-guide\n");
+    assert!(String::from_utf8_lossy(&overridden.stderr).starts_with("vega: override service: "));
+}

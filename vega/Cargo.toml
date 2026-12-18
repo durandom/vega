@@ -27,3 +27,4 @@ vega-build = { path = "../crates/vega-build" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+vega-service = { path = "../plugins/service" }

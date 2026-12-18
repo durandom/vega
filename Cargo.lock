@@ -3153,6 +3153,7 @@ dependencies = [
  "vega-herdr",
  "vega-history",
  "vega-plugin",
+ "vega-service",
  "vega-skills",
 ]
 

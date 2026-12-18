@@ -31,7 +31,7 @@ for key in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME; do
 done
 bins="$HOME/.local/bin"
 shims="$HOME/.local/share/vega/shims/bin"
-pkgs="vega vega-service vega-mux vega-post vega-notify vega-deploy
+pkgs="vega vega-mux vega-post vega-notify vega-deploy
 vega-orchestration vega-uac vega-ci vega-theme vega-uber vega-config vega-onboard
 vega-lanista vega-capacity vega-janitor vega-review vega-gate vega-bd vega-secrets-cli
 vega-browser vega-tui agent-browser-shim

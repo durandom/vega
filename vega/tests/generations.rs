@@ -1491,3 +1491,88 @@ fn history_compatibility_override_and_rollback_keep_the_legacy_executable() {
     assert_eq!(version, run(&["history", "--version"]));
     assert_eq!(version, direct(&["--version"]));
 }
+#[test]
+fn service_compatibility_override_and_rollback_keep_the_legacy_executable() {
+    let host = Host::new();
+    let core = host.bin("vega");
+    let alias = host.bin("vega-service");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let legacy = "#!/bin/sh\necho \"legacy $*\"\n";
+    fs::write(&alias, legacy).unwrap();
+    fs::set_permissions(&alias, fs::Permissions::from_mode(0o755)).unwrap();
+    ok(host.run(&["install", "attest", "--reviewed", "vega-service"]));
+    ok(host.install());
+    let receipt = host.receipt();
+    let previous = Path::new(
+        receipt["previous"]["vega-service"]["artifact"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(fs::read_to_string(previous).unwrap(), legacy);
+    assert_eq!(
+        receipt["entries"]["vega-service"],
+        receipt["entries"]["vega"]
+    );
+    assert_eq!(
+        fs::read_link(&alias).unwrap(),
+        host.root().join("current/vega-service")
+    );
+    assert_eq!(alias.canonicalize().unwrap(), core.canonicalize().unwrap());
+    let run = |args: &[&str]| host.command(&core).args(args).output().unwrap();
+    let direct = |args: &[&str]| host.command(&alias).args(args).output().unwrap();
+    let version = run(&["service", "--version"]);
+    assert!(version.stdout.starts_with(b"vega-service "));
+    for args in [
+        vec!["--version"],
+        vec!["-v"],
+        vec!["-V"],
+        vec!["--skill"],
+        vec!["--help"],
+        vec!["register", "--help"],
+        vec!["ls", "--help"],
+        vec!["rm", "--help"],
+        vec!["ls", "--json"],
+        vec!["register", "--typo", "--json"],
+        vec!["--bad-flag"],
+    ] {
+        let mut umbrella = vec!["service"];
+        umbrella.extend_from_slice(&args);
+        assert_eq!(run(&umbrella), direct(&args), "{args:?}");
+    }
+    assert_eq!(
+        run(&["skills", "service"]).stdout,
+        vega_service::guide().as_bytes()
+    );
+    let development = host.home.join("development");
+    fs::write(&development, "#!/bin/sh\necho \"dev $*\"; exit 17\n").unwrap();
+    fs::set_permissions(&development, fs::Permissions::from_mode(0o755)).unwrap();
+    for exe in [&core, &alias] {
+        let mut cmd = host.command(exe);
+        if exe == &core {
+            cmd.arg("service");
+        }
+        let out = cmd
+            .env("VEGA_PLUGIN_SERVICE", &development)
+            .args(["ls", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(17));
+        assert_eq!(out.stdout, b"dev ls --json\n");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("vega: override service: {}\n", development.display())
+        );
+    }
+    ok(run(&["install", "rollback", "service"]));
+    assert_eq!(alias.canonicalize().unwrap(), previous);
+    assert_eq!(
+        host.receipt()["entries"]["vega"],
+        receipt["entries"]["vega"]
+    );
+    let rolled = run(&["service", "--version"]);
+    assert_eq!(rolled.stdout, b"legacy --version\n");
+    assert!(rolled.stderr.is_empty());
+    assert_eq!(rolled, direct(&["--version"]));
+    ok(run(&["install", "rollback", "service"]));
+    assert_eq!(version, direct(&["--version"]));
+}
