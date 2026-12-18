@@ -59,6 +59,36 @@ pub fn agents(terminals: &[Terminal]) -> Vec<Value> {
         .collect()
 }
 
+/// A local name is a lookup query, never an inbox address. A headless
+/// terminal has no UI requirement. Merged inventories can also contain
+/// identically named remote terminals or finished local ones.
+pub fn local_name(name: &str) -> Result<String, Failure> {
+    let gone = || {
+        Failure::new(
+            "pane_gone",
+            format!("no live local terminal is named {name}"),
+            "run `vega mux` to list local agents and use an explicit terminal ID",
+        )
+    };
+    // Never reinterpret a malformed address or retired pane as a name.
+    if name.is_empty() || name.contains([':', '/']) {
+        return Err(gone());
+    }
+    let mut matching = mux::current()?
+        .list_within(crate::reach::WAIT)?
+        .into_iter()
+        .filter(|t| t.id.machine.is_none() && t.state == State::Live && t.name == name);
+    let terminal = matching.next().ok_or_else(gone)?;
+    if matching.next().is_some() {
+        return Err(Failure::new(
+            "ambiguous_agent",
+            format!("several local agents are named {name}"),
+            "use an explicit terminal ID",
+        ));
+    }
+    Ok(terminal.id.record_address())
+}
+
 pub fn hc_list() -> Result<Vec<Value>, Failure> {
     let list = mux::current()?.list()?;
     vega_herdr::resume::record_terminals(&list);

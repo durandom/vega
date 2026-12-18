@@ -517,6 +517,12 @@ async fn resolve_target(
         }
         To::Pane(target, host) => terminals::mail_target(target, host, &my_host)?,
     };
+    if check && machine.is_none() && to_host == my_host && !terminals::is_terminal(&target) {
+        // This lookup is positive local liveness evidence even when a new
+        // child has not yet appeared in the registry. Send and check for
+        // self-mail using its ID, never the requested name.
+        return Ok((terminals::local_name(&target)?, to_host, None));
+    }
     if !check && machine.is_none() {
         return Ok((target, to_host, None));
     }
