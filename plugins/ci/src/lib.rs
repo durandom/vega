@@ -6,6 +6,7 @@
 //! `vega ci` and `vega ci show` read vegad's cache: no API call.
 
 use std::env;
+use std::ffi::OsString;
 use std::process::{Command, ExitCode};
 
 use clap::error::ErrorKind;
@@ -97,8 +98,13 @@ struct Sel {
     git_ref: Option<String>,
 }
 
-fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+pub fn guide() -> &'static str {
+    SKILL
+}
+
+pub fn run(program: &str, args: Vec<OsString>) -> ExitCode {
+    let json = args.iter().any(|a| a == "--json");
+    let cli = match Cli::try_parse_from(std::iter::once(OsString::from(program)).chain(args)) {
         Ok(cli) => cli,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp) => {
             let _ = e.print();
@@ -117,7 +123,7 @@ fn main() -> ExitCode {
                 message.trim_start_matches("error: "),
                 "vega ci --help",
             );
-            if env::args().any(|a| a == "--json") {
+            if json {
                 vega_herdr::print_failure_json(&failure);
             } else {
                 print_failure(&failure);
@@ -127,7 +133,7 @@ fn main() -> ExitCode {
         }
     };
     if cli.version {
-        println!("{}", vega_build::version_line!());
+        println!("{program} {}", env!("VEGA_VERSION"));
         return ExitCode::SUCCESS;
     }
     if cli.skill {
