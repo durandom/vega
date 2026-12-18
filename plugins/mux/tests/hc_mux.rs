@@ -814,6 +814,41 @@ fn hc_backend_override_and_remote_direction_are_checked_before_run() {
 }
 
 #[test]
+fn an_unwritable_brief_never_advertises_resume() {
+    let f = Fixture::new();
+    // An existing but unwritable destination is not proof of a saved brief.
+    fs::create_dir_all(f.root().join("state/vega/undelivered/local_hc-7438")).unwrap();
+    let out = f
+        .cmd()
+        .env("TEST_UNDELIVERED", "1")
+        .args([
+            "spawn",
+            "worker",
+            "--kind",
+            "codex",
+            "--headless",
+            "--prompt",
+            "new brief",
+            "--",
+            "-m",
+            "chosen",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("brief_not_delivered") && text.contains("show t8"),
+        "{text}"
+    );
+    assert!(
+        text.contains("brief could not be saved") && !text.contains("--resume"),
+        "{text}"
+    );
+    assert!(!f.calls().iter().any(|c| c[0] == "send"));
+}
+
+#[test]
 fn explicitly_undelivered_brief_can_resume_without_spawning_twice() {
     let f = Fixture::new();
     let o = f
@@ -919,11 +954,93 @@ from pathlib import Path
 root=Path(os.environ['HOME'])
 with open(root/'wt-calls','a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1:] == ['--version']: print('fixture wt')
-else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_branch':'main'}))
+else: print(json.dumps({'path':os.environ.get('TEST_PARALLEL_WT',str(root/'worktree')),'action':'created','base_branch':'main'}))
 "#,
     )
     .unwrap();
     fs::set_permissions(wt, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn parallel_headless_worktrees_launch_with_their_own_brief_or_a_complete_error() {
+    use std::process::Stdio;
+
+    let f = Fixture::new();
+    fake_worktree(&f);
+    fs::remove_file(f.root().join("bin/herdr-app")).unwrap();
+    // Start all three clients before waiting for any. Each has a separate
+    // checkout and prompt file, and all use the same hc and vega state.
+    let mut children = Vec::new();
+    for name in ["alpha", "beta", "rejected"] {
+        let cwd = f.root().join(name);
+        fs::create_dir(&cwd).unwrap();
+        let file = format!("{name}.md");
+        fs::write(f.root().join(&file), format!("brief for {name}")).unwrap();
+        let mut cmd = f.cmd();
+        cmd.env("TEST_PARALLEL_WT", &cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args([
+                "spawn",
+                name,
+                "--kind",
+                "codex",
+                "--headless",
+                "--worktree",
+                name,
+                "--base",
+                "main",
+                "--prompt-file",
+                &file,
+                "--",
+                "-m",
+                "chosen",
+            ]);
+        if name == "rejected" {
+            cmd.env("TEST_RUN_FAIL", "1");
+        }
+        children.push((name, cmd.spawn().unwrap()));
+    }
+    for (name, child) in children {
+        let out = child.wait_with_output().unwrap();
+        if name == "rejected" {
+            assert_eq!(out.status.code(), Some(1));
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                text.ends_with(
+                    "error{code,message,hint}:\n  hc_unavailable,unavailable,inspect target\n"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("spawned:"), "{text}");
+        } else {
+            let text = success(out);
+            assert!(text.contains(&format!("spawned: {name} (codex)")), "{text}");
+        }
+    }
+
+    let calls = f.calls();
+    assert_eq!(calls.iter().filter(|c| c[0] == "run").count(), 3);
+    assert!(!calls.iter().any(|c| c[0] == "send"));
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(f.root().join("terminals.json")).unwrap()).unwrap();
+    let terminals = terminals.as_object().unwrap();
+    assert_eq!(terminals.len(), 2);
+    for name in ["alpha", "beta"] {
+        let t = terminals.values().find(|t| t["name"] == name).unwrap();
+        assert_eq!(t["state"], "live");
+        assert_eq!(t["cwd"], f.root().join(name).to_str().unwrap());
+        assert_eq!(t["labels"]["vega.mode"], "headless");
+        let brief = t["argv"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(brief.starts_with(&format!("brief for {name}\n")), "{brief}");
+        assert!(brief.contains("vega post done"), "{brief}");
+    }
 }
 
 #[test]
