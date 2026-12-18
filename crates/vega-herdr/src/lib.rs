@@ -144,8 +144,15 @@ impl Failure {
 }
 
 pub fn print_failure(f: &Failure) {
-    println!("error{{code,message,hint}}:");
-    println!("  {},{},{}", f.code, cell(&f.message), cell(&f.hint));
+    // Several commands can share a pipe. Format first so line-buffered
+    // stdout can emit the header and its row together in one short write.
+    let record = format!(
+        "error{{code,message,hint}}:\n  {},{},{}\n",
+        f.code,
+        cell(&f.message),
+        cell(&f.hint)
+    );
+    print!("{record}");
 }
 
 /// Render the shared error contract for opt-in machine consumers.

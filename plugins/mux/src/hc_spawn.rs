@@ -329,9 +329,16 @@ pub fn spawn(
         remote_spawn::save(host, &record, undelivered)?;
         brief_retained |= undelivered.is_some();
     }
+    let recovery = || {
+        if brief_retained {
+            format!("use `vega mux spawn --resume {pane}`")
+        } else {
+            "send the original brief manually if still needed (the brief could not be saved)".to_string()
+        }
+    };
     if let Some(dialog) = startup_dialog(mux, &v, kind) {
         let hint = if undelivered.is_some() {
-            format!("inspect `vega mux dialog {pane}`; resolve startup, then use `vega mux spawn --resume {pane}`")
+            format!("inspect `vega mux dialog {pane}` and resolve startup, then {}", recovery())
         } else {
             format!("inspect `vega mux dialog {pane}` and resolve startup in the terminal")
         };
@@ -342,7 +349,11 @@ pub fn spawn(
         ));
     }
     if prompt.is_some() && v.first_message_sent == Some(false) {
-        return Err(Failure::new("brief_not_delivered", format!("terminal {pane} started, but hc did not deliver its first message"), &format!("inspect `vega mux show {pane}`; after resolving startup, use `vega mux spawn --resume {pane}`")));
+        return Err(Failure::new(
+            "brief_not_delivered",
+            format!("terminal {pane} started, but hc did not deliver its first message"),
+            &format!("inspect `vega mux show {pane}` and resolve startup, then {}", recovery()),
+        ));
     }
     println!(
         "spawned: {name} ({kind})\npane: {pane}\nbackend: {}\ncwd: {}",

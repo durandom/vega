@@ -1024,7 +1024,8 @@ pub struct KeptBrief {
 pub fn keep_brief(pane: &str, kept: &KeptBrief) -> bool {
     let file = state_file("undelivered", pane);
     write(&file, &brief_record(kept));
-    file.is_some_and(|f| f.exists())
+    // A failed write can leave a stale record for an earlier occupant.
+    kept_brief(pane).as_ref() == Some(kept)
 }
 
 fn brief_record(kept: &KeptBrief) -> String {

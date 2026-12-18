@@ -5,6 +5,12 @@ root=Path(os.environ['HOME'])
 a=sys.argv[1:]
 assert a == ['connect']
 with open(root/'calls','a') as f: f.write(json.dumps(a)+'\n')
+# Concurrent clients share a single core. Serialize its read-modify-write
+# operations, including terminal id allocation, as the real core does.
+if os.environ.get('TEST_PARALLEL_WT'):
+ import fcntl
+ lock=open(root/'core.lock','a')
+ fcntl.flock(lock,fcntl.LOCK_EX)
 state=root/'terminals.json'
 ts=json.loads(state.read_text()) if state.exists() else {}
 parent={'address':'t7','name':'parent','state':'live','pid':int(os.environ['TEST_PARENT_PID']),'status':{'app':'codex','state':'idle'},'cwd':str(root),'labels':{'herdr.space':'s1'}}
