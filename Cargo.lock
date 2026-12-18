@@ -3152,6 +3152,7 @@ dependencies = [
  "vega-build",
  "vega-herdr",
  "vega-plugin",
+ "vega-skills",
 ]
 
 [[package]]

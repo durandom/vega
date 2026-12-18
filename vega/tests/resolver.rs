@@ -233,3 +233,93 @@ fn invalid_xdg_config_ignores_checkout_files_and_relative_config_override_fails(
         .unwrap();
     assert_eq!(stdout(&out), "foreign\n");
 }
+
+#[test]
+fn skills_indexes_registered_and_foreign_guides_and_honors_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let skills = |args: &[&str]| cmd(home).arg("skills").args(args).output().unwrap();
+    let index = stdout(&skills(&[]));
+    assert!(index.contains("\n  skills,\"Lists and loads"), "{index}");
+    assert!(index.contains("\n  statusline,Renders"), "{index}");
+    let statusline = include_str!("../../plugins/statusline/SKILL.md");
+    assert_eq!(stdout(&skills(&["vega-statusline"])), statusline);
+
+    fixture(home, "vega-skills", "exit 93");
+    fixture(home, "vega-statusline", "exit 94");
+    fixture(home, "vega-fails", "exit 23");
+    fixture(home, "vega-empty", "exit 0");
+    fixture(
+        home,
+        "vega-foreign",
+        r#"
+[ "$1" = --skill ] || exit 99
+printf '%s\n' '---' 'name: vega-foreign' 'description: Shows a guide. Use when testing.' '---'
+printf '%200000s\n' marker
+"#,
+    );
+    let index = stdout(&skills(&[]));
+    assert_eq!(index.matches("\n  skills,").count(), 1);
+    assert_eq!(index.matches("\n  statusline,").count(), 1);
+    assert!(
+        index.contains("fails,no guide: `vega-fails --skill` exited 23"),
+        "{index}"
+    );
+    assert!(
+        index.contains("empty,no guide: `vega-empty --skill` printed nothing"),
+        "{index}"
+    );
+    assert!(index.contains("foreign,Shows a guide."), "{index}");
+    assert!(!index.contains("marker"));
+    assert!(stdout(&skills(&["foreign"])).ends_with("marker\n"));
+    assert_eq!(stdout(&skills(&["statusline"])), statusline);
+
+    let replacement = home.join("replacement");
+    fixture(
+        home,
+        "replacement",
+        r#"
+[ "$1" = --skill ] || exit 99
+printf '%s\n' '---' 'name: vega-statusline' 'description: Replacement guide.' '---' 'Body'
+"#,
+    );
+    for args in [&[][..], &["statusline"][..]] {
+        let out = cmd(home)
+            .arg("skills")
+            .args(args)
+            .env("VEGA_PLUGIN_STATUSLINE", &replacement)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(stdout(&out).contains("Replacement guide."), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("vega: override statusline: {}\n", replacement.display())
+        );
+        let broken = cmd(home)
+            .arg("skills")
+            .args(args)
+            .env("VEGA_PLUGIN_STATUSLINE", "relative")
+            .output()
+            .unwrap();
+        assert_eq!(broken.status.success(), args.is_empty());
+        assert!(stdout(&broken).contains("invalid override for statusline"));
+        assert!(!stdout(&broken).contains("Renders the single-line"));
+    }
+}
+
+#[test]
+fn skills_times_out_a_slow_guide_without_losing_other_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path(), "vega-slow", "exec /bin/sleep 10");
+    fixture(dir.path(), "vega-inherited", "/bin/sleep 1 & exit 0");
+    let out = cmd(dir.path())
+        .arg("skills")
+        .env("VEGA_SKILL_TIMEOUT_MS", "50")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(stdout(&out).contains("slow,no guide: `vega-slow --skill` timed out"));
+    assert!(stdout(&out).contains("inherited,no guide: `vega-inherited --skill` timed out"));
+    assert!(stdout(&out).contains("\n  skills,"));
+}

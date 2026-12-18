@@ -10,15 +10,23 @@ mkdir -p "$tmp/bin" "$tmp/home"
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/bin/sh
 pwd >"$CARGO_PWD_LOG"
+printf '%s\n' "$@" >"$CARGO_PWD_LOG.args"
 EOF
 chmod +x "$tmp/bin/cargo"
 
 cd "$tmp"
 # The fake cargo reports no binaries, so install-cli stops right after the build.
+export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
+export XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache"
 if CARGO_PWD_LOG="$tmp/pwd" HOME="$tmp/home" PATH="$tmp/bin:$PATH" \
 	sh "$repo/scripts/install-cli.sh" >/dev/null 2>&1; then
 	echo "install-cli.test: expected a stop after an empty build" >&2
 	exit 1
+fi
+# The registry publishes the compatibility link from the umbrella artifact.
+if grep -qx vega-skills "$tmp/pwd.args"; then
+    echo "install-cli.test: unexpected standalone vega-skills build" >&2
+    exit 1
 fi
 got=$(cat "$tmp/pwd")
 if [ "$got" != "$repo" ]; then

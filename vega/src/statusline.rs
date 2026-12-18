@@ -33,7 +33,7 @@ pub const BUILTIN: Builtin = Builtin {
     name: "statusline",
     program: "vega-statusline",
     guide: || GUIDE,
-    run,
+    run: |_, args, _| run(args),
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

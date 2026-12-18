@@ -3,18 +3,26 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use vega_plugin::is_executable as executable;
 
 pub struct Builtin {
     pub name: &'static str,
     pub program: &'static str,
     pub guide: fn() -> &'static str,
-    pub run: fn(Vec<OsString>) -> ExitCode,
+    pub run: fn(&'static str, Vec<OsString>, &Resolver) -> ExitCode,
 }
 
 // API is an existing umbrella control, reserved before plugin resolution.
-pub static REGISTRY: &[Builtin] = &[crate::statusline::BUILTIN];
+pub static REGISTRY: &[Builtin] = &[
+    crate::statusline::BUILTIN,
+    Builtin {
+        name: "skills",
+        program: "vega-skills",
+        guide: vega_skills::guide,
+        run: |program, args, resolver| vega_skills::run(program, args, resolver),
+    },
+];
 
 pub enum Resolved<'a> {
     Builtin(&'a Builtin),
@@ -24,6 +32,39 @@ pub enum Resolved<'a> {
 pub struct Resolver<'a> {
     pub registry: &'a [Builtin],
     image: PathBuf,
+}
+
+/// Guide probes and regular invocations must use the same logical argv[0],
+/// override diagnostic and recursion guard, including for a previous core.
+pub fn plugin_command(name: &str, path: &Path, overridden: bool) -> Command {
+    let mut command = Command::new(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.arg0(format!("vega-{name}"));
+    }
+    if overridden {
+        eprintln!("vega: override {name}: {}", path.display());
+        let active = env::var("VEGA_INTERNAL_PLUGIN_STACK").unwrap_or_default();
+        command.env("VEGA_INTERNAL_PLUGIN_STACK", format!("{active}:{name}"));
+    }
+    command
+}
+
+impl vega_skills::Guides for Resolver<'_> {
+    fn names(&self) -> BTreeSet<String> {
+        self.names()
+    }
+
+    fn load(&self, name: &str) -> Result<Option<String>, String> {
+        match self.resolve(name)? {
+            Some(Resolved::Builtin(entry)) => Ok(Some((entry.guide)().into())),
+            Some(Resolved::Executable { path, overridden }) => {
+                vega_skills::probe(name, plugin_command(name, &path, overridden)).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// XDG base directories and HOME must never resolve relative to a checkout.
@@ -254,7 +295,7 @@ mod tests {
             name: "fixture",
             program: "vega-fixture",
             guide: || "guide",
-            run: |_| ExitCode::SUCCESS,
+            run: |_, _, _| ExitCode::SUCCESS,
         }];
         let installed = Resolver {
             registry: &registry,

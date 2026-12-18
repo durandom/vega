@@ -1228,3 +1228,116 @@ fn logical_home_receipts_remain_evidence_after_physical_directory_validation() {
         ));
     ok(host.install());
 }
+
+#[test]
+fn skills_compatibility_override_and_rollback_keep_the_legacy_executable() {
+    let host = Host::new();
+    let core = host.bin("vega");
+    let alias = host.bin("vega-skills");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let legacy = "#!/bin/sh\necho \"legacy $*\"\n";
+    fs::write(&alias, legacy).unwrap();
+    fs::set_permissions(&alias, fs::Permissions::from_mode(0o755)).unwrap();
+    ok(host.run(&["install", "attest", "--reviewed", "vega-skills"]));
+    ok(host.install());
+
+    let receipt = host.receipt();
+    let previous = Path::new(
+        receipt["previous"]["vega-skills"]["artifact"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(fs::read_to_string(previous).unwrap(), legacy);
+    assert_eq!(
+        receipt["entries"]["vega-skills"],
+        receipt["entries"]["vega"]
+    );
+    assert_eq!(
+        fs::read_link(&alias).unwrap(),
+        host.root().join("current/vega-skills")
+    );
+    assert_eq!(alias.canonicalize().unwrap(), core.canonicalize().unwrap());
+
+    // No PATH dependency, even for the rollback. Exercise the installed dispatcher.
+    let command = |exe: &Path| {
+        let mut command = host.command(exe);
+        command.env("PATH", &host.home);
+        command
+    };
+    let run = |args: &[&str]| command(&core).args(args).output().unwrap();
+    let direct = |args: &[&str]| command(&alias).args(args).output().unwrap();
+    let version = run(&["skills", "--version"]);
+    assert!(version.stdout.starts_with(b"vega-skills "));
+    assert_eq!(version, direct(&["--version"]));
+    assert_eq!(
+        run(&["skills", "lib", "list", "--help"]),
+        direct(&["lib", "list", "--help"])
+    );
+    assert_eq!(
+        run(&["skills", "vega-skills"]).stdout,
+        vega_skills::guide().as_bytes()
+    );
+
+    let config = host.home.join("config/vega/plugins.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        format!("[plugins.overrides]\nskills = {previous:?}\n"),
+    )
+    .unwrap();
+    let configured = direct(&["--skill"]);
+    assert_eq!(configured.stdout, b"legacy --skill\n");
+    assert_eq!(
+        String::from_utf8(configured.stderr).unwrap(),
+        format!("vega: override skills: {}\n", previous.display())
+    );
+    let development = host.home.join("development");
+    fs::write(&development, "#!/bin/sh\necho \"dev $*\"; exit 17\n").unwrap();
+    fs::set_permissions(&development, fs::Permissions::from_mode(0o755)).unwrap();
+    let override_skills = |path: &Path| {
+        command(&core)
+            .env("VEGA_PLUGIN_SKILLS", path)
+            .args(["skills", "lib", "list", "-g"])
+            .output()
+            .unwrap()
+    };
+    let out = override_skills(&development);
+    assert_eq!(out.status.code(), Some(17));
+    assert_eq!(out.stdout, b"dev lib list -g\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!("vega: override skills: {}\n", development.display())
+    );
+    for invalid in [&core, &alias, &host.home.join("missing")] {
+        let out = override_skills(invalid);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("invalid override for skills"));
+    }
+    fs::remove_file(config).unwrap();
+
+    ok(run(&["install", "rollback", "skills"]));
+    assert_eq!(alias.canonicalize().unwrap(), previous);
+    assert_eq!(
+        host.receipt()["entries"]["vega"],
+        receipt["entries"]["vega"]
+    );
+    let rolled = run(&["skills", "--version"]);
+    assert_eq!(rolled.stdout, b"legacy --version\n");
+    assert!(rolled.stderr.is_empty());
+    assert_eq!(rolled, direct(&["--version"]));
+    ok(run(&["install", "rollback", "skills"]));
+    assert_eq!(version, direct(&["--version"]));
+
+    // On the next release a predecessor is itself a core image. Both guide
+    // probes and normal dispatch must give it the selected program's argv[0].
+    ok(host.install());
+    ok(run(&["install", "rollback", "statusline"]));
+    assert_eq!(
+        run(&["skills", "statusline"]).stdout,
+        include_bytes!("../../plugins/statusline/SKILL.md")
+    );
+    ok(run(&["install", "rollback", "skills"]));
+    assert_ne!(core.canonicalize().unwrap(), alias.canonicalize().unwrap());
+    assert_eq!(version, run(&["skills", "--version"]));
+    assert_eq!(version, direct(&["--version"]));
+}

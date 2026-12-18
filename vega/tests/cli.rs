@@ -49,12 +49,12 @@ fn vega(path: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
 
 #[test]
 #[cfg(unix)]
-fn skill_alias_is_gone() {
+fn skills_beats_stale_path_and_singular_alias_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     plugin(dir.path(), "skills", "echo \"${0##*/} ARGS $*\"; exit 3");
     let (code, out) = vega(dir.path(), &["skills", "lib", "list", "-g"]);
-    assert_eq!(code, Some(3));
-    assert_eq!(out, "vega-skills ARGS lib list -g\n");
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("scope: global ~\n"), "{out}");
     let (code, out) = vega(dir.path(), &["skill"]);
     assert_eq!(code, Some(2));
     assert!(

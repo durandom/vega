@@ -1,6 +1,6 @@
 //! `vega` umbrella CLI (git plugin model).
 //!
-//! `vega api` is built in; other names run `vega-<name>` found on PATH.
+//! Dispatch registered commands in-process and foreign `vega-<name>` programs via PATH.
 //! Bare `vega` lists the plugins it can find.
 
 mod api;
@@ -14,7 +14,7 @@ use std::env;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use vega_plugin::PREFIX;
 
 fn main() -> ExitCode {
@@ -86,7 +86,8 @@ fn run(
     }
 
     let bin = format!("{PREFIX}{name}");
-    let resolved = match Resolver::new(registry).resolve(&name) {
+    let resolver = Resolver::new(registry);
+    let resolved = match resolver.resolve(&name) {
         Ok(result) => result,
         Err(error) => {
             println!("error{{code,message}}:");
@@ -101,7 +102,7 @@ fn run(
             print!("{}", (builtin.guide)());
             return ExitCode::SUCCESS;
         }
-        return (builtin.run)(flags);
+        return (builtin.run)(builtin.program, flags, &resolver);
     }
     let Some(Resolved::Executable { path, overridden }) = resolved else {
         #[cfg(windows)]
@@ -122,17 +123,12 @@ fn run(
         return ExitCode::from(2);
     };
 
-    let mut command = Command::new(&path);
-    if overridden {
-        eprintln!("vega: override {name}: {}", path.display());
-        let active = env::var("VEGA_INTERNAL_PLUGIN_STACK").unwrap_or_default();
-        command.env("VEGA_INTERNAL_PLUGIN_STACK", format!("{active}:{name}"));
-    }
+    let mut command = resolver::plugin_command(&name, &path, overridden);
     if name == "janitor" {
         command.env("JANITOR_TERMINALS_CMD", "vega mux live --json");
     }
     #[cfg(unix)]
-    let err = command.arg0(&bin).args(args).exec();
+    let err = command.args(args).exec();
     #[cfg(windows)]
     let err = match command.args(args).status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
@@ -176,7 +172,8 @@ mod dispatch_tests {
         name: "fixture",
         program: "vega-fixture",
         guide: || "fixture guide\n",
-        run: |args| {
+        run: |program, args, _| {
+            assert_eq!(program, "vega-fixture");
             assert_eq!(
                 args,
                 [
@@ -199,7 +196,7 @@ mod dispatch_tests {
                 std::fs::Permissions::from_mode(0o755),
             )
             .unwrap();
-            let out = Command::new(env::current_exe().unwrap())
+            let out = std::process::Command::new(env::current_exe().unwrap())
                 .args(["--exact", "dispatch_tests::registered_basename_and_umbrella_resolve_the_same_entry_before_path", "--nocapture"])
                 .env_clear().env("HOME", home.path()).env("XDG_CONFIG_HOME", home.path())
                 .env("XDG_STATE_HOME", home.path()).env("PATH", home.path())

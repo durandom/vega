@@ -475,6 +475,30 @@ that path lives forever. Changing HOME/XDG changes installation identity. No
 Windows generation layout ships in this step; its native installer stays intact.
 Live upgrades, service managers and external hooks were not exercised on this host.
 
+## How to register a built-in
+
+1. In `plugins/<name>/src/lib.rs`, expose a guide accessor and a command accepting
+   the logical program name and the remaining `Vec<OsString>`. Return `ExitCode`.
+   Use `env!("VEGA_VERSION")` with that program name, and keep help and guide files
+   with the plugin. Retain the old Cargo binary as a thin adapter for contracts
+   and native builds (see `plugins/skills/src/bin/vega-skills.rs`).
+2. Add the library path dependency to `vega/Cargo.toml` (target-specific where
+   needed) and update `Cargo.lock`. Append a `Builtin` to `REGISTRY` in
+   `vega/src/resolver.rs` for each public name. Set `name`, `program` (`vega-<name>`),
+   `guide` and `run`. A leaf can use `run: |program, args, _| plugin::run(program, args)`.
+   Skills uses the third argument for read-only access to the same resolver.
+3. Drop the standalone package from `pkgs` in `scripts/install-cli.sh` once all
+   its programs are covered. Keep packages with separate helpers such as capture.
+   The generation manifest in `vega/src/generations.rs` needs no second name list.
+   `artifact_sources` adds every registered program and `Store::publish` selects
+   the staged core for it. Public links go through `current/<program>` to the
+   selected artifact. The receipt retains the previous artifact for rollback.
+4. The registry test in `vega/src/resolver.rs` checks uniqueness, program names
+   and `vega_plugin::assert_guide`. Cover guide lookup in `vega/tests/resolver.rs`
+   and both invocation forms, overrides and rollback in `vega/tests/generations.rs`
+   using its temporary `Host`. Keep standalone plugin tests. Compare the direct
+   and umbrella contracts in `tests/cli-contracts/` with `nice -n 10 mise run check`.
+
 ## Test layout
 
 - Keep domain tests beside the crate or module. Keep standalone CLI subprocess tests and the five shim suites. Use temporary HOME/XDG directories, fake tools, fixture muxes and local test brokers. Keep byte-level stdout, stderr, status, stdin and no-args/invalid-args assertions at the outer boundary.

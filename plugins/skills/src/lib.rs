@@ -1,23 +1,24 @@
 //! `vega skills`: the index of the plugins' agent guides and one guide by
 //! name; `vega skills lib` manages the skills library.
 //!
-//! Each plugin prints its guide with `vega-<name> --skill`, in SKILL.md form
-//! (frontmatter plus body). The index shows only the frontmatter descriptions,
+//! The resolver supplies built-in guides directly and probes external plugins
+//! with `--skill`. The index shows only the SKILL.md frontmatter descriptions,
 //! so an agent loads the one guide it needs, not all of them. Library skills
 //! (docs/design/skills-management.md) come from a vega-owned clone; skills.sh
 //! (`skills`) serves and installs them.
 
 mod library;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use vega_plugin::{find_on_path, parse_frontmatter, plugins, PREFIX};
+use vega_plugin::{find_on_path, parse_frontmatter, PREFIX};
 
 use library::{collapse_home, Skill};
 
@@ -99,13 +100,30 @@ const UPDATE_HELP: &str = include_str!("../help/update.md");
 
 const SKILL: &str = include_str!("../SKILL.md");
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+pub fn guide() -> &'static str {
+    SKILL
+}
+
+/// The umbrella supplies the same selection used for command dispatch.
+/// A missing name is distinct from a selected plugin with a broken guide.
+pub trait Guides {
+    fn names(&self) -> BTreeSet<String>;
+    fn load(&self, name: &str) -> Result<Option<String>, String>;
+}
+
+pub fn run(program: &str, args: Vec<OsString>, guides: &dyn Guides) -> ExitCode {
+    let Ok(args) = args
+        .into_iter()
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return usage("arguments must be UTF-8");
+    };
     match args.as_slice() {
-        [] => index(),
+        [] => index(guides),
         [a] if a == "-h" || a == "--help" => help(HELP),
         [a] if a == "-v" || a == "-V" || a == "--version" => {
-            println!("{}", vega_build::version_line!());
+            println!("{program} {}", env!("VEGA_VERSION"));
             ExitCode::SUCCESS
         }
         [a] if a == "--skill" => help(SKILL),
@@ -119,7 +137,7 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         [a] if a.starts_with('-') => usage(&format!("unknown flag {a}")),
-        [name] => guide(name.strip_prefix(PREFIX).unwrap_or(name)),
+        [name] => show_guide(guides, name.strip_prefix(PREFIX).unwrap_or(name)),
         _ => usage("expected at most one NAME"),
     }
 }
@@ -237,11 +255,6 @@ fn finish(result: Result<ExitCode, Failure>) -> ExitCode {
     }
 }
 
-/// The plugins with an agent guide slot: every `vega-*` on PATH.
-fn guide_plugins() -> Vec<String> {
-    plugins().into_iter().collect()
-}
-
 /// The library state the index reads; never touches the network.
 enum Library {
     NotConfigured,
@@ -267,23 +280,26 @@ fn library() -> Library {
     }
 }
 
-fn index() -> ExitCode {
+fn index(guides: &dyn Guides) -> ExitCode {
     let bin = env::current_exe()
         .map(|p| collapse_home(&p.display().to_string()))
         .unwrap_or_else(|_| "unknown".into());
     println!("bin: {bin}");
     println!("description: Index of the vega plugin guides; `vega skills <name>` prints one");
-    let names = guide_plugins();
+    let names = guides.names();
     if names.is_empty() {
         println!("plugins: 0 vega plugins found on PATH");
     } else {
         println!("plugins[{}]{{name,description}}:", names.len());
         for name in &names {
-            let description = match load(name) {
-                Ok(text) => match parse_frontmatter(&text) {
+            let description = match guides.load(name) {
+                Ok(Some(text)) => match parse_frontmatter(&text) {
                     Ok(fm) => fm.description,
                     Err(e) => format!("invalid guide ({e}); run `vega {name} --help`"),
                 },
+                Ok(None) => {
+                    format!("no guide: {PREFIX}{name} not on PATH; run `vega {name} --help`")
+                }
                 Err(e) => format!("{e}; run `vega {name} --help`"),
             };
             println!("  {name},{}", cell(&description));
@@ -378,23 +394,22 @@ fn project_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn guide(name: &str) -> ExitCode {
-    let names = guide_plugins();
-    if names.iter().any(|n| n == name) {
-        return match load(name) {
-            Ok(text) => {
-                print!("{text}");
-                if !text.ends_with('\n') {
-                    println!();
-                }
-                ExitCode::SUCCESS
+fn show_guide(guides: &dyn Guides, name: &str) -> ExitCode {
+    match guides.load(name) {
+        Ok(Some(text)) => {
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
             }
-            Err(e) => {
-                print_failure("no_guide", &e, &format!("run `vega {name} --help`"));
-                ExitCode::from(1)
-            }
-        };
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            print_failure("no_guide", &e, &format!("run `vega {name} --help`"));
+            return ExitCode::from(1);
+        }
+        Ok(None) => {}
     }
+    let names: Vec<_> = guides.names().into_iter().collect();
     let valid = if names.is_empty() {
         "none: no vega plugins on PATH".to_string()
     } else {
@@ -1567,13 +1582,9 @@ fn dir_names(dir: &Path) -> Vec<String> {
 }
 
 /// Runs `vega-<name> --skill` and returns its stdout, or why there is no guide.
-fn load(name: &str) -> Result<String, String> {
-    if name == "skills" {
-        return Ok(SKILL.to_string());
-    }
+pub fn probe(name: &str, mut command: Command) -> Result<String, String> {
     let bin = format!("{PREFIX}{name}");
-    let path = find_on_path(&bin).ok_or_else(|| format!("no guide: {bin} not on PATH"))?;
-    let mut child = Command::new(path)
+    let mut child = command
         .arg("--skill")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1582,31 +1593,38 @@ fn load(name: &str) -> Result<String, String> {
         .map_err(|e| format!("no guide: {bin} did not start ({e})"))?;
     // Read on a thread so a large guide cannot block the child on a full pipe.
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    let reader = thread::spawn(move || {
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = send.send(buf);
     });
     let start = Instant::now();
+    let limit = timeout();
+    let timed_out = || format!("no guide: `{bin} --skill` timed out");
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < timeout() => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("no guide: `{bin} --skill` timed out"));
+                return Err(timed_out());
             }
             Err(e) => return Err(format!("no guide: {bin} failed ({e})")),
         }
     };
-    let out = reader.join().unwrap_or_default();
     if !status.success() {
         let code = status
             .code()
             .map_or("a signal".to_string(), |c| c.to_string());
         return Err(format!("no guide: `{bin} --skill` exited {code}"));
     }
+    // A descendant can inherit the pipe after the plugin exits. Keep the
+    // same deadline for EOF so one such plugin cannot stall the index.
+    let out = receive
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .map_err(|_| timed_out())?;
     if out.is_empty() {
         return Err(format!("no guide: `{bin} --skill` printed nothing"));
     }

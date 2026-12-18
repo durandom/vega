@@ -71,7 +71,7 @@
         "contract-unknown-command"
       ],
       "status": 2,
-      "stdout": "error{code,message,hint}:\n  unknown_guide,no plugin guide named contract-unknown-command; valid names: bd browser capacity ci config deploy gate history janitor lanista mux notify onboard orchestration post project review secrets service skills theme tui uac uber upgrade window,\"run `vega skills` for the guides, `vega skills lib` for library skills\"\n",
+      "stdout": "error{code,message,hint}:\n  unknown_guide,no plugin guide named contract-unknown-command; valid names: bd browser capacity ci config deploy gate history janitor lanista mux notify onboard orchestration post project review secrets service skills statusline theme tui uac uber upgrade window,\"run `vega skills` for the guides, `vega skills lib` for library skills\"\n",
       "stderr": ""
     },
     "bad-flag": {
