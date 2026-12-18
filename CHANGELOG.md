@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 333 · 2026-12-18
+
+- optional: Claude, pi and Codex instructions append the dotfiles-owned
+  `$XDG_CONFIG_HOME/vega/instructions/estate.md` (normally
+  `~/.config/vega/instructions/estate.md`) when present. Without it, output is
+  unchanged. Preview with `vega config diff instructions`, apply with
+  `vega config apply instructions`, and restart running agent sessions.
+
 ## 332 · 2026-12-16
 
 - unit: `claude.statusline`, `agy.statusline`, `pi.statusline` and `codex.statusline`
