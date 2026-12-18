@@ -1,5 +1,5 @@
 //! vegad's theme watcher (docs/design/theme.md, vega-lhc.86): polls the OS
-//! appearance every few seconds (`defaults read`, cheap), resolves the due
+//! appearance every few seconds (in process on macOS), resolves the due
 //! mode from theme.toml (a headless host follows its control host's
 //! `<host>.theme` registry entry) and applies a change to every tool in
 //! process. The applied mode is state; the relay loop publishes it.

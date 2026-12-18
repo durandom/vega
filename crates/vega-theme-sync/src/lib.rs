@@ -6,7 +6,7 @@
 //! - [`prefs`]: `~/.config/vega/theme.toml`, what the user wants (`mode =
 //!   "auto"|"dark"|"light"`, the control host, per-tool theme names).
 //! - [`state`]: `$XDG_STATE_HOME/vega/theme.json`, the mode last applied.
-//! - [`os`]: the system appearance (macOS `defaults`, GNOME `gsettings`).
+//! - [`os`]: the system appearance (macOS preferences, GNOME `gsettings`).
 //! - [`adapters`]: one per tool; each reads and writes only its own key.
 //! - [`resolve`] and [`Watcher`]: which mode is due, and when to apply it.
 
