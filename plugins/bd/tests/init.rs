@@ -154,6 +154,10 @@ fn init_refuses_tracked_beads_before_calling_bd_and_allows_cleanup_retry() {
             "{out}"
         );
         assert!(out.contains("git rm -r --cached -- .beads"), "{out}");
+        assert!(out.contains(".beads/ is ignored"), "{out}");
+        assert!(out.contains(".git/info/exclude"), "{out}");
+        assert!(out.contains("still unpushed"), "{out}");
+        assert!(out.contains("git commit --amend --no-edit"), "{out}");
         assert!(
             out.contains("git commit -m 'Stop tracking local beads state'"),
             "{out}"
