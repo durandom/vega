@@ -481,14 +481,7 @@ pub fn report(idx: &Index, live: &Live, months: i64, limit: usize, now: i64) -> 
             .iter()
             .take(if limit == 0 { usize::MAX } else { limit })
             .collect();
-        return found(
-            &idx.entries,
-            &hits,
-            live,
-            now,
-            &vega_herdr::state::post_host(),
-            &[],
-        );
+        return found(&idx.entries, &hits, live, now, &crate::live::host(), &[]);
     }
     let es = &idx.entries;
     let take = |n: usize| if limit == 0 { n } else { limit.min(n) };

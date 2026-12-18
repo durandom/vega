@@ -124,9 +124,6 @@ fn run(
     };
 
     let mut command = resolver::plugin_command(&name, &path, overridden);
-    if name == "janitor" {
-        command.env("JANITOR_TERMINALS_CMD", "vega mux live --json");
-    }
     #[cfg(unix)]
     let err = command.args(args).exec();
     #[cfg(windows)]

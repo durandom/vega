@@ -212,7 +212,7 @@ pub fn attach_peers(cache: &Path, idx: &mut Index) -> Result<(), String> {
     peers::write_summary(dir, &idx.entries, now())?;
     let mut db = open(cache)?;
     let err = |e: rusqlite::Error| format!("{}: {e}", cache.display());
-    peers::import(&mut db, dir, &vega_herdr::state::post_host()).map_err(err)?;
+    peers::import(&mut db, dir, &crate::live::host()).map_err(err)?;
     (idx.peers, idx.hosts) = peers::load(&db).map_err(err)?;
     idx.last_dirty = history::last_dirty(&db).map_err(err)?;
     Ok(())

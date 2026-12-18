@@ -7,24 +7,123 @@ use std::path::PathBuf;
 
 use crate::scan::Entry;
 
-/// Every local live terminal, including shells. Errors or unknown locations become unknown live state in the views.
-pub fn panes() -> Result<Vec<(String, String)>, vega_herdr::Failure> {
-    locations(vega_herdr::mux::live(None))
+/// Explicit local identity; never read the daemon's saved environment.
+pub fn host() -> String {
+    vega_herdr::state::host_token(
+        &env::var("VEGA_POST_HOST")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(vega_herdr::local_host),
+    )
 }
 
-fn locations(
-    inventory: Result<Vec<vega_herdr::mux::Live>, vega_herdr::Failure>,
+/// Optional diagnostic input, rendered with the established health/error shapes.
+pub fn health() -> String {
+    let health = env::var("VEGA_JANITOR_HEALTH")
+        .ok()
+        .and_then(|s| serde_json::from_str::<vega_herdr::daemon_health::Health>(&s).ok());
+    let now = crate::index::now();
+    if let Some(native) = health.as_ref().and_then(|h| h.native.as_ref()) {
+        return native.render(&host(), now);
+    }
+    vega_herdr::daemon_health::render(health.as_ref(), now)
+}
+
+const INVENTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_INVENTORY: usize = 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+struct Inventory {
+    schema: u32,
+    at: u64,
+    host: String,
+    terminals: Vec<Location>,
+}
+
+#[derive(serde::Deserialize)]
+struct Location {
+    id: String,
+    cwd: Option<String>,
+    launch_cwd: Option<String>,
+}
+
+fn unavailable() -> vega_herdr::Failure {
+    vega_herdr::Failure::new(
+        "live_inventory",
+        "complete local terminal inventory unavailable",
+        "retain checkouts; supply VEGA_JANITOR_INVENTORY or JANITOR_TERMINALS_CMD and retry",
+    )
+}
+
+/// Every local live terminal, including shells. Missing, invalid or incomplete
+/// inputs become unknown coverage in the views, never a successful empty list.
+pub fn panes() -> Result<Vec<(String, String)>, vega_herdr::Failure> {
+    match env::var_os("VEGA_JANITOR_INVENTORY") {
+        Some(json) => locations(json.to_str().ok_or_else(unavailable)?.as_bytes(), &host()),
+        None => {
+            let command = env::var("JANITOR_TERMINALS_CMD").map_err(|_| unavailable())?;
+            command_locations(&command, &host(), INVENTORY_TIMEOUT)
+        }
+    }
+}
+
+fn command_locations(
+    command: &str,
+    host: &str,
+    timeout: std::time::Duration,
 ) -> Result<Vec<(String, String)>, vega_herdr::Failure> {
-    inventory?
+    if command.trim().is_empty() {
+        return Err(unavailable());
+    }
+    #[cfg(unix)]
+    let mut cmd = std::process::Command::new("/bin/sh");
+    #[cfg(unix)]
+    cmd.args(["-c", command]);
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("cmd.exe");
+    #[cfg(windows)]
+    cmd.args(["/C", command]);
+    let out = vega_herdr::output_within(&mut cmd, timeout)
+        .map_err(|_| unavailable())?
+        .filter(|out| out.status.success())
+        .ok_or_else(unavailable)?;
+    locations(&out.stdout, host)
+}
+
+fn locations(json: &[u8], host: &str) -> Result<Vec<(String, String)>, vega_herdr::Failure> {
+    if json.len() > MAX_INVENTORY {
+        return Err(unavailable());
+    }
+    let inventory: Inventory = serde_json::from_slice(json).map_err(|_| unavailable())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if inventory.schema != 1
+        || inventory.host != host
+        || inventory.at > now.saturating_add(5_000)
+        || now.saturating_sub(inventory.at) > 30_000
+    {
+        return Err(unavailable());
+    }
+    let realpath = |path: Option<String>| {
+        let path = PathBuf::from(path?);
+        path.is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()?
+            .to_str()
+            .map(str::to_owned)
+    };
+    inventory
+        .terminals
         .into_iter()
         .map(|row| {
-            let cwd = row.cwd.or(row.launch_cwd).ok_or_else(|| {
-                vega_herdr::Failure::new(
-                    "live_inventory",
-                    format!("terminal {} has unknown cwd", row.id),
-                    "retain checkouts; restore terminal directory information and retry",
-                )
-            })?;
+            if row.id.trim().is_empty() {
+                return Err(unavailable());
+            }
+            let cwd = realpath(row.cwd)
+                .or_else(|| realpath(row.launch_cwd))
+                .ok_or_else(unavailable)?;
             Ok((cwd, row.id))
         })
         .collect()
@@ -110,48 +209,96 @@ pub fn owner<'a>(entries: &'a [Entry], p: &str) -> Option<&'a Entry> {
 mod tests {
     use super::*;
 
+    fn inventory(terminals: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"schema":1, "at":crate::index::now() as u64 * 1000,
+            "host":"fixture", "terminals":terminals})
+    }
+
     #[test]
-    fn failed_inventory_and_unknown_locations_are_unknown_but_launch_cwd_is_usable() {
-        let terminal =
-            vega_herdr::mux::hc::terminal(&serde_json::json!({"address":"t1", "state":"live"}))
-                .unwrap();
-        let mut row = vega_herdr::mux::Live {
-            id: "t1".into(),
-            cwd: None,
-            launch_cwd: Some("/checkout".into()),
-            agent: None,
-            session: None,
-            project: None,
-            terminal,
-        };
+    fn injected_inventory_keeps_shells_and_agents_and_resolves_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let value = inventory(serde_json::json!([
+            {"id":"t1", "cwd":path, "agent":"codex"},
+            {"id":"rex:fixture/block:12345678-1234-1234-1234-123456789abc",
+             "cwd":null, "launch_cwd":path}
+        ]));
+        let rows = locations(value.to_string().as_bytes(), "fixture").unwrap();
+        assert_eq!(rows.len(), 2);
         assert_eq!(
-            locations(Ok(vec![row])).unwrap(),
-            vec![("/checkout".into(), "t1".into())]
-        );
-        row = vega_herdr::mux::Live {
-            id: "t1".into(),
-            cwd: None,
-            launch_cwd: None,
-            agent: None,
-            session: None,
-            project: None,
-            terminal: vega_herdr::mux::hc::terminal(
-                &serde_json::json!({"address":"t1", "state":"live"}),
+            rows[0],
+            (
+                dir.path().canonicalize().unwrap().to_str().unwrap().into(),
+                "t1".into()
             )
-            .unwrap(),
-        };
-        assert!(locations(Ok(vec![row])).ok().is_none());
-        assert!(locations(Err(vega_herdr::Failure::new(
-            "hc_timeout",
-            "timeout",
-            "retry"
-        )))
-        .ok()
-        .is_none());
+        );
+        assert_eq!(rows[0].0, rows[1].0);
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            let value = inventory(serde_json::json!([{"id":"t1", "cwd":link}]));
+            assert_eq!(
+                locations(value.to_string().as_bytes(), "fixture").unwrap(),
+                vec![rows[0].clone()]
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_coverage_is_distinct_from_a_complete_empty_inventory() {
+        use serde_json::json;
+        let empty = inventory(json!([]));
         assert_eq!(
-            locations(Ok(vec![])).unwrap(),
+            locations(empty.to_string().as_bytes(), "fixture").unwrap(),
             Vec::<(String, String)>::new()
         );
+        for value in [
+            json!({}),
+            json!({"schema":1,"terminals":[]}),
+            inventory(json!([{"id":"t1", "cwd":null, "launch_cwd":null}])),
+            inventory(json!([{"id":"t1", "cwd":"relative"}])),
+            inventory(json!([{"id":"", "cwd":"/"}])),
+            inventory(json!([{"id":"t1", "cwd":"/"}, {"id":"t2"}])),
+            inventory(json!(null)),
+        ] {
+            assert!(
+                locations(value.to_string().as_bytes(), "fixture").is_err(),
+                "{value}"
+            );
+        }
+        for (field, value) in [
+            ("schema", json!(2)),
+            ("host", json!("remote")),
+            ("at", json!(0)),
+            ("at", json!(u64::MAX)),
+        ] {
+            let mut value_with_bad_field = empty.clone();
+            value_with_bad_field[field] = value;
+            assert!(locations(value_with_bad_field.to_string().as_bytes(), "fixture").is_err());
+        }
+        assert!(locations(b"not JSON", "fixture").is_err());
+        assert!(locations(&vec![b' '; MAX_INVENTORY + 1], "fixture").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_command_source_is_bounded_and_failures_stay_unknown() {
+        let budget = std::time::Duration::from_secs(2);
+        let json = inventory(serde_json::json!([]));
+        assert_eq!(
+            command_locations(&format!("printf '%s' '{json}'"), "fixture", budget).unwrap(),
+            Vec::<(String, String)>::new()
+        );
+        for command in ["", "exit 1", "printf 'broken'"] {
+            assert!(command_locations(command, "fixture", budget).is_err());
+        }
+        assert!(command_locations(
+            "exec sleep 30",
+            "fixture",
+            std::time::Duration::from_millis(50)
+        )
+        .is_err());
     }
 
     #[test]

@@ -23,7 +23,6 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
-use vega_herdr::state::post_host;
 use vega_herdr::{cell, collapse_home, local_host, print_failure, Failure};
 
 use crate::index::Index;
@@ -220,7 +219,7 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
             Ok(format!(
                 "{}{}",
                 views::home(&idx, &live(), &local_host(), now),
-                vega_herdr::daemon_health::status()
+                live::health()
             ))
         }
         Some(Cmd::Scan) => {
@@ -257,7 +256,14 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
             } else {
                 Filter::All
             };
-            Ok(views::list(&idx, &live(), filter, limit, now, &post_host()))
+            Ok(views::list(
+                &idx,
+                &live(),
+                filter,
+                limit,
+                now,
+                &live::host(),
+            ))
         }
         Some(Cmd::Skills {
             query,
@@ -340,7 +346,7 @@ fn run(cmd: Option<Cmd>) -> Result<String, Failure> {
             let idx = index::load_fresh(&roots, &cache).map_err(fail)?;
             Ok(format!(
                 "{}{}",
-                vega_herdr::daemon_health::status(),
+                live::health(),
                 views::report(&idx, &live(), months, limit, now)
             ))
         }
@@ -483,7 +489,7 @@ fn find(idx: &Index, name: &str, paths: bool, now: i64) -> Result<String, Failur
         &hits,
         &live,
         now,
-        &post_host(),
+        &live::host(),
         &idx.hosts,
     ))
 }
