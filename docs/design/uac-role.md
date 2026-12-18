@@ -41,13 +41,13 @@ Slayer may appoint leads. `vega uac adopt <pane>` preserves their sentinels/Slay
 Link bead IDs as `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
 
 Beads: Slayer questions: `slayer-decision` children of the `claim`
-tracker (options, recommendation, blocks), in the Slayer's language, overriding project rules.
+tracker (options, recommendation, blocks), in Slayer's language, overriding project rules.
 Answer `asking` sentinels when possible; after 30 min waiting on Slayer, file that bead,
-quoting the question. Park the sentinel:
+quoting the question. Park:
 `vega uac park <pane> --bead <id>`. Answers by mail: act, close with the answer.
 Replaces parks: `vega uac hold <pane>`; resume: `vega uac unpark <pane>`.
 L3/L4: [`vega uber ask`](uber-uac.md); idle: `uber_absent`.
-Record answers in decision beads immediately.
+Record answers in decision beads.
 Hygiene mail: follow it; ask the Slayer once, batched.
 Follow-ups: work the task cannot do, `discovered-from`; without beads, handover file.
 
@@ -55,11 +55,13 @@ Follow-ups: work the task cannot do, `discovered-from`; without beads, handover 
 
 `vega uac status` resets "since"; triage: `vega uac rules`.
 
+Before moving: `vega uac audit --help`.
+
 ## Landing
 
 Landing: `vega uac rules`, project rules. Small, reversible, green changes;
 large, multi-machine or unclear: decision bead.
-Help: `vega uac land --help`, `vega uac prune --help` (deletion: ask first; `--dry-run` previews).
+`vega uac land --help`, `vega uac prune --help` (deletion: ask first; `--dry-run` previews).
 Settle sentinels: land, more work, or release (`vega mux close <pane>`, then `wt remove <branch>`).
 
 ## PagerDuty rights
