@@ -228,6 +228,11 @@ fn command_line_with(
         r.argv.clone()
     };
     argv.extend(resume_args(&r.kind, Some(session))?);
+    #[cfg(unix)]
+    crate::launch::apply_direnv(
+        &mut argv,
+        crate::launch::direnv_allowed(&r.kind, &r.cwd, launcher),
+    );
     let mut words = vec![];
     if let Some(l) = launcher {
         words.extend([quote(l), "env".into()]);

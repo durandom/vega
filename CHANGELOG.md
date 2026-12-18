@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 336 · 2026-12-19
+
+- feature: On Unix, `vega mux spawn` and `reopen` use `direnv exec .` for Codex,
+  Pi and agy in a folder with an approved `.envrc`. If approval cannot be
+  confirmed, the agent starts without loading the file and mux prints a warning.
+  Restart the agent to pick up changed exports.
+
 ## 335 · 2026-12-18
 
 - optional: Authorize your own checkout roots in host-local

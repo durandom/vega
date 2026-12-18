@@ -76,6 +76,48 @@ pub fn toolbox_argv<'a>(
     out
 }
 
+/// Check permission on the launch host without evaluating the project or
+/// returning any of its environment to the caller. Missing status, including
+/// a missing direnv binary, means the file must be skipped.
+#[cfg(unix)]
+pub fn direnv_allowed(kind: &str, cwd: &str, launcher: Option<&str>) -> Option<bool> {
+    if !matches!(kind, "codex" | "pi" | "agy") || !Path::new(cwd).join(".envrc").is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(launcher.unwrap_or("direnv"));
+    if launcher.is_some() {
+        cmd.arg("direnv");
+    }
+    // At boot the resume pass can spend up to two seconds on each
+    // eligible agent. A failed probe skips direnv for this launch.
+    let status = crate::output_within(
+        cmd.args(["status", "--json"]).current_dir(cwd),
+        Duration::from_secs(2),
+    )
+    .ok()
+    .flatten()
+    .filter(|o| o.status.success())
+    .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
+    // direnv's RCAllowed enum uses 0 for Allowed. Consult foundRC in
+    // this cwd, never the caller's previously loadedRC.
+    Some(status.is_some_and(|v| v["state"]["foundRC"]["allowed"].as_u64() == Some(0)))
+}
+
+/// Keep direnv inside the target (and its toolbox). It checks approval
+/// again at exec, with no project values in argv or saved launch records.
+#[cfg(unix)]
+pub fn apply_direnv(argv: &mut Vec<String>, allowed: Option<bool>) {
+    match allowed {
+        Some(true) => {
+            argv.splice(0..0, ["direnv".into(), "exec".into(), ".".into()]);
+        }
+        Some(false) => eprintln!(
+            "warning: skipped .envrc on the launch host. Check `direnv status` in the project and run `direnv allow` only after reviewing the file."
+        ),
+        None => (),
+    }
+}
+
 /// Agent args added by `spawn`, per agent kind. Spawned agents run without
 /// approval prompts; codex also needs `--no-daemon`, because its shared daemon
 /// keeps the terminal env (`HC_*`) of the terminal it first started in, and skips its

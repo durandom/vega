@@ -347,6 +347,15 @@ prepare` helper. Existing trust and hook approval inheritance runs on that machi
 local paths/configs are not consulted for remote trust. Matching vega binaries must
 be deployed to both ends. Unknown repositories and changed hooks still ask the user.
 
+For Codex, Pi and agy in a Unix folder with an `.envrc`, the target checks
+`direnv status --json` after worktree setup and reports only the approval bit.
+On a local toolbox launch, both the probe and `direnv exec .` run through the
+launcher. A missing direnv in the toolbox, a blocked file or a probe exceeding
+two seconds skips the wrapper with a hint. With approval, direnv replaces
+itself with the harness. The labels identify the harness throughout. Claude's
+launch is unchanged. The saved argv stays unwrapped. Reopen and in-place
+resume recheck permission so the project can update its exports between runs.
+
 The live ganymede probe found Codex 0.160.0 reported no OSC 7501 status even with a
 direct argv and a Ready screen. This is a harness deployment prerequisite, not a
 reason to infer idle from screen text or bypass the slice 3 delivery contract. The

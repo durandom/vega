@@ -132,6 +132,16 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     let o = mux(&root).args(["reopen", "wc"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("agent_running"));
 
+    // Permission may have changed since spawn. Recheck when resuming,
+    // leaving Claude's direct command unchanged.
+    let direnv = bin.join("direnv");
+    fs::write(
+        &direnv,
+        "#!/bin/sh\nprintf '%s\\n' '{\"state\":{\"foundRC\":{\"allowed\":0}}}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&direnv, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join(".envrc"), "").unwrap();
     lose_agents(&root, &["t8", "t9", "t10"]);
     let out = ok(mux(&root).args(["reopen", "wc", "wx", "t10"]));
     assert!(
@@ -161,7 +171,13 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
         assert!(line.ends_with(tail), "{line}");
         assert!(!line.contains("task"), "the brief is not resent: {line}");
     }
-    assert!(typed[1].1.contains("codex --no-daemon"), "{}", typed[1].1);
+    assert!(!typed[0].1.contains("direnv"), "{}", typed[0].1);
+    assert!(
+        typed[1].1.contains("direnv exec . codex --no-daemon"),
+        "{}",
+        typed[1].1
+    );
+    assert!(typed[2].1.contains("direnv exec . pi"), "{}", typed[2].1);
     assert!(
         typed[1].1.contains("-c model_reasoning_effort=medium"),
         "{}",
@@ -224,6 +240,7 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     assert_eq!(pass.resumed, ["t8", "t9", "t10"], "{:?}", pass.failed);
     let typed = sends(&root);
     assert_eq!(typed[3..], typed[..3]);
+    fs::remove_file(root.join(".envrc")).unwrap();
 
     // Hand-started keep agents: an ordinary vega-mux call records them,
     // without claim. A second call refreshes /clear or resumed session IDs.

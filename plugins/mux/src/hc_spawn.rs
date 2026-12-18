@@ -125,10 +125,22 @@ pub fn spawn(
         .and_then(|v| v["executable"].as_str())
         .unwrap_or(kind)
         .to_string();
-    let trust_line = if let Some(prepared) = remote_prepared {
-        prepared["trust"].as_str().map(String::from)
+    let launcher = machine()
+        .is_none()
+        .then(vega_herdr::launch::toolbox_launcher)
+        .flatten();
+    let (trust_line, direnv) = if let Some(prepared) = remote_prepared {
+        (
+            prepared["trust"].as_str().map(String::from),
+            prepared["direnv_allowed"].as_bool().filter(|_| {
+                prepared["platform"] != "windows" && matches!(kind, "codex" | "pi" | "agy")
+            }),
+        )
     } else {
-        trust::apply(kind, &cwd)
+        (
+            trust::apply(kind, &cwd),
+            trust::direnv_allowed(kind, &cwd, launcher.as_deref()),
+        )
     };
     if let Some(line) = trust_line {
         println!("{line}");
@@ -196,10 +208,6 @@ pub fn spawn(
         .filter_map(|(k, v)| v.as_str().map(|v| format!("{k}={v}")))
         .filter(|kv| !user.contains(kv))
         .collect();
-    let launcher = machine()
-        .is_none()
-        .then(vega_herdr::launch::toolbox_launcher)
-        .flatten();
     if let Some(p) = prompt {
         args.extend(prompt_flag(kind).map(String::from));
         args.push(if no_parent && own.is_none() {
@@ -211,6 +219,7 @@ pub fn spawn(
     if let Some(w) = visible_env_warning(user, launcher.is_some()) {
         eprintln!("{w}");
     }
+    trust::apply_direnv(&mut args, direnv);
     let args = match &launcher {
         Some(l) => vega_herdr::launch::toolbox_argv(
             l,
@@ -247,7 +256,8 @@ pub fn spawn(
         None => ui::Placed::Unplaced,
     };
     let v = mux.spawn(&spec).inspect_err(|_| placed.cancel(mux))?;
-    // Keep the harness as argv[0]. A nice/env wrapper hides its identity.
+    // Avoid a nice wrapper. direnv exec replaces itself with the harness,
+    // preserving its PID. The labels also carry the harness identity.
     // With the toolbox launcher `pid` is the `toolbox` client on the host, not the agent (that
     // runs in the container), so renicing it would not slow the agent: skip it.
     if renice_pid(machine().is_some(), launcher.is_some()) {

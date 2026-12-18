@@ -63,6 +63,11 @@ Spawn records retain bead/tier/model/reason for `show` and `reopen`; hc publishe
 `vega.tier-why` and `vega.bead` labels. The UAC agent table shows tier/model.
 Local `--cwd` selects the pin and bead project; remote spawns use the caller's project.
 
+On Unix, Codex, Pi and agy load an approved `.envrc` in the launch folder through
+`direnv exec .`. Mux checks approval on the target, inside the launcher for a
+local toolbox. If direnv is missing or permission is unclear, the launch skips
+the file with a warning. Restart the agent to refresh project exports.
+
 `spawn` records your pane as the agent's parent: its brief carries the done-report footer, and vegad and `vega uac`
 track it. `spawn --no-parent` records none and sends the brief with the origin line only, for an agent that reports
 by its own command (a `vega gate` reviewer gives its verdict with `vega gate verdict`).
