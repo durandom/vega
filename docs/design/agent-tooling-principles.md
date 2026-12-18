@@ -288,6 +288,17 @@ Codex always gets `--no-daemon` as well; that is a correctness fix (P3 session i
 
 ---
 
+## Git credential protocol exception
+
+`vega secrets git-credential get/store/erase/serve` is a private Git protocol
+endpoint, not agent-facing structured output. Its stdout carries only Git
+credential fields over subprocess pipes; failures produce a plain, value-free
+stderr diagnostic and exit 1. This intentionally deviates from AXI 1 and 6
+(TOON and structured stdout errors), so Git cannot consume an error as a
+credential or expose a token through ordinary agent output. Usage errors still
+exit 2; normal secrets commands retain the standard output contract. See
+[sentinel-git-credentials.md](sentinel-git-credentials.md).
+
 ## Adopted from AXI unchanged
 
 | AXI | Principle | Note |

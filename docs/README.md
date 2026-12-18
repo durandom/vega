@@ -52,6 +52,7 @@ the current reference. Some describe proposals, research or one-time cutovers; c
 | [onboarding.md](design/onboarding.md) | The infra model, `vega onboard`, the changelog |
 | [upgrade.md](design/upgrade.md) | vegad notices a newer vega; `vega upgrade` installs it |
 | [secrets.md](design/secrets.md) | Per-host age secrets, injected per tool |
+| [sentinel-git-credentials](design/sentinel-git-credentials.md) | Sentinel GitHub App credentials: admin minting, forced SSH pipes and repo scope. |
 | [capacity.md](design/capacity.md) | Subscription headroom from token-burn |
 | [lanista-catalog.md](design/lanista-catalog.md) | The LLM model catalog, built once and distributed by vegad |
 | [pagerduty.md](design/pagerduty.md) | One vegad polls PagerDuty; the owning UAC investigates |

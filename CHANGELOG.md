@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 333 · 2026-12-18
+
+- feature: `vega secrets git-credential` gives sentinel HTTPS Git a repository-scoped,
+  one-hour GitHub App token over a private SSH pipe. The UAC must configure forced
+  commands for each sentinel key, per-caller `sentinel-git-credentials.json` policy
+  on ganymede/proteus, and the HTTPS credential helper. The Slayer provisions each
+  App PEM for tool `sentinel-git` on those admin hosts only. See
+  [operator wiring](plugins/secrets/README.md#operator-wiring-no-secret-values-below).
+
 ## 332 · 2026-12-16
 
 - unit: `claude.statusline`, `agy.statusline`, `pi.statusline` and `codex.statusline`
