@@ -75,6 +75,64 @@ fn outcome(all: &[(Unit, Outcome)], u: Unit) -> &Outcome {
 }
 
 #[test]
+fn optional_estate_appends_to_all_agents_without_changing_absent_output() {
+    let (_d, mut ctx) = setup();
+    // Honor XDG_CONFIG_HOME, even without an existing vega/config directory.
+    ctx.env.config = ctx.env.home.join("custom-config");
+    let estate = ctx.env.config.join("vega/instructions/estate.md");
+    assert!(sources::default("instructions/estate.md").is_none());
+    assert!(sources::default(sources::ESTATE_SOURCE).is_none());
+    let claude_parts = [
+        "role",
+        "interaction",
+        "reasoning",
+        "determinism",
+        "token-efficiency",
+        "vega",
+    ];
+    let codex_parts = ["git-commits", "vega"];
+    let agents = [
+        (Unit::ClaudeMd, ".claude/CLAUDE.md", &claude_parts[..]),
+        (Unit::CodexMd, ".codex/AGENTS.md", &codex_parts[..]),
+        (Unit::PiMd, ".pi/agent/AGENTS.md", &claude_parts[..]),
+    ];
+    let before: Vec<_> = agents
+        .iter()
+        .map(|(unit, target, old_parts)| {
+            let p = plan(&ctx, *unit).unwrap();
+            let (old_text, old_sources) = sources::instructions(&ctx.env, old_parts).unwrap();
+            assert_eq!(p.files[0].path, ctx.env.home.join(target));
+            assert_eq!(p.files[0].text, old_text);
+            assert_eq!(p.sources, old_sources);
+            assert!(!has_local(&p));
+            p.files[0].text.clone()
+        })
+        .collect();
+    assert!(sources::local_files(&ctx.env).is_empty());
+    fs::create_dir_all(estate.parent().unwrap()).unwrap();
+    fs::write(&estate, "# Estate\nFleet rules.\n").unwrap();
+    assert_eq!(sources::local_files(&ctx.env), [sources::ESTATE_SOURCE]);
+    for ((unit, _, _), old_text) in agents.iter().zip(&before) {
+        let p = plan(&ctx, *unit).unwrap();
+        assert_eq!(
+            p.files[0].text,
+            format!("{old_text}\n# Estate\nFleet rules.\n")
+        );
+        assert!(has_local(&p));
+        let source = p.sources.last().unwrap();
+        assert_eq!(source.rel, sources::ESTATE_SOURCE);
+        assert_eq!(source.origin, sources::Origin::Local);
+    }
+    fs::remove_file(&estate).unwrap();
+    for ((unit, _, _), old_text) in agents.iter().zip(before) {
+        assert_eq!(plan(&ctx, *unit).unwrap().files[0].text, old_text);
+    }
+    // Only absence is optional: invalid local input must still fail rendering.
+    fs::create_dir(&estate).unwrap();
+    assert!(plan(&ctx, Unit::CodexMd).is_err());
+}
+
+#[test]
 fn hc_config_turns_off_the_key_count_draft_wait_and_keeps_other_keys() {
     let (_d, ctx) = setup();
     let path = ctx.env.config.join("herdr-core/config.toml");

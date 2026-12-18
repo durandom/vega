@@ -1,5 +1,6 @@
 //! Sources: the repo's `config/` defaults, embedded at build time, and the
 //! local overrides in `$XDG_CONFIG_HOME/vega/config/` with the same layout.
+//! Estate instructions additionally come from `$XDG_CONFIG_HOME/vega/instructions/estate.md`.
 //! Per file the local one wins (docs/design/config.md "Sources").
 
 use std::fs;
@@ -94,16 +95,20 @@ pub const DEFAULTS: [(&str, &str); 73] = [
 pub const STYLES_DIR: &str = "claude/output-styles";
 
 /// Claude's and pi's instruction parts.
-pub const CLAUDE_PARTS: [&str; 6] = [
+pub const CLAUDE_PARTS: [&str; 7] = [
     "role",
     "interaction",
     "reasoning",
     "determinism",
     "token-efficiency",
     "vega",
+    "estate",
 ];
 /// Codex's instruction parts.
-pub const CODEX_PARTS: [&str; 2] = ["git-commits", "vega"];
+pub const CODEX_PARTS: [&str; 3] = ["git-commits", "vega", "estate"];
+
+/// Dotfiles-owned estate instructions, relative to `local_dir`, with no default.
+pub const ESTATE_SOURCE: &str = "../instructions/estate.md";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Origin {
@@ -129,7 +134,11 @@ pub fn default(rel: &str) -> Option<&'static str> {
 }
 
 fn read_local(env: &Env, rel: &str) -> Result<Option<String>, String> {
-    let p = local_dir(env).join(rel);
+    let p = if rel == ESTATE_SOURCE {
+        env.config.join("vega/instructions/estate.md")
+    } else {
+        local_dir(env).join(rel)
+    };
     match fs::read_to_string(&p) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -197,10 +206,20 @@ pub(crate) fn directory(
 
 /// The named parts joined by one blank line, and the sources used.
 pub fn instructions(env: &Env, parts: &[&str]) -> Result<(String, Vec<Source>), String> {
-    let srcs = parts
-        .iter()
-        .map(|p| get(env, &format!("instructions/{p}.md")))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut srcs = Vec::new();
+    for part in parts {
+        if *part == "estate" {
+            if let Some(text) = read_local(env, ESTATE_SOURCE)? {
+                srcs.push(Source {
+                    rel: ESTATE_SOURCE.into(),
+                    text,
+                    origin: Origin::Local,
+                });
+            }
+        } else {
+            srcs.push(get(env, &format!("instructions/{part}.md"))?);
+        }
+    }
     let text = srcs
         .iter()
         .map(|s| s.text.as_str())
@@ -209,7 +228,7 @@ pub fn instructions(env: &Env, parts: &[&str]) -> Result<(String, Vec<Source>), 
     Ok((text, srcs))
 }
 
-/// Every local source file, relative to the local dir, sorted.
+/// Every local source file, including estate, relative to the local dir, sorted.
 pub fn local_files(env: &Env) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
@@ -225,6 +244,9 @@ pub fn local_files(env: &Env) -> Vec<String> {
     let base = local_dir(env);
     let mut out = Vec::new();
     walk(&base, &base, &mut out);
+    if env.config.join("vega/instructions/estate.md").exists() {
+        out.push(ESTATE_SOURCE.into());
+    }
     out.sort();
     out
 }
@@ -283,7 +305,11 @@ mod tests {
                 assert!(embedded.contains(&f), "{f} is not in DEFAULTS");
             }
         }
-        for p in CLAUDE_PARTS.iter().chain(&CODEX_PARTS) {
+        for p in CLAUDE_PARTS
+            .iter()
+            .chain(&CODEX_PARTS)
+            .filter(|p| **p != "estate")
+        {
             assert!(default(&format!("instructions/{p}.md")).is_some(), "{p}");
         }
         let v: serde_json::Value =

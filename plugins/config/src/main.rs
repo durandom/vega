@@ -207,7 +207,8 @@ fn status(ctx: &Ctx, names: &[String]) -> Result<ExitCode, Failure> {
     } else {
         println!("local[{}]{{source,use}}:", local.len());
         for l in &local {
-            let used = sources::default(l).is_some()
+            let used = l == sources::ESTATE_SOURCE
+                || sources::default(l).is_some()
                 || (l.starts_with(&format!("{}/", sources::STYLES_DIR)) && l.ends_with(".md"))
                 || (l.starts_with("dcg/packs/") && (l.ends_with(".yaml") || l.ends_with(".yml")));
             println!(

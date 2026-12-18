@@ -25,6 +25,9 @@ vega config infra            # the infra vega needs: required/optional, state, n
   `mise run install-dcg -- --configure-hooks` (`claude.dcg` preserves preferences).
 - `dcg.config` and `dcg.packs` replace config.toml and YAML packs (`allowlist.toml` stays user-owned).
 - `~/.config/vega/config/` overrides `config/` at the same relative path; writes keep `<file>.vega-bak`.
+- Instructions: Claude/pi use role, interaction, reasoning, determinism, token-efficiency, vega; Codex uses git-commits, vega.
+  All append optional `$XDG_CONFIG_HOME/vega/instructions/estate.md` (normally `~/.config/vega/instructions/estate.md`).
+  Dotfiles owns it; absent means omitted. No shipped default.
 - Shared JSON/TOML is key-merged; seeded preferences preserve local edits until source changes.
 - `claude.hooks` installs/enables `vega-hooks@vega-local` via Claude CLI before removing legacy hooks.
 - `managed (chezmoi)`: dotfiles still own the target; apply leaves it alone.
