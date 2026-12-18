@@ -61,6 +61,20 @@ pub fn run(args: &[String]) -> Result<(), Failure> {
 
 fn inventory(repo: &Path) -> Result<String, Failure> {
     let mut out = String::from("scope: local refs only; no fetch; Beads is recorded vegad state\n");
+    let fetch = git(
+        repo,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "FETCH_HEAD",
+        ],
+    )?;
+    fetch_age(
+        &mut out,
+        Path::new(fetch.trim()),
+        std::time::SystemTime::now(),
+    );
     let main = ["refs/remotes/origin/main", "refs/heads/main"]
         .into_iter()
         .find(|r| git(repo, &["rev-parse", "--verify", r]).is_ok());
@@ -104,6 +118,9 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
                     upstream.into()
                 },
                 ahead,
+                main.and_then(|m| git(repo, &["rev-list", "--count", branch, "--not", m]).ok())
+                    .map(|n| if n.trim() == "0" { "yes" } else { "no" }.into())
+                    .unwrap_or("unknown".into()),
                 unique,
                 equivalent,
             ]);
@@ -112,7 +129,7 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
     table(
         &mut out,
         "branches",
-        "branch,upstream,ahead,patches_unique_main,patches_equivalent_main",
+        "branch,upstream,ahead,merged_into_main,patches_unique_main,patches_equivalent_main",
         branches,
     );
     table(
@@ -128,6 +145,7 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
     let mut changed = Vec::new();
     let mut untracked = Vec::new();
     let mut ignored = Vec::new();
+    let mut existing_beads = false;
     for record in git(repo, &["worktree", "list", "--porcelain", "-z"])?
         .split("\0\0")
         .filter(|s| !s.is_empty())
@@ -143,6 +161,7 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
             .unwrap_or(if bare { "bare" } else { "detached" });
         let mut state = if bare { "bare" } else { "clean" };
         if !bare {
+            existing_beads |= Path::new(path).join(".beads").exists();
             match git(
                 Path::new(path),
                 &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -169,6 +188,7 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
                             }
                         }
                     }
+                    let mut beads_ignored = false;
                     for file in git(
                         Path::new(path),
                         &[
@@ -182,7 +202,15 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
                     .split('\0')
                     .filter(|s| !s.is_empty())
                     {
-                        ignored.push(vec![path.into(), file.into()]);
+                        if file.starts_with(".beads/") {
+                            if beads_ignored {
+                                continue;
+                            }
+                            beads_ignored = true;
+                            ignored.push(vec![path.into(), ".beads/".into()]);
+                        } else {
+                            ignored.push(vec![path.into(), file.into()]);
+                        }
                     }
                 }
                 Err(_) => state = "unavailable",
@@ -212,7 +240,7 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
     let common = Path::new(common.trim())
         .canonicalize()
         .map_err(|_| failure())?;
-    let beads = vega_bd_sync::store::projects()
+    let beads: Vec<_> = vega_bd_sync::store::projects()
         .into_iter()
         .filter(|p| p.common == common)
         .map(|p| {
@@ -225,6 +253,9 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
             ]
         })
         .collect();
+    if beads.is_empty() && existing_beads {
+        out.push_str("warning: existing .beads not provisioned: run vega bd init --adopt on the old host first; plain init on the new host would strand its history.\n");
+    }
     table(
         &mut out,
         "beads",
@@ -233,6 +264,23 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
     );
     out.push_str("help: Beads rows are cached; no rows means unregistered, not zero unpushed beads. Review unavailable worktrees and unknown counts before moving.\n");
     Ok(out)
+}
+
+fn fetch_age(out: &mut String, path: &Path, now: std::time::SystemTime) {
+    let age = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mtime| now.duration_since(mtime).ok())
+        .map(|d| d.as_secs());
+    match age {
+        Some(seconds) => {
+            out.push_str(&format!("fetch_age_seconds: {seconds}\n"));
+            if seconds > 3600 {
+                out.push_str("warning: last fetch is older than 1 hour; pushed/merged evidence uses stale local refs. Run git fetch before moving.\n");
+            }
+        }
+        None => out.push_str("fetch_age_seconds: unknown\nwarning: last fetch time unavailable; local refs may be stale. Run git fetch before moving.\n"),
+    }
 }
 
 #[cfg(test)]
@@ -281,14 +329,14 @@ mod tests {
         std::fs::write(d.path().join("file"), "SECRET_VALUE").unwrap();
         commit(d.path());
         let out = inventory(d.path()).unwrap().replace('"', "");
-        assert!(out.contains("topic,none,unknown,1,0"));
+        assert!(out.contains("topic,none,unknown,no,1,0"));
         g(
             d.path(),
             &["update-ref", "refs/remotes/origin/main", "HEAD"],
         );
         g(d.path(), &["branch", "--set-upstream-to=main", "topic"]);
         let out = inventory(d.path()).unwrap().replace('"', "");
-        assert!(out.contains("topic,refs/heads/main,1,0,0"));
+        assert!(out.contains("topic,refs/heads/main,1,yes,0,0"));
         assert!(!out.contains("SECRET"));
     }
     #[test]
@@ -313,7 +361,74 @@ mod tests {
             ],
         );
         let out = inventory(d.path()).unwrap().replace('"', "");
-        assert!(out.contains("topic,none,unknown,0,1"));
+        assert!(out.contains("topic,none,unknown,no,0,1"));
+    }
+
+    #[test]
+    fn merged_without_upstream_and_missing_main() {
+        let d = setup();
+        g(d.path(), &["branch", "merged"]);
+        assert!(inventory(d.path())
+            .unwrap()
+            .replace('"', "")
+            .contains("merged,none,unknown,yes,0,0"));
+        g(d.path(), &["branch", "-m", "main", "other"]);
+        assert!(inventory(d.path())
+            .unwrap()
+            .replace('"', "")
+            .contains("merged,none,unknown,unknown,unknown,unknown"));
+    }
+
+    #[test]
+    fn fetch_age_fresh_stale_and_missing() {
+        let d = setup();
+        let path = d.path().join(".git/FETCH_HEAD");
+        let mut out = String::new();
+        fetch_age(&mut out, &path, std::time::SystemTime::now());
+        assert!(out.contains("fetch_age_seconds: unknown"));
+        assert!(out.contains("warning:"));
+        std::fs::write(&path, "").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        out.clear();
+        fetch_age(
+            &mut out,
+            &path,
+            modified + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(out, "fetch_age_seconds: 60\n");
+        out.clear();
+        fetch_age(
+            &mut out,
+            &path,
+            modified + std::time::Duration::from_secs(3601),
+        );
+        assert!(out.contains("fetch_age_seconds: 3601"));
+        assert!(out.contains("stale local refs"));
+        assert!(inventory(d.path()).unwrap().contains("fetch_age_seconds:"));
+    }
+
+    #[test]
+    fn beads_internals_collapsed_and_unregistered_history_warned() {
+        let d = setup();
+        std::fs::write(d.path().join(".gitignore"), ".beads/\n").unwrap();
+        std::fs::create_dir_all(d.path().join(".beads/dolt")).unwrap();
+        for name in [".beads/config.yaml", ".beads/dolt/data"] {
+            std::fs::write(d.path().join(name), "private content").unwrap();
+        }
+        let out = inventory(d.path()).unwrap();
+        assert!(out.contains("ignored[1]"));
+        assert!(out.contains("\".beads/\""));
+        assert!(!out.contains(".beads/dolt/data"));
+        assert!(out.contains("existing .beads not provisioned"));
+        assert!(out.contains("vega bd init --adopt on the old host first"));
+        let linked = d.path().join("linked");
+        g(
+            d.path(),
+            &["worktree", "add", "--detach", linked.to_str().unwrap()],
+        );
+        assert!(inventory(&linked)
+            .unwrap()
+            .contains("existing .beads not provisioned"));
     }
 
     #[test]
@@ -412,9 +527,11 @@ mod tests {
                 ..Default::default()
             }
         ));
+        std::fs::create_dir(d.path().join(".beads")).unwrap();
         let out = inventory(d.path()).unwrap().replace('"', "");
         assert!(out.contains("example/project,3,123,error"));
         assert!(!out.contains("SECRET"));
+        assert!(!out.contains("existing .beads not provisioned"));
         assert!(inventory(setup().path()).unwrap().contains("beads[0]"));
     }
 }

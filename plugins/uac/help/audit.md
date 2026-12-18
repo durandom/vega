@@ -9,11 +9,17 @@ and recorded Beads ahead counts from the same store as vega bd status.
 Only names and metadata are printed: no file contents, stash messages,
 commit messages, remote URLs or Beads error text.
 
-Uses local refs without fetching. Patch counts use git cherry (patch IDs)
-against origin/main, falling back to main; unknown if neither exists.
-Merge commits are excluded by git cherry. Unique patches may already be
-present through squash merges. Counts are evidence for review, not deletion.
+Uses local refs without fetching. Shows FETCH_HEAD age in seconds; warns
+when older than 1 hour or unavailable. Refresh refs before trusting pushed status.
+Patch counts use git cherry (patch IDs) against origin/main, falling back
+to main; unknown if neither exists.
+merged_into_main is ancestry against the same main ref (yes/no/unknown),
+including branches without upstreams. Merge commits are excluded by git cherry.
+Unique patches may already be present through squash merges. Counts are evidence for review, not deletion.
 Missing/unreadable upstreams and worktrees are explicitly unknown/unavailable.
-Ignored files include build output as well as local configuration.
+Ignored files include build output as well as local configuration; .beads/
+internals collapse to one row per worktree and must not be copied.
 Beads counts are cached, with last sync time; unregistered is not zero.
+Existing .beads without provisioning warns to run vega bd init --adopt on
+the old host first; plain init on the new host would strand its history.
 No files are copied, no credential values read, no bd command invoked.
