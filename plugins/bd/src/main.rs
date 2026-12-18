@@ -314,7 +314,18 @@ fn init(prefix: Option<String>, database: Option<String>, adopt: bool) -> Result
         url,
     };
 
+    check_stealth_git(&p.top)?;
     if let Some(data) = data_dir(&p.bd_bin, &p.top) {
+        // Linked worktrees can resolve beads in the main checkout, whose
+        // index may still track .beads even when this worktree's does not.
+        if let Some(checkout) = data
+            .parent()
+            .filter(|b| b.file_name().is_some_and(|n| n == ".beads"))
+            .and_then(Path::parent)
+            .filter(|d| *d != p.top)
+        {
+            check_stealth_git(checkout)?;
+        }
         let origin = origin_url(&p.bd_bin, &p.top);
         let server = adopt::local(&data).is_ok_and(|l| l.mode == Mode::Server);
         // Already provisioned here? Then only (re-)register it.
@@ -365,6 +376,54 @@ fn init(prefix: Option<String>, database: Option<String>, adopt: bool) -> Result
     }
     print_after(&p.database, &p.url, &data);
     Ok(())
+}
+
+/// Refuse before invoking bd: stealth exclusions do not protect tracked files.
+/// Leave the index and hook configuration to the caller, including dirty files.
+fn check_stealth_git(top: &Path) -> Result<(), Failure> {
+    let files = Command::new("git")
+        .current_dir(top)
+        .args(["ls-files", "-z", "--", ".beads"])
+        .output()
+        .map_err(|e| {
+            Failure::new(
+                "git_preflight_failed",
+                e.to_string(),
+                "run git status, then retry vega bd init",
+            )
+        })?;
+    if !files.status.success() {
+        return Err(Failure::new(
+            "git_preflight_failed",
+            "cannot check whether .beads is tracked",
+            "run git ls-files -- .beads and resolve the Git error before retrying vega bd init",
+        ));
+    }
+    let tracked = !files.stdout.is_empty();
+    let hooks = git(top, &["config", "--local", "--get", "core.hooksPath"]);
+    let beads_hooks = hooks.as_deref().is_some_and(|h| {
+        Path::new(h)
+            .components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|p| p[0].as_os_str() == ".beads" && p[1].as_os_str() == "hooks")
+    });
+    if !tracked && !beads_hooks {
+        return Ok(());
+    }
+    let mut commands = Vec::new();
+    if beads_hooks {
+        commands.push("git config --local --unset core.hooksPath");
+    }
+    if tracked {
+        commands.push("git rm -r --cached -- .beads");
+        commands.push("git commit -m 'Stop tracking local beads state'");
+    }
+    Err(Failure::new(
+        "beads_git_cleanup_required",
+        "legacy beads Git integration must be removed before provisioning; no beads configuration was written",
+        &format!("in checkout {}, review existing staged changes, then run: {}; then rerun your original vega bd init command (local files are kept)", collapse_home(&top.display().to_string()), commands.join("; ")),
+    ))
 }
 
 /// The project `vega bd init` provisions.

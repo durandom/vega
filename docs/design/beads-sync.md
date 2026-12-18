@@ -145,6 +145,17 @@ For a project whose beads predate the remote: embedded (vega's own) or server mo
 remote or another one (vega-lhc.77, `crates/vega-bd-sync/src/adopt.rs`). One run on the machine
 that holds the beads; every other machine then runs plain `vega bd init` and clones.
 
+Before provisioning, `init` (including `--adopt`) checks Git for tracked `.beads`
+paths and a local `core.hooksPath` pointing into `.beads/hooks`. It stops with
+`beads_git_cleanup_required` and exact cleanup commands if either remains: unset
+that legacy hook path, `git rm -r --cached -- .beads`, and commit the removal.
+Only applicable commands are shown. Files, the index, and custom hook paths stay
+untouched; stealth exclusions alone cannot protect a tracked config from exposing
+the remote URL. Review existing staged changes before making that cleanup commit,
+then rerun the original init command with its database and prefix options.
+Linked worktrees also check the checkout holding the resolved database; the error
+names the checkout where cleanup is needed.
+
 1. Only a local Dolt repo under `.beads` qualifies (`metadata.json`: `dolt_mode` embedded or
    server, no external `dolt_server_host`); else `adopt_unsupported`. The issue prefix stays the
    database's own (`--prefix` that differs: `usage`).
