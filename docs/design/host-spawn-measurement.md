@@ -32,13 +32,21 @@ their coding-agent descendants must not be attributed to UI mods.
 - Beads sync checks stopped state, pull deadline and local journal mtime before resolving
   repository identity. Twelve idle five-second ticks perform zero identity probes in the
   isolated fixture. A due pull, journal write or resume still validates before syncing.
-  Restoring unconditional validation fails the test (exit 101).
+  Idle/stopped projects also defer location diagnostics until work is due; read-only status still
+  validates locations on demand. Restoring unconditional validation fails the test (exit 101).
 - Sidebar status uses native filesystem watches of the checkout, private Git directory and
   common Git directory. The simulated warm idle minute schedules zero status commands
   (previously two per checkout). Edits coalesce behind the existing 30 s minimum gap; a
   ten-minute reconciliation repairs missed events. Watch failure retains 30 s polling.
-  Restoring periodic selection fails the scheduler regression (exit 101). A macOS integration
-  test verifies invalidation for checkout files, the index and shared refs.
+  Restoring periodic selection fails the scheduler regression (exit 101). The cross-platform
+  watcher test, run here on macOS, verifies invalidation for checkout files, the index and shared
+  refs; it tests `GitWatch` directly, not the complete `git_worker` loop.
+
+Regression failures were checked by temporarily restoring only the old `os::mode` function,
+removing the new `work_due` guard from `sync::cycle`, or restoring the old `next_git` function,
+respectively, while retaining the new tests. The original functions are available from the
+branch's merge base with origin/main. Each targeted `cargo test` invocation exited 101;
+then the fixed source was restored and the targeted tests exited 0.
 
 The isolated results are checks of specific paths, not a measured total host after rate.
 GitHub CI checks, remote sync, sidebar renewals and other live work still create processes.

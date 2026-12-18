@@ -880,7 +880,9 @@ path), `git status` 3.3–10 s, one `report-metadata` per pane and workspace 0.8
   and shared refs; a change queues a read with a minimum 30 s gap. Unchanged checkouts reconcile
   every 10 min. Watch setup/runtime failures and failed status commands fall back to 30 s polling.
   The refresh takes the last value (no `$git` until the first read). A checkout no refresh named
-  for 2 min is dropped. See [ganymede spawn measurements](host-spawn-measurement.md).
+  for 2 min is dropped. Watches include ignored build outputs such as `target/` and `node_modules/`;
+  those writes can still cause one status call per 30 s. Exhausting native watch limits (notably
+  Linux inotify) falls back to polling. See [ganymede spawn measurements](host-spawn-measurement.md).
 - **Agents below vegad**: `vega mux spawn` renices the pane shell to 10 before the agent starts
   (local spawns); the agent and its tools inherit it, vegad stays at 0. Not `taskpolicy -b`: it
   confines builds to the efficiency cores.
