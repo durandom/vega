@@ -1,25 +1,24 @@
-//! The system appearance. macOS: `defaults read -g AppleInterfaceStyle`
-//! prints `Dark` in dark mode and fails (key absent) in light mode. Linux:
+//! The system appearance. macOS reads the global AppleInterfaceStyle
+//! preference in process (an absent key means light mode). Linux:
 //! GNOME's `color-scheme` when a desktop session is visible. Elsewhere, or
 //! when nothing answers: `None`, which makes the host headless unless
 //! theme.toml says otherwise.
 
+#[cfg(not(target_os = "macos"))]
 use std::process::{Command, Stdio};
 
 use crate::Mode;
 
 pub fn mode() -> Option<Mode> {
-    if cfg!(target_os = "macos") {
-        let out = Command::new("defaults")
-            .args(["read", "-g", "AppleInterfaceStyle"])
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        return Some(macos(
-            out.status.success(),
-            &String::from_utf8_lossy(&out.stdout),
-        ));
-    }
+    #[cfg(target_os = "macos")]
+    return Some(macos_preference());
+
+    #[cfg(not(target_os = "macos"))]
+    desktop_mode()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn desktop_mode() -> Option<Mode> {
     let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
         .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
@@ -36,7 +35,40 @@ pub fn mode() -> Option<Mode> {
         .then(|| gnome(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// `defaults` succeeded with `Dark`: dark; the key is absent: light.
+#[cfg(target_os = "macos")]
+fn macos_preference() -> Mode {
+    use core_foundation::{base::TCFType, propertylist::CFPropertyList, string::CFString};
+    use core_foundation_sys::preferences::{
+        kCFPreferencesAnyApplication, kCFPreferencesAnyHost, kCFPreferencesCurrentUser,
+        CFPreferencesCopyValue, CFPreferencesSynchronize,
+    };
+    let key = CFString::new("AppleInterfaceStyle");
+    // SAFETY: the constants and key are valid CF strings. Synchronize refreshes
+    // this process's read cache; it has no pending preference writes to flush.
+    let value = unsafe {
+        CFPreferencesSynchronize(
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost,
+        );
+        CFPreferencesCopyValue(
+            key.as_concrete_TypeRef(),
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost,
+        )
+    };
+    if value.is_null() {
+        return Mode::Light;
+    }
+    // SAFETY: CopyValue returned a non-null owned property list. The wrapper
+    // releases it; downcast checks its type before reading a string.
+    let value = unsafe { CFPropertyList::wrap_under_create_rule(value) };
+    let text = value.downcast::<CFString>().map(|s| s.to_string());
+    macos(text.is_some(), text.as_deref().unwrap_or(""))
+}
+
+/// A present string preference equal to `Dark` means dark; absent or other values mean light.
 pub fn macos(success: bool, stdout: &str) -> Mode {
     if success && stdout.trim() == "Dark" {
         Mode::Dark
@@ -62,6 +94,44 @@ pub fn headless(pref: Option<bool>, os: Option<Mode>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sampling_does_not_spawn_defaults() {
+        const FIXTURE: &str = "VEGA_OS_NO_SPAWN_FIXTURE";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            for _ in 0..20 {
+                assert!(mode().is_some());
+            }
+            assert!(!std::path::Path::new(&dir).join("called").exists());
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("defaults");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ntouch \"$VEGA_OS_NO_SPAWN_FIXTURE/called\"\necho Dark\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "os::tests::macos_sampling_does_not_spawn_defaults",
+                "--nocapture",
+            ])
+            .env(FIXTURE, dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn parses_os_answers() {

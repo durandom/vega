@@ -139,6 +139,13 @@ pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
         let Some(p) = store::project(&p.key, &p.common) else {
             continue;
         };
+        let mut s = store::state(&p.key, &p.common);
+        // Identity resolution spawns several git processes. An idle or stopped
+        // project needs no Git or bd probes. Validate again before any work,
+        // so a changed identity can never reach a sync operation.
+        if !work_due(now, &p, &s, ops) {
+            continue;
+        }
         if let Err(e) = p.validate_location() {
             if let Some(message) =
                 vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, Some(&e))
@@ -148,7 +155,6 @@ pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
             continue;
         }
         vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, None);
-        let mut s = store::state(&p.key, &p.common);
         let before = s.clone();
         step(now, &p, &mut s, ops, &mut events);
         stamp_stop(&before, &mut s, crate::unix_now().max(now));
@@ -157,6 +163,13 @@ pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
         }
     }
     events
+}
+
+fn work_due(now: i64, p: &Project, s: &State, ops: &mut dyn Ops) -> bool {
+    if s.is_stopped(p) && !s.stop_reason.as_deref().is_some_and(heals_itself) {
+        return false;
+    }
+    s.stopped.is_some() || now - s.pull_tried >= PULL_EVERY || ops.last_write(p) != s.seen_write
 }
 
 /// Network operations can run for minutes. A resume written during a slow
@@ -365,6 +378,62 @@ mod tests {
             since: 0,
             resumed: 0,
         }
+    }
+
+    #[test]
+    fn idle_cycle_does_not_spawn_identity_probes() {
+        const FIXTURE: &str = "VEGA_BD_IDLE_CYCLE_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            // A nonexistent repository would make identity validation emit an
+            // error. The idle/stopped passes must not resolve it at all.
+            let p = project();
+            assert!(store::save_project(&p));
+            let idle = State {
+                pull_tried: 1000,
+                ..State::default()
+            };
+            assert!(store::save_state(&p.key, &p.common, &idle));
+            let mut ops = Fake::default();
+            for second in (0..60).step_by(5) {
+                assert!(cycle(1000 + second, &mut ops).is_empty());
+            }
+            assert!(ops.calls.is_empty());
+            assert_eq!(store::state(&p.key, &p.common), idle);
+            let stopped = State {
+                stopped: Some(1000),
+                stop_reason: Some("pull conflict".into()),
+                ..idle.clone()
+            };
+            assert!(store::save_state(&p.key, &p.common, &stopped));
+            assert!(cycle(2000, &mut ops).is_empty());
+            assert!(!work_due(2000, &p, &stopped, &mut ops));
+            assert_eq!(store::state(&p.key, &p.common), stopped);
+            assert!(work_due(1060, &p, &idle, &mut ops));
+            ops.write = 1;
+            assert!(work_due(1005, &p, &idle, &mut ops));
+            let resumed = Project { resumed: 1001, ..p };
+            assert!(work_due(1005, &resumed, &stopped, &mut ops));
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync::tests::idle_cycle_does_not_spawn_identity_probes",
+                "--nocapture",
+            ])
+            .env(FIXTURE, "1")
+            .env("HOME", root.path())
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("VEGA_POST_HOST", "fixture")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

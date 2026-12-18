@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["test-util"] }
 vega-build = { path = "../../crates/vega-build" }
 
 [target.'cfg(unix)'.dependencies]
+notify = "7"
 base64 = "0.22"
 toml_edit = "0.25"
 ureq = { version = "2", features = ["json"] }
