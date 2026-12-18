@@ -226,3 +226,72 @@ fn adopt_refuses_beads_hook_without_tracked_files_but_preserves_custom_hooks() {
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), hooks);
     }
 }
+
+#[test]
+fn adopt_checks_the_checkout_holding_resolved_beads() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let worktree = tmp.path().join("worktree");
+    std::fs::create_dir_all(repo.join(".beads/dolt")).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    git(&repo, &["init", "-q"]);
+    let config = repo.join(".beads/config.yaml");
+    std::fs::write(&config, "# tracked in main checkout\n").unwrap();
+    git(&repo, &["add", ".beads"]);
+    git(&repo, &["commit", "-qm", "Initial fixture"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "fixture",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    git(&worktree, &["rm", "-r", "--cached", ".beads"]);
+    let bd = tmp.path().join("bd");
+    std::fs::write(&bd, "#!/bin/sh\nif [ \"$1\" = info ]; then printf '{\"database_path\":\"%s\"}\\n' \"$FIXTURE_DATA\"; else touch \"$UNEXPECTED_BD_CALL\"; exit 1; fi\n").unwrap();
+    std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let unexpected = tmp.path().join("unexpected");
+    let o = Command::new(env!("CARGO_BIN_EXE_vega-bd"))
+        .args(["init", "--adopt"])
+        .current_dir(&worktree)
+        .env("HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .env("XDG_STATE_HOME", tmp.path().join("state"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("VEGA_BD_REMOTE", "http://dolt.example.invalid:8080")
+        .env("BD_REAL", &bd)
+        .env("FIXTURE_DATA", repo.join(".beads/dolt"))
+        .env("UNEXPECTED_BD_CALL", &unexpected)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("beads_git_cleanup_required"), "{out}");
+    assert!(!unexpected.exists(), "must stop before remote calls");
+    assert_eq!(
+        std::fs::read_to_string(config).unwrap(),
+        "# tracked in main checkout\n"
+    );
+}

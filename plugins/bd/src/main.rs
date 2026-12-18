@@ -316,6 +316,16 @@ fn init(prefix: Option<String>, database: Option<String>, adopt: bool) -> Result
 
     check_stealth_git(&p.top)?;
     if let Some(data) = data_dir(&p.bd_bin, &p.top) {
+        // Linked worktrees can resolve beads in the main checkout, whose
+        // index may still track .beads even when this worktree's does not.
+        if let Some(checkout) = data
+            .parent()
+            .filter(|b| b.file_name().is_some_and(|n| n == ".beads"))
+            .and_then(Path::parent)
+            .filter(|d| *d != p.top)
+        {
+            check_stealth_git(checkout)?;
+        }
         let origin = origin_url(&p.bd_bin, &p.top);
         let server = adopt::local(&data).is_ok_and(|l| l.mode == Mode::Server);
         // Already provisioned here? Then only (re-)register it.
@@ -412,7 +422,7 @@ fn check_stealth_git(top: &Path) -> Result<(), Failure> {
     Err(Failure::new(
         "beads_git_cleanup_required",
         "legacy beads Git integration must be removed before provisioning; no beads configuration was written",
-        &format!("from the checkout root, review existing staged changes, then run: {}; then rerun your original vega bd init command (local files are kept)", commands.join("; ")),
+        &format!("in checkout {}, review existing staged changes, then run: {}; then rerun your original vega bd init command (local files are kept)", collapse_home(&top.display().to_string()), commands.join("; ")),
     ))
 }
 
