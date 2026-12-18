@@ -244,7 +244,7 @@ fn watch_pr(h: &Path, pane: &str) -> PathBuf {
 }
 
 #[test]
-fn missed_local_creation_recovers_a_remote_spawned_workers_watch_and_pointer() {
+fn missed_local_creation_recovers_a_headless_codex_workers_watch_pointer_and_ack() {
     let mut worker = Fixture::new_host("rhea");
     let h = worker.home.path().to_path_buf();
     merged_pr(&h);
@@ -255,7 +255,7 @@ fn missed_local_creation_recovers_a_remote_spawned_workers_watch_and_pointer() {
     let mut inventory: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     inventory["terminals"].as_array_mut().unwrap().push(json!({
         "address":"t34", "name":"worker", "state":"live",
-        "argv":[], "cwd":h, "labels":{}, "created_ms":0,
+        "argv":["codex"], "cwd":h, "labels":{"vega.mode":"headless"}, "created_ms":0,
         "screen":"exact", "cols":80, "rows":24, "turn":0,
         "parent":"ganymede/t1", "status":{"app":"codex","state":"idle"}
     }));
@@ -267,6 +267,9 @@ fn missed_local_creation_recovers_a_remote_spawned_workers_watch_and_pointer() {
     });
     let inbox = worker.post(&["inbox"], "t34");
     assert!(inbox.contains("merged") && inbox.contains("o/r"), "{inbox}");
+    assert!(inbox.contains("acked: 1"), "{inbox}");
+    let reread = worker.post(&["inbox"], "t34");
+    assert!(reread.contains("0 messages for t34"), "{reread}");
     assert!(!watch.exists());
 }
 

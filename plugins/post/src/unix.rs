@@ -2416,7 +2416,7 @@ async fn serve(
                         f.code == "bad_pane"
                     }
                 };
-                d.typed(&pane, floor, typed);
+                d.typed(&pane, count, floor, typed);
             }
             type_wakes(wakes, &mut sup, &mut drafts);
             if once && d.candidates(true).is_empty() && !rescan {
@@ -5116,7 +5116,7 @@ mod tests {
                 d.mail(p, Sender::Other);
                 assert_eq!(d.decide(p, 1, 0), Decision::Type);
                 let result = notify(p, &pointer(1));
-                d.typed(p, 0, result.is_ok());
+                d.typed(p, 1, 0, result.is_ok());
                 if p == "t1" {
                     assert!(result.unwrap_err().is_timeout());
                     assert_eq!(d.decide(p, 1, 0), Decision::Type);

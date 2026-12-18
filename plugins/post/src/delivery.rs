@@ -29,7 +29,8 @@
 //!   (the human typed, `vega mux send`) resets the count.
 //! - Safety net: mail whose last pointer was typed STALE ago and is still
 //!   not read (abort undetected, input dropped, turn taken without reading)
-//!   gets one more pointer when the agent is free, at most once per STALE.
+//!   gets one more pointer when the agent is free. After that, check
+//!   quietly for reads or fresh mail instead of waking it indefinitely.
 //! - Each mail's arrival time is kept until read: `vega uac` shows how long
 //!   the oldest unread mail waits (after a relay restart: since the restart).
 //! - A pane that closes drops all of this. The senders of its unread mail
@@ -91,6 +92,8 @@ pub struct Delivery {
     /// Pane -> when its last pointer was typed (Unix ms); outlives `pointed`
     /// until the mail is read, for the safety net.
     typed_at: HashMap<String, u64>,
+    /// What we pointed at, even after a turn consumed the line.
+    receipts: HashMap<String, Receipt>,
     /// Pane -> until when a provider abort holds its pointers (Unix ms;
     /// `u64::MAX`: until new input).
     held: HashMap<String, u64>,
@@ -138,6 +141,20 @@ impl Bounce {
             }
         }
         out
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Receipt {
+    floor: u64,
+    unread: u64,
+    /// Set only after a successful reminder, then advanced on quiet checks.
+    checked_ms: Option<u64>,
+}
+
+impl Receipt {
+    fn covers(&self, unread: u64, floor: u64) -> bool {
+        floor <= self.floor && unread <= self.unread
     }
 }
 
@@ -223,6 +240,9 @@ impl Delivery {
 
     /// `mail` with its sender, for a bounce if the pane closes unread.
     pub fn mail_from(&mut self, pane: &str, from: Sender, origin: Option<Origin>) {
+        // A live arrival is new evidence even if an old message expired
+        // and the broker's count and floor are unchanged.
+        self.receipts.remove(pane);
         self.wait_logged.remove(pane);
         if origin.is_some() {
             self.unconfirmed.insert(pane.into(), now_ms());
@@ -311,6 +331,8 @@ impl Delivery {
     /// quota, not an overload. Mail not read yet is pending again, held as
     /// `Abort` says.
     pub fn aborted(&mut self, pane: &str, exhausted: bool) -> Abort {
+        // Explicit provider failures have a separate retry policy.
+        self.receipts.remove(pane);
         self.pointed.remove(pane);
         if self.arrivals.get(pane).is_some_and(|a| !a.is_empty()) {
             self.pending.insert(pane.to_string());
@@ -370,6 +392,7 @@ impl Delivery {
         self.pause_scanned.remove(pane);
         self.queued.remove(pane);
         self.typed_at.remove(pane);
+        self.receipts.remove(pane);
         self.held.remove(pane);
         self.retries.remove(pane);
         let had = self.pending.remove(pane);
@@ -522,6 +545,7 @@ impl Delivery {
             self.arrivals.remove(pane);
             self.origins.remove(pane);
             self.typed_at.remove(pane);
+            self.receipts.remove(pane);
             self.retries.remove(pane);
             return Decision::Read;
         }
@@ -551,7 +575,30 @@ impl Delivery {
         if self.paused_mail.contains(pane) {
             return Decision::Type;
         }
-        let stale = is_free(self.status_of(pane)) && self.stale(pane, now_ms());
+        // Polling can find fresh mail immediately after a quiet check.
+        // Discard the old check time before testing the standing pointer.
+        if self
+            .receipts
+            .get(pane)
+            .is_some_and(|r| !r.covers(unread, floor))
+        {
+            self.receipts.remove(pane);
+        }
+        let now = now_ms();
+        let stale = is_free(self.status_of(pane)) && self.stale(pane, now);
+        if let Some(receipt) = self.receipts.get_mut(pane) {
+            if receipt.checked_ms.is_some() {
+                receipt.checked_ms = Some(now);
+                self.pending.remove(pane);
+                return Decision::Wait("reminder already sent for this unread mail");
+            }
+            // Native polling and reconnects can rescan the same inbox
+            // after a working turn removed the standing pointer.
+            if !stale && !self.pointed.contains_key(pane) {
+                self.pending.remove(pane);
+                return Decision::Wait("previous pointer still unread");
+            }
+        }
         match self.pointed.get_mut(pane) {
             Some(p) if floor > p.floor => {
                 self.pointed.remove(pane); // read since the last pointer
@@ -579,8 +626,21 @@ impl Delivery {
     }
 
     /// The pointer was typed (or failed: `typed` false keeps it pending).
-    pub fn typed(&mut self, pane: &str, floor: u64, typed: bool) {
+    pub fn typed(&mut self, pane: &str, unread: u64, floor: u64, typed: bool) {
         if typed {
+            let now = now_ms();
+            let repeated = self
+                .receipts
+                .get(pane)
+                .is_some_and(|r| r.covers(unread, floor));
+            self.receipts.insert(
+                pane.into(),
+                Receipt {
+                    unread,
+                    floor,
+                    checked_ms: repeated.then_some(now),
+                },
+            );
             self.missing_until.remove(pane);
             self.pending.remove(pane);
             self.urgent.remove(pane);
@@ -588,7 +648,7 @@ impl Delivery {
             self.paused_mail.remove(pane);
             self.queued.remove(pane);
             self.held.remove(pane);
-            self.typed_at.insert(pane.to_string(), now_ms());
+            self.typed_at.insert(pane.to_string(), now);
             let busy = !is_free(self.status_of(pane));
             self.pointed.insert(
                 pane.to_string(),
@@ -611,6 +671,11 @@ impl Delivery {
     fn stale(&self, pane: &str, now: u64) -> bool {
         self.arrivals.get(pane).is_some_and(|a| !a.is_empty())
             && self.typed_at.get(pane).is_some_and(|t| older(*t, now))
+            && self
+                .receipts
+                .get(pane)
+                .and_then(|r| r.checked_ms)
+                .is_none_or(|t| older(t, now))
     }
 
     /// Mail waits for this pane: pending, or a pointer it has not read yet.
@@ -677,6 +742,7 @@ impl Delivery {
             "pointed": pointed,
             "arrivals": self.arrivals,
             "typed_at": self.typed_at,
+            "receipts": self.receipts,
             "held": self.held,
             "retries": self.retries,
             "bounces": self.bounces,
@@ -715,6 +781,11 @@ impl Delivery {
         self.pause_scanned.extend(times("pause_scanned"));
         self.queued.extend(set("queued"));
         self.typed_at.extend(times("typed_at"));
+        for (pane, record) in v["receipts"].as_object().into_iter().flatten() {
+            if let Ok(receipt) = serde_json::from_value(record.clone()) {
+                self.receipts.insert(pane.clone(), receipt);
+            }
+        }
         self.held.extend(times("held"));
         self.bounces.extend(
             v["bounces"]
@@ -798,7 +869,7 @@ mod tests {
         a.status("w1:p1", "idle");
         a.mail("w1:p1", Sender::Other);
         assert_eq!(a.decide("w1:p1", 1, 4), Decision::Type);
-        a.typed("w1:p1", 4, true);
+        a.typed("w1:p1", 1, 4, true);
         a.mail("w1:p2", Sender::Parent);
         a.mail("w1:p3", Sender::Urgent);
         let since = a.unread_since("w1:p1");
@@ -970,7 +1041,7 @@ mod tests {
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
         assert!(d.may_queue("w1:p1"));
         assert_eq!(d.decide("w1:p1", 3, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 3, 0, true);
         assert!(d.candidates(false).is_empty());
     }
 
@@ -1033,7 +1104,7 @@ mod tests {
         let mut d = d("idle");
         d.mail("w1:p1", Sender::Other);
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         // More mail, agent still idle, inbox not read: wait.
         d.mail("w1:p1", Sender::Other);
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
@@ -1053,7 +1124,7 @@ mod tests {
         let mut d = d("idle");
         d.mail("w1:p1", Sender::Other);
         d.decide("w1:p1", 1, 5);
-        d.typed("w1:p1", 5, true);
+        d.typed("w1:p1", 1, 5, true);
         d.mail("w1:p1", Sender::Other);
         // Ack floor moved: the agent read its inbox (working phase missed).
         assert_eq!(d.decide("w1:p1", 1, 6), Decision::Type);
@@ -1074,7 +1145,7 @@ mod tests {
         d.mail("w1:p1", Sender::Urgent);
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         d.mail("w1:p1", Sender::Urgent);
         assert_eq!(d.decide("w1:p1", 2, 0), Decision::Type);
     }
@@ -1096,7 +1167,7 @@ mod tests {
         assert!(d.candidates(false).is_empty());
         d.status("w1:p1", "working");
         assert_eq!(d.decide("w1:p1", 2, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         assert!(d.candidates(false).is_empty());
     }
 
@@ -1134,7 +1205,7 @@ mod tests {
     fn queued_pointer_stands_for_the_rest_of_the_turn() {
         let mut d = d("working");
         d.mail("w1:p1", Sender::Parent);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         // More parent mail in the same turn, not read yet: no second line,
         // even when hc repeats `working` (a snapshot).
         d.mail("w1:p1", Sender::Parent);
@@ -1145,7 +1216,7 @@ mod tests {
         );
         // Read it: the next mail gets a line at once.
         assert_eq!(d.decide("w1:p1", 1, 2), Decision::Type);
-        d.typed("w1:p1", 2, true);
+        d.typed("w1:p1", 1, 2, true);
         // Turn ends unread, then a new turn starts: a new line may follow.
         d.status("w1:p1", "done");
         d.mail("w1:p1", Sender::Other);
@@ -1176,9 +1247,13 @@ mod tests {
 
     /// Moves the pane's pointer and abort times back by `ms`.
     fn age(d: &mut Delivery, pane: &str, ms: u64) {
-        for t in [d.typed_at.get_mut(pane), d.held.get_mut(pane)]
-            .into_iter()
-            .flatten()
+        for t in [
+            d.typed_at.get_mut(pane),
+            d.held.get_mut(pane),
+            d.receipts.get_mut(pane).and_then(|r| r.checked_ms.as_mut()),
+        ]
+        .into_iter()
+        .flatten()
         {
             *t -= ms;
         }
@@ -1198,7 +1273,7 @@ mod tests {
         let mut d = d("working");
         d.mail("w1:p1", Sender::Parent);
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         d.status("w1:p1", "idle");
         assert!(d.candidates(false).is_empty(), "pointer stands");
         assert_eq!(d.aborted("w1:p1", false), Abort::Retry(BACKOFF[0]));
@@ -1222,7 +1297,7 @@ mod tests {
     fn d_typed(status: &str) -> Delivery {
         let mut d = d(status);
         d.mail("w1:p1", Sender::Other);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         d
     }
 
@@ -1250,7 +1325,7 @@ mod tests {
         age(&mut d, "w1:p1", 1_000);
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         // The probe meets the quota again: held again.
         d.aborted("w1:p1", true);
         assert!(d.candidates(false).is_empty());
@@ -1261,7 +1336,7 @@ mod tests {
     fn retry(d: &mut Delivery) -> Abort {
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         d.status("w1:p1", "working");
         d.status("w1:p1", "idle");
         d.aborted("w1:p1", false)
@@ -1316,10 +1391,70 @@ mod tests {
         assert_eq!(d.decide("w1:p1", 0, 2), Decision::Read);
         d.mail("w1:p1", Sender::Other);
         assert_eq!(d.decide("w1:p1", 1, 2), Decision::Type);
-        d.typed("w1:p1", 2, true);
+        d.typed("w1:p1", 1, 2, true);
         d.status("w1:p1", "working");
         d.status("w1:p1", "idle");
         assert_eq!(d.aborted("w1:p1", false), Abort::Retry(BACKOFF[0]));
+    }
+
+    #[test]
+    fn unchanged_unread_mail_has_one_reminder_across_turns_rescans_and_upgrade() {
+        let pane = "t8";
+        let mut d = Delivery::default();
+        d.status(pane, "idle");
+        d.mail(pane, Sender::Other);
+        assert_eq!(d.decide(pane, 1, 4), Decision::Type);
+        d.typed(pane, 1, 4, true);
+        age(&mut d, pane, STALE_MS);
+        assert_eq!(d.decide(pane, 1, 4), Decision::Type);
+        d.typed(pane, 1, 4, false); // a failed attempt does not use up the reminder
+        assert_eq!(d.decide(pane, 1, 4), Decision::Type);
+        d.typed(pane, 1, 4, true);
+        age(&mut d, pane, STALE_MS);
+        assert!(matches!(d.decide(pane, 1, 4), Decision::Wait(_)));
+        assert!(d.candidates(false).is_empty(), "no busy polling");
+        let mut restored = Delivery::default();
+        restored.import(&d.export());
+        restored.status(pane, "working");
+        restored.status(pane, "idle");
+        restored.rescanned(pane);
+        age(&mut restored, pane, STALE_MS);
+        assert!(matches!(restored.decide(pane, 1, 4), Decision::Wait(_)));
+        assert!(restored.candidates(false).is_empty());
+
+        // A rescan alone is not mail. More unread mail or an advanced
+        // ack floor is positive evidence even without a live arrival.
+        for (count, floor) in [(2, 4), (1, 5)] {
+            let mut probe = Delivery::default();
+            probe.import(&restored.export());
+            probe.status(pane, "idle");
+            probe.rescanned(pane);
+            assert_eq!(probe.decide(pane, count, floor), Decision::Type);
+        }
+        restored.mail(pane, Sender::Other);
+        assert_eq!(restored.decide(pane, 2, 4), Decision::Type);
+        assert_eq!(restored.decide(pane, 0, 6), Decision::Read);
+        assert!(!restored.repeat(pane));
+    }
+
+    #[test]
+    fn fresh_count_after_a_quiet_check_reopens_a_standing_pointer() {
+        let pane = "w1:p1";
+        let mut d = d_typed("idle");
+        age(&mut d, pane, STALE_MS);
+        assert_eq!(d.decide(pane, 1, 0), Decision::Type);
+        d.typed(pane, 1, 0, true);
+        age(&mut d, pane, STALE_MS);
+        assert!(matches!(d.decide(pane, 1, 0), Decision::Wait(_)));
+        d.rescanned(pane);
+        assert_eq!(d.decide(pane, 2, 0), Decision::Type);
+        d.typed(pane, 2, 0, true);
+        d.status(pane, "working");
+        d.status(pane, "idle");
+        d.rescanned(pane);
+        assert!(matches!(d.decide(pane, 2, 0), Decision::Wait(_)));
+        age(&mut d, pane, STALE_MS);
+        assert_eq!(d.decide(pane, 2, 0), Decision::Type);
     }
 
     #[test]
@@ -1337,7 +1472,7 @@ mod tests {
         assert_eq!(d.candidates(false), vec!["w1:p1"], "done or idle: re-point");
         assert!(d.repeat("w1:p1"));
         assert_eq!(d.decide("w1:p1", 1, 0), Decision::Type);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         assert!(d.candidates(false).is_empty(), "once per bound");
         d.mail("w1:p1", Sender::Other);
         assert_eq!(
@@ -1349,7 +1484,7 @@ mod tests {
         d.status("w1:p1", "working");
         d.status("w1:p1", "done");
         d.decide("w1:p1", 2, 0);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 2, 0, true);
         d.status("w1:p1", "working");
         d.status("w1:p1", "done");
         age(&mut d, "w1:p1", STALE_MS);
@@ -1368,7 +1503,7 @@ mod tests {
         let mut a = d_typed("idle");
         age(&mut a, "w1:p1", STALE_MS);
         a.mail("w1:p2", Sender::Other);
-        a.typed("w1:p2", 0, true);
+        a.typed("w1:p2", 1, 0, true);
         a.aborted("w1:p2", true);
         let mut b = Delivery::default();
         b.import(&a.export());
@@ -1423,7 +1558,7 @@ mod tests {
     fn failed_pointer_stays_pending() {
         let mut d = d("idle");
         d.mail("w1:p1", Sender::Other);
-        d.typed("w1:p1", 0, false);
+        d.typed("w1:p1", 1, 0, false);
         assert_eq!(d.candidates(false), vec!["w1:p1"]);
     }
 
@@ -1431,7 +1566,7 @@ mod tests {
     fn closed_pane_drops_state() {
         let mut d = d("idle");
         d.mail("w1:p1", Sender::Other);
-        d.typed("w1:p1", 0, true);
+        d.typed("w1:p1", 1, 0, true);
         d.mail("w1:p1", Sender::Other);
         assert!(d.gone("w1:p1"));
         assert!(!d.gone("w1:p1"));
@@ -1478,7 +1613,7 @@ mod tests {
         assert_eq!(d.snapshot_backend(HashMap::new()), vec!["t34"]);
         assert!(d.has_mail(remote));
         // A failed pointer attempt (including pane_not_found) stays pending.
-        d.typed(remote, 0, false);
+        d.typed(remote, 1, 0, false);
         assert!(d.snapshot_backend(HashMap::new()).is_empty());
         assert_eq!(d.candidates(false), vec![remote]);
         assert!(d.bounces().is_empty());

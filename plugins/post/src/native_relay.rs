@@ -382,7 +382,7 @@ async fn session(
             };
             let line = format!("[vega-post] {what} for you. Run: {} inbox", crate::cmd());
             let typed = terminals::send_hc(pane, &line, d.may_queue(pane)).is_ok();
-            d.typed(pane, floor, typed);
+            d.typed(pane, count, floor, typed);
             save(d, file, saved)?;
         }
         let stale = published
