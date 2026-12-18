@@ -2014,7 +2014,7 @@ mod tests {
             fs::remove_dir(&tools).unwrap();
             let warnings = pinned_path_warnings(m, &body);
             assert_eq!(warnings.len(), 1);
-            assert!(warnings[0].contains(&path));
+            assert!(warnings[0].contains(&collapse_home(&path)));
             assert!(warnings[0].contains("vega post relay install"));
             fs::create_dir(&tools).unwrap();
             assert!(pinned_path(m, "no service").is_none());
