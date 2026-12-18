@@ -385,12 +385,19 @@ concatenation of its parts, separated by one blank line:
 
 | Agent | Parts |
 |---|---|
-| claude, pi | `role`, `interaction`, `reasoning`, `determinism`, `token-efficiency`, `vega` |
-| codex | `git-commits`, `vega` |
+| claude, pi | `role`, `interaction`, `reasoning`, `determinism`, `token-efficiency`, `vega`, optional `estate` |
+| codex | `git-commits`, `vega`, optional `estate` |
 
 Claude and pi read the same text, as before (pi's file was a link to `CLAUDE.md`). Codex gets
 `git-commits` because it has no commit-trailer skill trigger like Claude's. The `vega` part is shared:
 codex now also gets the `from_parent` exception that only `CLAUDE.md` had.
+
+The optional `estate` part comes from `$XDG_CONFIG_HOME/vega/instructions/estate.md`
+(normally `~/.config/vega/instructions/estate.md`), deployed by dotfiles. It has no shipped
+default; when absent, it contributes no text or separator. When present, it is appended to
+all three agents and reported as a local source (`../instructions/estate.md`, relative to
+the override directory) by config status; config diff includes its text. Fleet host names
+and rules belong here rather than in shipped defaults.
 
 ## Sources: repo defaults, local overrides
 
