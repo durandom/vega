@@ -537,11 +537,11 @@ fn hc_snapshot_cleans_closed_children_and_working_children_do_not_need_parent() 
     f.event(
         json!({"method":"event","params":{"seq":1,"terminal":"t2","type":"removed","data":{}}}),
     );
-    wait(f.home.path(), "removed ledger", || {
-        !state.join("parents/local_hc-7432").exists()
+    wait(f.home.path(), "removed child ledgers", || {
+        ["parents", "silent", "done"]
+            .iter()
+            .all(|kind| !state.join(kind).join("local_hc-7432").exists())
     });
-    assert!(!state.join("silent/local_hc-7432").exists());
-    assert!(!state.join("done/local_hc-7432").exists());
 }
 
 #[test]
