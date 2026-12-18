@@ -79,7 +79,11 @@ if cmd=='run':
  if p.get('on'): i=p['on']+'/'+i
  labels=p['labels']
  if labels.get('vega.kind'):
-  assert p['argv'][0]==(os.environ.get('TEST_WINDOWS_EXE',labels['vega.kind'])) or p['argv'][0].endswith('hc-toolbox-shell')
+  if p['argv'][0]=='direnv':
+   assert labels['vega.kind'] in ['codex','pi','agy']
+   assert p['argv'][:4]==['direnv','exec','.',labels['vega.kind']]
+  else:
+   assert p['argv'][0]==(os.environ.get('TEST_WINDOWS_EXE',labels['vega.kind'])) or p['argv'][0].endswith('hc-toolbox-shell')
  t=terminal({'address':i,'argv':p['argv'],'name':n,'state':'live','pid':int(os.environ['TEST_PARENT_PID']),'status':{'app':labels['vega.kind'],'state':'idle'} if labels.get('vega.kind') else None,'cwd':p['cwd'],'labels':labels,'turn':0})
  if p.get('on') and not p.get('no_parent'): t['parent']=p.get('parent') or p['caller']
  ts[i]=t;save()

@@ -548,6 +548,127 @@ fn transcript_owner_qualified_local_target_reads_local_session() {
     }
 }
 
+// Only the spawned command loads the environment. The status probe and
+// remote preparation must stay independent of project exports.
+fn fake_direnv(home: &Path) {
+    let binary = home.join("bin/direnv");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  status)
+    test "$2" = "--json"
+    echo "$PWD" >> "$HOME/direnv-probes"
+    if test -f .approved; then allowed=0; else allowed=1; fi
+    printf '{"state":{"foundRC":{"allowed":%s},"loadedRC":{"allowed":0}}}\n' "$allowed"
+    ;;
+  exec)
+    test "$2" = . && test -f .approved || exit 1
+    shift 2
+    . ./.envrc
+    exec "$@"
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn direnv_in_the_built_codex_command_loads_project_vars_and_path_only_at_launch() {
+    let f = Fixture::new();
+    fake_direnv(f.root());
+    let cwd = f.root().join("project with spaces");
+    fs::create_dir_all(cwd.join("bin")).unwrap();
+    fs::write(cwd.join(".approved"), "").unwrap();
+    fs::write(
+        cwd.join(".envrc"),
+        "export PROJECT_FLAG=from-project\nexport PATH=\"$PWD/bin:$PATH\"\n",
+    )
+    .unwrap();
+    let codex = cwd.join("bin/codex");
+    fs::write(
+        &codex,
+        "#!/bin/sh\nprintf '%s %s' \"$PROJECT_FLAG\" \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(codex, fs::Permissions::from_mode(0o755)).unwrap();
+    f.run(&[
+        "spawn",
+        "worker",
+        "--kind",
+        "codex",
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--",
+        "-m",
+        "chosen",
+    ]);
+    let calls = f.calls();
+    let p = &calls.iter().find(|v| v[0] == "run").unwrap()[1];
+    let argv = p["argv"].as_array().unwrap();
+    assert_eq!(p["labels"]["vega.harness"], "codex");
+    assert!(!p.to_string().contains("from-project"));
+    let record: Value = serde_json::from_slice(
+        &fs::read(f.root().join("state/vega/spawns/local_hc-7438")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["argv"][0], "codex");
+    assert!(!record.to_string().contains("from-project"));
+    let result = Command::new(argv[0].as_str().unwrap())
+        .args(argv[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .current_dir(p["cwd"].as_str().unwrap())
+        .env_clear()
+        .env("HOME", f.root())
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", f.root().join("bin").display()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(success(result), "from-project --no-daemon");
+}
+
+#[test]
+fn direnv_skips_unapproved_files_and_does_not_change_claude() {
+    let f = Fixture::new();
+    fake_direnv(f.root());
+    fs::write(f.root().join(".envrc"), "exit 1\n").unwrap();
+    let denied = f
+        .cmd()
+        .args(["spawn", "worker", "--kind", "codex", "--", "-m", "chosen"])
+        .output()
+        .unwrap();
+    let hint = String::from_utf8_lossy(&denied.stderr);
+    assert!(hint.contains("direnv allow"), "{hint}");
+    success(denied);
+    fs::write(f.root().join(".approved"), "").unwrap();
+    f.run(&[
+        "spawn", "reviewer", "--kind", "claude", "--", "--model", "chosen",
+    ]);
+    let calls = f.calls();
+    let mut runs = calls.iter().filter(|v| v[0] == "run");
+    assert_eq!(runs.next().unwrap()[1]["argv"][0], "codex");
+    assert_eq!(runs.next().unwrap()[1]["argv"][0], "claude");
+    assert_eq!(
+        fs::read_to_string(f.root().join("direnv-probes"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    for kind in ["pi", "agy"] {
+        f.run(&["spawn", kind, "--kind", kind, "--", "--model", "chosen"]);
+        let calls = f.calls();
+        let launch = &calls.iter().rev().find(|v| v[0] == "run").unwrap()[1];
+        assert_eq!(launch["argv"][0], "direnv");
+        assert_eq!(launch["argv"][3], kind);
+    }
+}
+
 #[test]
 fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
     let f = Fixture::new();
@@ -1118,6 +1239,9 @@ fn remote_hc_worktree_uses_target_preparation_and_no_local_app_space() {
     let remote = f.root().join("remote-home");
     fs::create_dir_all(remote.join("bin")).unwrap();
     fs::create_dir(remote.join("worktree")).unwrap();
+    fake_direnv(&remote);
+    fs::write(remote.join("worktree/.envrc"), "exit 1\n").unwrap();
+    fs::write(remote.join("worktree/.approved"), "").unwrap();
     let wt = remote.join("bin/wt");
     fs::write(
         &wt,
@@ -1141,6 +1265,9 @@ else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_bra
     let run = &calls.iter().find(|v| v[0] == "run").unwrap()[1];
     assert_eq!(run["cwd"], remote.join("worktree").to_str().unwrap());
     assert_eq!(run["on"], "remote");
+    assert_eq!(run["argv"][0], "direnv");
+    assert!(remote.join("direnv-probes").exists());
+    assert!(!f.root().join("direnv-probes").exists());
     assert_eq!(run["caller"], "t7");
     assert_eq!(run["no_parent"], false);
     assert!(run["labels"].get("herdr.space").is_none());

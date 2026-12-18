@@ -61,6 +61,11 @@ Examples:
   vega mux spawn fix --kind claude --bead <id> --worktree fix-login --base origin/main --prompt-file /tmp/task.md
   vega mux spawn gate-rev --kind codex --env VEGA_GATE_ROLE=reviewer -- -m gpt-6-luna
 
+On Unix, Codex, Pi and agy start through `direnv exec .` when the launch folder has an
+approved .envrc. The target checks approval for remote spawns. If approval cannot be
+confirmed, spawn warns and skips the file. Review it before running `direnv allow` there.
+Project exports are loaded at launch. Restart the agent to pick up changes.
+
 --env K=V (repeatable) sets env through hc's API environment. Tool shells also
 require the harness's environment policy to pass the variable through.
 On a local host with the toolbox launcher (~/.local/bin/hc-toolbox-shell) the spawn env, --env
