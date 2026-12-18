@@ -106,9 +106,15 @@ the main checkout's hook approvals) and says so in a `claude trust:` or `codex t
 For remote hc spawns, `vega-mux prepare` runs through hc exec on the target before launch,
 using only that machine's repository and trust files. Deploy matching vega binaries on
 both machines; an unavailable or incompatible helper fails before creating a terminal.
-Repos no kind trusts still ask. Hook hashes are copied from existing approvals, never
-newly approved; changed hooks still need the user. macOS Core file-access dialogs must
-be resolved on the target's screen first (docs/design/onboarding.md).
+Host-local $XDG_CONFIG_HOME/vega/trust.toml (default ~/.config/vega/trust.toml) can
+create trust for your own checkouts: roots = ["~/src/durandom"]. Roots and the git
+toplevel are canonicalized; relative roots and symlink escapes do not match.
+Inside these roots, vega creates the selected kind's trust and approves current
+Codex .codex/hooks.json declarations, including changes on later launches. Explicit
+Codex untrusted entries and disabled hooks are kept. Outside the roots, repos no
+kind trusts still ask; only existing hook approvals propagate and changed hooks
+still need the user. See docs/design/launch-trust.md. macOS Core file-access dialogs
+must be resolved on the target's screen first (docs/design/onboarding.md).
 
 Capacity: `capacity:` is the binding window of the kind's provider from token-burn's
 stored sample, its account window with the least left (claude, codex, agy: antigravity, pi: its

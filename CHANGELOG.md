@@ -5,6 +5,16 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 335 · 2026-12-18
+
+- optional: Authorize your own checkout roots in host-local
+  `~/.config/vega/trust.toml` (`$XDG_CONFIG_HOME/vega/trust.toml`), for example
+  `roots = ["~/src/durandom"]`. Claude and Codex launches under those roots create
+  folder trust; Codex also approves current `.codex/hooks.json` declarations on
+  each launch. Explicit Codex distrust and disabled hooks are preserved. Deploy
+  this policy separately on each spawn host; no policy keeps existing behavior.
+  See [launch trust](docs/design/launch-trust.md).
+
 ## 334 · 2026-12-18
 
 - feature: `vega secrets git-credential` gives sentinel HTTPS Git a repository-scoped,
