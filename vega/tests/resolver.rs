@@ -323,3 +323,35 @@ fn skills_times_out_a_slow_guide_without_losing_other_rows() {
     assert!(stdout(&out).contains("inherited,no guide: `vega-inherited --skill` timed out"));
     assert!(stdout(&out).contains("\n  skills,"));
 }
+
+#[test]
+fn history_guide_uses_registry_before_path_and_obeys_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fixture(home, "vega-history", "exit 95");
+    for name in ["history", "vega-history"] {
+        let out = cmd(home).args(["skills", name]).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, vega_history::guide().as_bytes());
+        assert!(out.stderr.is_empty());
+    }
+    let replacement = home.join("replacement");
+    fixture(home, "replacement", "echo replacement-guide");
+    let out = cmd(home)
+        .args(["skills", "history"])
+        .env("VEGA_PLUGIN_HISTORY", &replacement)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"replacement-guide\n");
+    assert_eq!(
+        stdout(&cmd(home).arg("skills").output().unwrap())
+            .matches("\n  history,")
+            .count(),
+        1
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("vega: override history: {}\n", replacement.display())
+    );
+}

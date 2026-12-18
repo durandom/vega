@@ -3151,6 +3151,7 @@ dependencies = [
  "vega-api",
  "vega-build",
  "vega-herdr",
+ "vega-history",
  "vega-plugin",
  "vega-skills",
 ]

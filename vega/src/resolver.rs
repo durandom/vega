@@ -22,6 +22,12 @@ pub static REGISTRY: &[Builtin] = &[
         guide: vega_skills::guide,
         run: |program, args, resolver| vega_skills::run(program, args, resolver),
     },
+    Builtin {
+        name: "history",
+        program: "vega-history",
+        guide: vega_history::guide,
+        run: |program, args, _| vega_history::run(program, args),
+    },
 ];
 
 pub enum Resolved<'a> {

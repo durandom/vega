@@ -18,6 +18,7 @@ vega-herdr = { path = "../crates/vega-herdr" }
 vega-build = { path = "../crates/vega-build" }
 vega-plugin = { path = "../crates/vega-plugin" }
 vega-skills = { path = "../plugins/skills" }
+vega-history = { path = "../plugins/history" }
 
 tempfile = "3"
 

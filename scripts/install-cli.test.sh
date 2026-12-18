@@ -28,6 +28,10 @@ if grep -qx vega-skills "$tmp/pwd.args"; then
     echo "install-cli.test: unexpected standalone vega-skills build" >&2
     exit 1
 fi
+if grep -qx vega-history "$tmp/pwd.args"; then
+    echo "install-cli.test: unexpected standalone vega-history build" >&2
+    exit 1
+fi
 got=$(cat "$tmp/pwd")
 if [ "$got" != "$repo" ]; then
 	echo "install-cli.test: cargo ran in $got, want $repo" >&2

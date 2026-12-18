@@ -1,4 +1,7 @@
 //! Consumer-free snapshot scan, using only the viewer's INFO and MSG.GET grants.
+mod cli;
+pub use cli::{guide, run};
+
 use serde_json::Value;
 use vega_herdr::Failure;
 pub const STREAM: &str = "VEGA_HISTORY";

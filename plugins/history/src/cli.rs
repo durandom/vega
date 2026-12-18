@@ -1,8 +1,10 @@
+use crate::{failure, Filter};
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use vega_herdr::{cell, print_failure, Failure};
-use vega_history::{failure, Filter};
 const HELP: &str = include_str!("../help/history.md");
 const SKILL: &str = include_str!("../SKILL.md");
 
@@ -25,34 +27,37 @@ struct Options {
     #[arg(long)]
     viewer_key: Option<PathBuf>,
 }
-fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-v" | "-V") {
-        println!("{}", vega_build::version_line!());
-        return std::process::ExitCode::SUCCESS;
+pub fn guide() -> &'static str {
+    SKILL
+}
+
+pub fn run(program: &str, args: Vec<OsString>) -> ExitCode {
+    if args.len() == 1 && matches!(args[0].to_str(), Some("--version" | "-v" | "-V")) {
+        println!("{program} {}", env!("VEGA_VERSION"));
+        return ExitCode::SUCCESS;
     }
     if args == ["--skill"] {
         print!("{SKILL}");
-        return std::process::ExitCode::SUCCESS;
+        return ExitCode::SUCCESS;
     }
-    let result = match Cli::try_parse() {
+    let result = match Cli::try_parse_from(std::iter::once(OsString::from(program)).chain(args)) {
         Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
             print!("{HELP}");
-            return std::process::ExitCode::SUCCESS;
+            return ExitCode::SUCCESS;
         }
         Err(e) => Err(Failure::new("usage", e.to_string(), HELP)),
         Ok(cli) => match cli.command {
             None => home(),
             Some(Cmd::Status) => status(),
-            Some(Cmd::Read(opts)) => run(opts, false),
-            Some(Cmd::Export(opts)) => run(opts, true),
+            Some(Cmd::Read(opts)) => query(opts, false),
+            Some(Cmd::Export(opts)) => query(opts, true),
         },
     };
     match result {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             print_failure(&e);
-            std::process::ExitCode::from(if e.code == "usage" { 2 } else { 1 })
+            ExitCode::from(if e.code == "usage" { 2 } else { 1 })
         }
     }
 }
@@ -98,7 +103,7 @@ fn status() -> Result<(), Failure> {
     );
     Ok(())
 }
-fn run(opts: Options, export: bool) -> Result<(), Failure> {
+fn query(opts: Options, export: bool) -> Result<(), Failure> {
     let key = opts
         .viewer_key
         .or_else(|| {
@@ -113,7 +118,7 @@ fn run(opts: Options, export: bool) -> Result<(), Failure> {
         .build()
         .map_err(|e| failure("runtime", e))?;
     rt.block_on(async {
-        let client = vega_history::connect(&url, &key).await?;
+        let client = crate::connect(&url, &key).await?;
         let limit = opts
             .filter
             .limit
@@ -122,7 +127,7 @@ fn run(opts: Options, export: bool) -> Result<(), Failure> {
         let mut emitted = 0;
         let mut last_emitted = None;
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-        let (total, end) = vega_history::scan(client, &opts.filter, |seq, e| {
+        let (total, end) = crate::scan(client, &opts.filter, |seq, e| {
             if emitted < limit {
                 if export {
                     serde_json::to_writer(&mut out, &e).map_err(|e| failure("output", e))?;
