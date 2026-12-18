@@ -3150,6 +3150,7 @@ dependencies = [
  "toml_edit",
  "vega-api",
  "vega-build",
+ "vega-ci",
  "vega-herdr",
  "vega-history",
  "vega-plugin",

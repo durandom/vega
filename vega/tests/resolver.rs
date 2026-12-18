@@ -355,3 +355,31 @@ fn history_guide_uses_registry_before_path_and_obeys_override() {
         format!("vega: override history: {}\n", replacement.display())
     );
 }
+
+#[test]
+fn ci_guide_uses_the_registered_entry_and_selected_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fixture(home, "vega-ci", "exit 93");
+    for name in ["ci", "vega-ci"] {
+        let out = cmd(home).args(["skills", name]).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(stdout(&out), vega_ci::guide());
+        assert!(out.stderr.is_empty());
+    }
+    let index = stdout(&cmd(home).arg("skills").output().unwrap());
+    assert_eq!(index.matches("\n  ci,").count(), 1);
+    fixture(home, "development-ci", "echo replacement-guide; exit 0");
+    let replacement = home.join("development-ci");
+    let out = cmd(home)
+        .args(["skills", "ci"])
+        .env("VEGA_PLUGIN_CI", &replacement)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "replacement-guide\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("vega: override ci: {}\n", replacement.display())
+    );
+}

@@ -19,6 +19,7 @@ vega-build = { path = "../crates/vega-build" }
 vega-plugin = { path = "../crates/vega-plugin" }
 vega-skills = { path = "../plugins/skills" }
 vega-history = { path = "../plugins/history" }
+vega-ci = { path = "../plugins/ci" }
 
 tempfile = "3"
 

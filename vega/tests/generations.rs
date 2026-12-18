@@ -1491,3 +1491,152 @@ fn history_compatibility_override_and_rollback_keep_the_legacy_executable() {
     assert_eq!(version, run(&["history", "--version"]));
     assert_eq!(version, direct(&["--version"]));
 }
+
+#[test]
+fn ci_compatibility_override_and_rollback_preserve_watch_records() {
+    let host = Host::new();
+    let core = host.bin("vega");
+    let alias = host.bin("vega-ci");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let legacy = "#!/bin/sh\necho \"legacy-ci $*\"\n";
+    fs::write(&alias, legacy).unwrap();
+    fs::set_permissions(&alias, fs::Permissions::from_mode(0o755)).unwrap();
+    ok(host.run(&["install", "attest", "--reviewed", "vega-ci"]));
+    ok(host.install());
+    let receipt = host.receipt();
+    let previous = Path::new(receipt["previous"]["vega-ci"]["artifact"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(previous).unwrap(), legacy);
+    assert_eq!(receipt["entries"]["vega-ci"], receipt["entries"]["vega"]);
+    assert_eq!(
+        fs::read_link(&alias).unwrap(),
+        host.root().join("current/vega-ci")
+    );
+    assert_eq!(alias.canonicalize().unwrap(), core.canonicalize().unwrap());
+
+    let offline = host.home.join("offline-gh");
+    fs::write(
+        &offline,
+        "#!/bin/sh\nprintf 'HTTP/2 200 OK\\n\\n{\"title\":\"Fixture PR\",\"state\":\"open\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&offline, fs::Permissions::from_mode(0o755)).unwrap();
+    let command = |exe: &Path| {
+        let mut command = host.command(exe);
+        command
+            .env("PATH", &host.home)
+            .env("VEGA_CI_GH", &offline)
+            .current_dir(&host.home);
+        command
+    };
+    let run = |args: &[&str]| command(&core).arg("ci").args(args).output().unwrap();
+    let direct = |args: &[&str]| command(&alias).args(args).output().unwrap();
+    for args in [
+        &[][..],
+        &["--help"],
+        &["watch", "--help"],
+        &["show", "--help"],
+        &["unwatch", "--help"],
+        &["--skill"],
+        &["--version"],
+        &["-v"],
+        &["-V"],
+        &["--bad"],
+        &["--json", "--bad"],
+        &["unknown"],
+        &["watch", "--", "--bad"],
+        &["--json", "show", "acme/repo#42"],
+    ] {
+        let mut umbrella = run(args);
+        let mut basename = direct(args);
+        if args.is_empty() {
+            // macOS current_exe retains the invoked compatibility path.
+            // Normalize only the bin field; both paths select the same image.
+            for out in [&mut umbrella, &mut basename] {
+                assert!(out.stdout.starts_with(b"bin: "));
+                let newline = out.stdout.iter().position(|b| *b == b'\n').unwrap();
+                out.stdout.drain(..=newline);
+            }
+        }
+        assert_eq!(umbrella, basename, "{args:?}");
+    }
+    let version = run(&["--version"]);
+    assert!(version.stdout.starts_with(b"vega-ci "));
+    assert_eq!(direct(&["--skill"]).stdout, vega_ci::guide().as_bytes());
+    let malformed = run(&["--json", "--bad"]);
+    assert_eq!(malformed.status.code(), Some(2));
+    let failure: Value = serde_json::from_slice(&malformed.stdout).unwrap();
+    assert_eq!(failure["error"]["code"], "usage");
+
+    let watched = run(&["watch", "acme/repo#42", "--for", "t7"]);
+    assert!(watched.status.success(), "{watched:?}");
+    assert!(String::from_utf8_lossy(&watched.stdout).contains("pr: Fixture PR (open)"));
+    let watch_dir = host.state.join("vega/ci/watch");
+    let record = fs::read_dir(&watch_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = fs::read(&record).unwrap();
+    let watch: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(watch["pane"], "t7");
+    let cached = run(&["--json", "--project", "github.com/acme/repo"]);
+    assert!(cached.status.success());
+    let cached: Value = serde_json::from_slice(&cached.stdout).unwrap();
+    assert_eq!(cached["watches"][0]["watchers"], json!(["t7"]));
+    assert_eq!(cached["watches"][0]["verdict"], "unpolled");
+
+    let development = host.home.join("development-ci");
+    fs::write(&development, "#!/bin/sh\necho \"dev-ci $*\"; exit 17\n").unwrap();
+    fs::set_permissions(&development, fs::Permissions::from_mode(0o755)).unwrap();
+    for exe in [&core, &alias] {
+        let mut cmd = command(exe);
+        if exe == &core {
+            cmd.arg("ci");
+        }
+        let out = cmd
+            .env("VEGA_PLUGIN_CI", &development)
+            .args(["watch", "--", "target"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(17));
+        assert_eq!(out.stdout, b"dev-ci watch -- target\n");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("vega: override ci: {}\n", development.display())
+        );
+    }
+    for invalid in [&core, &alias, &host.home.join("missing")] {
+        let out = command(&core)
+            .env("VEGA_PLUGIN_CI", invalid)
+            .args(["ci", "--version"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("invalid override for ci"));
+    }
+
+    ok(command(&core)
+        .args(["install", "rollback", "ci"])
+        .output()
+        .unwrap());
+    assert_eq!(alias.canonicalize().unwrap(), previous);
+    assert_eq!(
+        host.receipt()["entries"]["vega"],
+        receipt["entries"]["vega"]
+    );
+    let rolled = run(&["--version"]);
+    assert_eq!(rolled.stdout, b"legacy-ci --version\n");
+    assert!(rolled.stderr.is_empty());
+    assert_eq!(rolled, direct(&["--version"]));
+    assert_eq!(fs::read(&record).unwrap(), bytes);
+    ok(command(&core)
+        .args(["install", "rollback", "ci"])
+        .output()
+        .unwrap());
+    assert_eq!(version, direct(&["--version"]));
+    assert_eq!(fs::read(&record).unwrap(), bytes);
+    let unwatched = direct(&["unwatch", "acme/repo#42", "--for", "t7"]);
+    assert!(unwatched.status.success(), "{unwatched:?}");
+    assert!(!record.exists());
+}

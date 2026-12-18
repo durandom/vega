@@ -32,7 +32,7 @@ done
 bins="$HOME/.local/bin"
 shims="$HOME/.local/share/vega/shims/bin"
 pkgs="vega vega-service vega-mux vega-post vega-notify vega-deploy
-vega-orchestration vega-uac vega-ci vega-theme vega-uber vega-config vega-onboard
+vega-orchestration vega-uac vega-theme vega-uber vega-config vega-onboard
 vega-lanista vega-capacity vega-janitor vega-review vega-gate vega-bd vega-secrets-cli
 vega-browser vega-tui agent-browser-shim
 gh-shim tea-shim git-shim bd-shim ${VEGA_INSTALL_EXTRA:-}"
