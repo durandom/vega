@@ -85,40 +85,16 @@ pub fn deliver(
     }
     // Canonicalize names as mux does; this also rejects closed panes before paste.
     let target = terminals::bare(target);
-    let agent = if terminals::is_terminal(target) {
+    let pane = if terminals::is_terminal(target) {
         let t = vega_herdr::mux::current()?.resolve(target, None)?;
         if t.state != vega_herdr::mux::State::Live {
             return Err(Failure::new("pane_gone", "terminal finished", LOCAL_HINT));
         }
-        serde_json::json!({"pane_id":t.id.record_address()})
+        t.id.record_address()
     } else {
-        let hc = terminals::hc_list()?;
-        let matching: Vec<_> = hc.iter().filter(|a| a["name"] == target).collect();
-        match matching.as_slice() {
-            [a] => (*a).clone(),
-            [] => {
-                return Err(Failure::new(
-                    "pane_gone",
-                    format!("{target} is no local hc terminal or agent name"),
-                    LOCAL_HINT,
-                ))
-            }
-            _ => {
-                return Err(Failure::new(
-                    "ambiguous_agent",
-                    format!("several local agents are named {target}"),
-                    "use an explicit terminal ID",
-                ))
-            }
-        }
+        terminals::local_name(target)?
     };
-    let pane = agent["pane_id"].as_str().ok_or_else(|| {
-        Failure::new(
-            "pane_gone",
-            format!("{target} has no local agent pane"),
-            LOCAL_HINT,
-        )
-    })?;
+    let pane = pane.as_str();
     if pane == me.pane {
         return Err(Failure::new(
             "self_send",

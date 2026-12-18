@@ -659,6 +659,50 @@ fn pointer_waits_for_a_draft_in_an_hc_input_box_and_goes_at_once_on_an_empty_one
 }
 
 #[test]
+fn broker_mail_by_name_uses_the_live_local_headless_terminal_inbox() {
+    let mut f = Fixture::new();
+    let h = f.home.path().to_path_buf();
+    let file = h.join("hc.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let rows = inventory["terminals"].as_array_mut().unwrap();
+    rows[1]["name"] = json!("pi-draft");
+    rows[1]["labels"]["vega.mode"] = json!("headless");
+    rows[1]["status"] = json!({"app":"codex","state":"working"});
+    rows[2]["name"] = json!("pi-draft"); // io/t9, on a different core
+    rows[3]["name"] = json!("myself");
+    let mut closed = rows[1].clone();
+    closed["address"] = json!("t8");
+    closed["state"] = json!("finished");
+    rows.push(closed);
+    write(&file, &inventory);
+    f.start();
+    let sent = f.post(&["send", "pi-draft", "brief by name"], "t5");
+    assert!(sent.contains("sent: t2"), "{sent}");
+    wait(&h, "pointer on the named headless worker", || {
+        !f.prompts("t2").is_empty()
+    });
+    assert!(f.post(&["inbox"], "t2").contains("brief by name"));
+    assert!(f.prompts("io/t9").is_empty());
+
+    inventory["terminals"][0]["name"] = json!("pi-draft");
+    write(&file, &inventory);
+    for (name, code) in [
+        ("pi-draft", "ambiguous_agent"),
+        ("myself", "self_send"),
+        ("no-such-worker", "pane_gone"),
+    ] {
+        let out = f
+            .command(&["send", name, "must not arrive"], Some("t5"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(code), "{text}");
+    }
+    assert!(!f.post(&["inbox"], "t2").contains("must not arrive"));
+}
+
+#[test]
 fn inbox_only_ambiguous_hc_name_requires_an_explicit_terminal_id() {
     let f = Fixture::new();
     let file = f.home.path().join("hc.json");

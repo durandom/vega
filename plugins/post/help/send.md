@@ -1,10 +1,12 @@
 The relay types one pointer for all pending mail while the target is idle, done or working (queued input), for peer and parent mail alike. A non-empty input box holds it behind the draft guard; blocked or unknown targets wait, and a pointer never enters a dialog.
-send checks the target in the registry first: a pane its host no longer lists fails with pane_gone and a hint naming the project's UAC, unless hc reports the verified machine/t7 terminal live before its registry reconciliation; a host without a fresh registry entry gets the mail with a warning. A pane that closes with mail unread: its vegad bounces it once to each sender.
+Use a local agent's name if exactly one live terminal has that name. This works for headless agents too. Use a terminal ID for duplicate names or another host.
+For terminal IDs, send checks the registry first. If a fresh entry omits the pane, send returns pane_gone with a hint naming the project's UAC, unless the owning core confirms the terminal is live. With a stale registry entry, send mails the pane and warns you. If a pane closes with unread mail, its vegad bounces it once to each sender.
 hc machine names must equal registry hosts. machine/t7 (also hc:machine/t7) needs no --host; the host must exist in the registry. Unknown hosts or unavailable checks fail without sending, and --host cannot remap a qualified address. Check names with vega config infra --fleet; fix with hc machine rename <old> <host>.
 Who is reachable: vega post and the registry (`vega uac`), not `hc machine ls` (only the machines this one saved).
 
 Examples:
   vega post send t7 "ping"
+  vega post send pi-draft "ping"
   vega post send ganymede/t7 "ping"
   vega post send --uac vega "<text>"                # the project's UAC, on whichever host
   vega post send --uac . "<text>"                   # the UAC of this checkout's project
