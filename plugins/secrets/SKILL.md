@@ -17,3 +17,10 @@ Rules:
 - `set`, `rekey`, `host add` and `op` are the Slayer's. When a secret is missing or undecryptable, report the hint from `vega secrets` and ask the Slayer; do not work around it.
 
 New host: `vega secrets host init` prints its public key; on the admin host the Slayer runs `vega secrets host add <host> <age1...> --secret <name>`, commits and pushes the chezmoi source; then `chezmoi update` here.
+
+Sentinel HTTPS Git: `git-credential get/store/erase` implements Git's private
+credential pipe; never invoke `get`/`serve` with real secrets in agent tools.
+The UAC wires the helper and forced SSH command (`serve --caller HOST`) on
+admin hosts ganymede/proteus; only admins load the App PEM via tool `sentinel-git`.
+Tokens cover one caller-allowlisted repo and expire in one hour. No disk cache,
+mail or terminal capture. See the secrets README and sentinel Git design.

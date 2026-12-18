@@ -4,6 +4,7 @@
 //! own identity. Values never reach stdout, argv or a log.
 
 mod adopt;
+mod git_credential;
 
 use std::env;
 use std::fs;
@@ -41,6 +42,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Git credential protocol over private pipes (sentinel HTTPS Git only)
+    #[command(after_help = include_str!("../help/git-credential.md"))]
+    GitCredential {
+        #[command(subcommand)]
+        cmd: git_credential::Operation,
+    },
     /// Run a command with the secrets for one tool added to its env
     #[command(
         after_help = "Only secrets whose `for` lists the tool are injected. A secret this host cannot decrypt is skipped with a note on stderr; the command still runs. The exit code is the command's.\n\nExamples:\n  vega secrets run --for lanista -- lanista fetch"
@@ -181,7 +188,18 @@ fn main() -> ExitCode {
         print!("{SKILL}");
         return ExitCode::SUCCESS;
     }
+    if let Some(Cmd::GitCredential { cmd }) = cli.cmd {
+        // Git owns stdout here: never put structured errors in its credential pipe.
+        return match git_credential::run(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let result = Store::from_env().and_then(|store| match cli.cmd {
+        Some(Cmd::GitCredential { .. }) => unreachable!(),
         None => home(&store, cli.op),
         Some(Cmd::Run { tool, cmd }) => run(&store, &tool, &cmd),
         Some(Cmd::Set {
