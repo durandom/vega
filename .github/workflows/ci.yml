@@ -55,6 +55,9 @@ jobs:
       - name: cargo clippy
         run: nice cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
+        # Match mise run check; timeout tests override this for their fake Git.
+        env:
+          VEGA_PROJECT_GIT_TIMEOUT_MS: "30000"
         run: nice cargo test --workspace
       - name: vscode tests
         working-directory: vscode
@@ -100,6 +103,8 @@ jobs:
           cargo clippy @packages --all-targets -- -D warnings
       - name: Native client and mux target tests
         timeout-minutes: 5
+        env:
+          VEGA_PROJECT_GIT_TIMEOUT_MS: "30000"
         run: |
           $packages = @()
           $manifest = Get-Content -Raw scripts/windows-packages.json | ConvertFrom-Json
