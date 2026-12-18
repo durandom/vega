@@ -6,8 +6,9 @@
 //! it trust for its folder when the repo is already trusted, by that kind or
 //! by the other one. The repo is the folder's checkout, the repo root (the
 //! parent of the git common dir) or the main checkout (on `main`/`master`).
-//! vega never creates trust that no kind has, and keeps codex's explicit
-//! `untrusted` entries.
+//! Host-local `vega/trust.toml` roots may also authorize new trust and current
+//! hook approvals (see `launch/allowlist.rs`). Codex explicit `untrusted` entries
+//! are always kept; outside those roots only existing trust propagates.
 //!
 //! How each agent looks it up (Claude Code 2.1.296, codex 0.162):
 //! - Claude walks from the cwd up to the git toplevel, never above it, so a
@@ -25,6 +26,8 @@
 //! Both files are rewritten by running agents. Writes re-read under a lock:
 //! Claude's own `~/.claude.json.lock` (a proper-lockfile directory), and a
 //! vega lock next to codex's config; Claude's file is replaced atomically.
+
+mod allowlist;
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -201,8 +204,49 @@ pub fn apply(kind: &str, dir: &str) -> Option<String> {
         _ => return None,
     };
     let repo = Repo::of(dir)?;
-    let claude = read_claude(&claude_file());
-    let codex = fs::read_to_string(codex_file()).unwrap_or_default();
+    let claude = claude_file();
+    let codex = codex_file();
+    let policy = crate::platform::config_home()?.join("vega/trust.toml");
+    apply_in(
+        kind,
+        &repo,
+        &claude,
+        &codex,
+        &policy,
+        crate::platform::home().as_deref(),
+    )
+}
+
+fn apply_in(
+    kind: Kind,
+    repo: &Repo,
+    claude_file: &Path,
+    codex_file: &Path,
+    policy: &Path,
+    home: Option<&Path>,
+) -> Option<String> {
+    if let Some(root) = allowlist::root(policy, &repo.top, home) {
+        let result = match kind {
+            Kind::Claude => trust_claude_in(claude_file, &repo.top, true).map(|()| String::new()),
+            Kind::Codex => allowlist::codex(codex_file, repo),
+        };
+        return Some(match result {
+            Ok(detail) => format!(
+                "{} trust: {} authorized by {}{detail}",
+                kind.name(),
+                short(&repo.top),
+                short(&root)
+            ),
+            Err(e) => format!(
+                "{} trust: not written for {} ({e}); {} may ask",
+                kind.name(),
+                short(&repo.top),
+                kind.name()
+            ),
+        });
+    }
+    let claude = read_claude(claude_file);
+    let codex = fs::read_to_string(codex_file).unwrap_or_default();
     let target = match kind {
         Kind::Claude if claude_walk(&claude, &repo.dir, &repo.top) => return None,
         Kind::Claude => repo.top.clone(),
@@ -214,11 +258,11 @@ pub fn apply(kind: &str, dir: &str) -> Option<String> {
             key.to_string()
         }
     };
-    let (from, source) = source(kind, &repo, &claude, &codex)?;
+    let (from, source) = source(kind, repo, &claude, &codex)?;
     let label = kind.name();
     let written = match kind {
-        Kind::Claude => trust_claude(&claude_file(), &target).map(|()| String::new()),
-        Kind::Codex => trust_codex(&codex_file(), &target, repo.hooks_from(&target)),
+        Kind::Claude => trust_claude(claude_file, &target).map(|()| String::new()),
+        Kind::Codex => trust_codex(codex_file, &target, repo.hooks_from(&target)),
     };
     Some(match written {
         Ok(copied) => format!(
@@ -296,9 +340,20 @@ fn claude_walk(config: &Value, dir: &str, top: &str) -> bool {
 /// Sets `projects[path].hasTrustDialogAccepted` and nothing else, under
 /// Claude's lock, on a fresh read; then reads the file back to check it.
 fn trust_claude(file: &Path, path: &str) -> Result<(), String> {
+    trust_claude_in(file, path, false)
+}
+
+fn trust_claude_in(file: &Path, path: &str, create: bool) -> Result<(), String> {
     {
+        if let Some(parent) = file.parent().filter(|_| create) {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let _lock = Lock::take(&with_suffix(file, ".lock")).map_err(|e| e.to_string())?;
-        let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+        let text = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => "{}".to_string(),
+            Err(e) => return Err(e.to_string()),
+        };
         let mut config: Value =
             serde_json::from_str(&text).map_err(|e| format!("unreadable: {e}"))?;
         if !set_trust(&mut config, path) {
