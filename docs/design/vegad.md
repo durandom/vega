@@ -876,8 +876,11 @@ path), `git status` 3.3–10 s, one `report-metadata` per pane and workspace 0.8
   once when the path changes. It still runs on the loop: a miss (a new path, the first refresh)
   costs its four `git` calls there.
 - **`git status` off the loop** (`probes.rs`): one thread reads each checkout a refresh asked
-  about, new ones first, then each every 30 s; the refresh takes the last value (no `$git` until the
-  first read). A checkout no refresh named for 2 min is dropped.
+  about, new ones first. Native filesystem watches cover the checkout, its private Git directory
+  and shared refs; a change queues a read with a minimum 30 s gap. Unchanged checkouts reconcile
+  every 10 min. Watch setup/runtime failures and failed status commands fall back to 30 s polling.
+  The refresh takes the last value (no `$git` until the first read). A checkout no refresh named
+  for 2 min is dropped. See [ganymede spawn measurements](host-spawn-measurement.md).
 - **Agents below vegad**: `vega mux spawn` renices the pane shell to 10 before the agent starts
   (local spawns); the agent and its tools inherit it, vegad stays at 0. Not `taskpolicy -b`: it
   confines builds to the efficiency cores.

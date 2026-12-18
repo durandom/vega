@@ -3,9 +3,14 @@
 //! only when its repository config changes or the entry ages out; `git
 //! status` runs on its own thread, so a metadata refresh never waits on git.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+
+use notify::{RecursiveMode, Watcher};
 use std::time::{Duration, Instant, SystemTime};
 
 use vega_herdr::project::Project;
@@ -18,8 +23,11 @@ const RESOLVED_FOR: Duration = Duration::from_secs(600);
 /// when the path itself changes (e.g. `git init`).
 const FAILED_FOR: Duration = Duration::from_secs(60);
 
-/// How often each checkout's `$git` is re-read.
+/// Minimum gap between git reads during filesystem activity or watch failure.
 const GIT_EVERY: Duration = Duration::from_secs(30);
+
+/// Repair a missed watch event without returning to per-checkout idle polling.
+const GIT_RECONCILE_EVERY: Duration = Duration::from_secs(600);
 
 /// A checkout no refresh asked about for this long is no longer probed.
 const GIT_UNWANTED_AFTER: Duration = Duration::from_secs(120);
@@ -94,6 +102,63 @@ struct Git {
     asked: HashMap<String, Instant>,
     /// Its last `$git` (None: git failed), and when it was read.
     read: HashMap<String, (Option<String>, Instant)>,
+    watched: HashSet<String>,
+    dirty: HashSet<String>,
+}
+
+/// One native watch covers the checkout, its private git dir and shared refs.
+/// No shell commands are needed to follow a linked worktree's gitdir/commondir.
+struct GitWatch {
+    _watcher: notify::RecommendedWatcher,
+    dirty: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+}
+
+impl GitWatch {
+    fn new(path: &Path) -> Option<Self> {
+        let checkout = path.canonicalize().ok()?;
+        let dotgit = checkout.join(".git");
+        let gitdir = if dotgit.is_dir() {
+            dotgit
+        } else {
+            let text = std::fs::read_to_string(dotgit).ok()?;
+            checkout.join(text.trim().strip_prefix("gitdir: ")?)
+        }
+        .canonicalize()
+        .ok()?;
+        let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(text) => gitdir.join(text.trim()).canonicalize().ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitdir.clone(),
+            Err(_) => return None,
+        };
+        let dirty = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (changed, error) = (dirty.clone(), failed.clone());
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+                Ok(event) if !matches!(event.kind, notify::EventKind::Access(_)) => {
+                    changed.store(true, Ordering::Relaxed);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    changed.store(true, Ordering::Relaxed);
+                    error.store(true, Ordering::Relaxed);
+                }
+            })
+            .ok()?;
+        watcher.watch(&checkout, RecursiveMode::Recursive).ok()?;
+        if !gitdir.starts_with(&checkout) {
+            watcher.watch(&gitdir, RecursiveMode::Recursive).ok()?;
+        }
+        if !common.starts_with(&checkout) && !common.starts_with(&gitdir) {
+            watcher.watch(&common, RecursiveMode::Recursive).ok()?;
+        }
+        Some(Self {
+            _watcher: watcher,
+            dirty,
+            failed,
+        })
+    }
 }
 
 fn git_store() -> &'static Mutex<Git> {
@@ -118,11 +183,21 @@ fn next_git(g: &mut Git, now: Instant) -> Option<String> {
         .retain(|_, at| now.duration_since(*at) < GIT_UNWANTED_AFTER);
     let asked = &g.asked;
     g.read.retain(|p, _| asked.contains_key(p));
+    g.watched.retain(|p| asked.contains_key(p));
+    g.dirty.retain(|p| asked.contains_key(p));
     g.asked
         .keys()
         .filter_map(|p| match g.read.get(p) {
             None => Some((None, p)),
-            Some((_, at)) if now.duration_since(*at) >= GIT_EVERY => Some((Some(*at), p)),
+            Some((token, at))
+                if now.duration_since(*at) >= GIT_EVERY
+                    && (token.is_none()
+                        || !g.watched.contains(p)
+                        || g.dirty.contains(p)
+                        || now.duration_since(*at) >= GIT_RECONCILE_EVERY) =>
+            {
+                Some((Some(*at), p))
+            }
             Some(_) => None,
         })
         .min()
@@ -130,15 +205,43 @@ fn next_git(g: &mut Git, now: Instant) -> Option<String> {
 }
 
 fn git_worker() {
+    let mut watches = HashMap::<String, GitWatch>::new();
     loop {
         let next = {
             let mut g = git_store().lock().unwrap_or_else(|e| e.into_inner());
+            watches.retain(|path, watch| {
+                if watch.dirty.swap(false, Ordering::Relaxed) {
+                    g.dirty.insert(path.clone());
+                }
+                if watch.failed.load(Ordering::Relaxed) {
+                    g.watched.remove(path);
+                    return false;
+                }
+                g.asked.contains_key(path)
+            });
             next_git(&mut g, Instant::now())
         };
         let Some(path) = next else {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
+        // Subscribe before reading status so an edit during the command leaves
+        // a dirty event for the next pass. Failed watches keep the old cadence.
+        if !watches.contains_key(&path) {
+            if let Some(watch) = GitWatch::new(Path::new(&path)) {
+                watches.insert(path.clone(), watch);
+                git_store()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .watched
+                    .insert(path.clone());
+            }
+        }
+        git_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dirty
+            .remove(&path);
         let token = crate::git_state(&path);
         let mut g = git_store().lock().unwrap_or_else(|e| e.into_inner());
         g.read.insert(path, (token, Instant::now()));
@@ -166,6 +269,80 @@ mod tests {
         assert_eq!(next_git(&mut g, t0 + Duration::from_secs(3)), None);
         let next = next_git(&mut g, t0 + GIT_EVERY + Duration::from_secs(1));
         assert_eq!(next.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn watched_idle_minute_spawns_no_status_commands_and_edits_are_coalesced() {
+        let t0 = Instant::now();
+        let mut g = Git::default();
+        g.asked.insert("a".into(), t0);
+        g.read.insert("a".into(), (Some("✓".into()), t0));
+        g.watched.insert("a".into());
+        for second in 1..=60 {
+            assert_eq!(next_git(&mut g, t0 + Duration::from_secs(second)), None);
+        }
+        g.dirty.insert("a".into());
+        assert_eq!(
+            next_git(&mut g, t0 + Duration::from_secs(60)).as_deref(),
+            Some("a")
+        );
+        g.read
+            .insert("a".into(), (Some("●".into()), t0 + Duration::from_secs(60)));
+        assert_eq!(next_git(&mut g, t0 + Duration::from_secs(61)), None);
+        assert_eq!(
+            next_git(&mut g, t0 + Duration::from_secs(90)).as_deref(),
+            Some("a")
+        );
+        g.dirty.clear();
+        g.watched.clear();
+        assert_eq!(
+            next_git(&mut g, t0 + Duration::from_secs(90)).as_deref(),
+            Some("a"),
+            "watch failure falls back to polling"
+        );
+        g.watched.insert("a".into());
+        g.asked.insert("a".into(), t0 + GIT_RECONCILE_EVERY);
+        assert_eq!(
+            next_git(&mut g, t0 + GIT_RECONCILE_EVERY + Duration::from_secs(60)).as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn filesystem_watch_covers_worktree_files_index_and_shared_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        let common = dir.path().join("common");
+        let private = common.join("worktrees/linked");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::create_dir_all(common.join("refs/heads")).unwrap();
+        std::fs::write(
+            checkout.join(".git"),
+            format!("gitdir: {}", private.display()),
+        )
+        .unwrap();
+        std::fs::write(private.join("commondir"), "../..").unwrap();
+        let watch = GitWatch::new(&checkout).unwrap();
+        for file in [
+            checkout.join("new-file"),
+            private.join("index"),
+            common.join("refs/heads/main"),
+        ] {
+            watch.dirty.store(false, Ordering::Relaxed);
+            std::fs::write(&file, "changed").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !watch.dirty.load(Ordering::Relaxed) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                watch.dirty.load(Ordering::Relaxed),
+                "missed {}",
+                file.display()
+            );
+        }
+        assert!(!watch.failed.load(Ordering::Relaxed));
+        assert!(GitWatch::new(&dir.path().join("absent")).is_none());
     }
 
     #[test]
