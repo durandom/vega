@@ -854,6 +854,7 @@ fn status() -> Result<(), Failure> {
     let here = env::current_dir()
         .ok()
         .and_then(|d| vega_herdr::project::resolve(&d, &vega_herdr::state::post_host()).ok());
+    println!("beads_sync: Beads databases (Dolt replication by vegad)");
     if projects.is_empty() {
         println!("projects: 0 provisioned on this host");
     } else {
@@ -926,6 +927,7 @@ fn git_status(now: i64) {
     if repos.is_empty() {
         return;
     }
+    println!("git_sync: Git repositories (branches and worktrees; not Beads databases)");
     println!("git[{}]{{{}}}:", repos.len(), git::COLUMNS);
     let mut problems = Vec::new();
     let mut lags = Vec::new();
