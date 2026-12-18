@@ -15,6 +15,45 @@ pub mod pane;
 pub mod procs;
 pub mod real;
 
+#[cfg(test)]
+mod test_env {
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV: Mutex<()> = Mutex::new(());
+
+    /// Share across mark and owner tests: both redirect XDG_STATE_HOME.
+    /// Restore the caller's environment before unlocking, even on panic.
+    pub(crate) struct Guard {
+        original: Vec<(&'static str, Option<OsString>)>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Guard {
+        pub(crate) fn new(keys: &[&'static str]) -> Self {
+            let lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+            Self {
+                original: keys
+                    .iter()
+                    .map(|&key| (key, std::env::var_os(key)))
+                    .collect(),
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            for (key, value) in &self.original {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
 use vega_herdr::Failure;
 
 /// The one rule (design, decision 1): a call carries a session name, either
