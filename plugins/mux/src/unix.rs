@@ -484,7 +484,7 @@ fn main() -> ExitCode {
                     let (cwd, how) = tree.unwrap_or((cwd, String::new()));
                     println!("{}", serde_json::json!({
                         "schema": 1, "trust": trust::apply(&kind, &cwd), "cwd": cwd, "how": how,
-                        "direnv_allowed": trust::direnv_allowed(&kind, &cwd),
+                        "direnv_allowed": trust::direnv_allowed(&kind, &cwd, None),
                     }));
                 })
             }

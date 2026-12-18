@@ -349,9 +349,10 @@ be deployed to both ends. Unknown repositories and changed hooks still ask the u
 
 For Codex, Pi and agy in a Unix folder with an `.envrc`, the target checks
 `direnv status --json` after worktree setup and reports only the approval bit.
-If approved, `direnv exec .` runs inside any toolbox and replaces itself with
-the harness. The labels identify the harness throughout. An unavailable or
-blocked check leaves the direct launch intact and prints a hint. Claude's
+On a local toolbox launch, both the probe and `direnv exec .` run through the
+launcher. A missing direnv in the toolbox, a blocked file or a probe exceeding
+two seconds skips the wrapper with a hint. With approval, direnv replaces
+itself with the harness. The labels identify the harness throughout. Claude's
 launch is unchanged. The saved argv stays unwrapped. Reopen and in-place
 resume recheck permission so the project can update its exports between runs.
 

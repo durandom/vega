@@ -633,6 +633,86 @@ fn direnv_in_the_built_codex_command_loads_project_vars_and_path_only_at_launch(
 }
 
 #[test]
+fn toolbox_probes_and_wraps_direnv_for_spawn_and_in_place_resume() {
+    let f = Fixture::new();
+    fake_direnv(f.root());
+    fs::write(f.root().join(".envrc"), "").unwrap();
+    let approval = f.root().join(".approved");
+    fs::write(&approval, "").unwrap();
+    let bin = f.root().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let launcher = bin.join("hc-toolbox-shell");
+    fs::write(
+        &launcher,
+        r#"#!/bin/sh
+test "$*" = "direnv status --json" || exit 1
+echo probe >> "$HOME/toolbox-probes"
+test ! -f "$HOME/no-toolbox-direnv" || exit 127
+exec "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    f.spawn();
+    let calls = f.calls();
+    let args = calls.iter().find(|v| v[0] == "run").unwrap()[1]["argv"]
+        .as_array()
+        .unwrap();
+    assert_eq!(args[0], launcher.to_str().unwrap());
+    assert_eq!(args[1], "env");
+    assert!(args
+        .windows(4)
+        .any(|w| w == ["direnv", "exec", ".", "codex"]));
+    success(
+        f.cmd()
+            .env("HC_TERMINAL_ID", "t8")
+            .env("CODEX_THREAD_ID", "session-8")
+            .args(["show", "t8"])
+            .output()
+            .unwrap(),
+    );
+    let path = f.root().join("terminals.json");
+    let mut list: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    list["t8"]["keep"] = true.into();
+    list["t8"]["foreground"] =
+        serde_json::json!({"argv":["-zsh"],"name":"zsh","pid":list["t8"]["pid"],"cwd":"/"});
+    list["t8"]["status"] = serde_json::json!({"state":"idle"});
+    fs::write(path, list.to_string()).unwrap();
+    let resume = |allowed: bool| {
+        let out = f.cmd().args(["reopen", "worker"]).output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).contains("skipped .envrc"),
+            !allowed
+        );
+        success(out);
+        let calls = f.calls();
+        let line = calls.iter().rev().find(|v| v[0] == "send").unwrap()[2]
+            .as_str()
+            .unwrap();
+        let tail = line.split_once("hc-toolbox-shell env ").unwrap().1;
+        assert!(
+            tail.contains("codex --no-daemon") && tail.ends_with("resume session-8"),
+            "{tail}"
+        );
+        assert_eq!(tail.contains("direnv exec . codex"), allowed, "{tail}");
+    };
+    resume(true);
+    fs::remove_file(&approval).unwrap();
+    resume(false);
+    // Host approval is insufficient when the container lacks direnv.
+    fs::write(approval, "").unwrap();
+    fs::write(f.root().join("no-toolbox-direnv"), "").unwrap();
+    resume(false);
+    assert_eq!(
+        fs::read_to_string(f.root().join("toolbox-probes"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+}
+
+#[test]
 fn direnv_skips_unapproved_files_and_does_not_change_claude() {
     let f = Fixture::new();
     fake_direnv(f.root());

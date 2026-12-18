@@ -80,14 +80,18 @@ pub fn toolbox_argv<'a>(
 /// returning any of its environment to the caller. Missing status, including
 /// a missing direnv binary, means the file must be skipped.
 #[cfg(unix)]
-pub fn direnv_allowed(kind: &str, cwd: &str) -> Option<bool> {
+pub fn direnv_allowed(kind: &str, cwd: &str, launcher: Option<&str>) -> Option<bool> {
     if !matches!(kind, "codex" | "pi" | "agy") || !Path::new(cwd).join(".envrc").is_file() {
         return None;
     }
+    let mut cmd = Command::new(launcher.unwrap_or("direnv"));
+    if launcher.is_some() {
+        cmd.arg("direnv");
+    }
+    // At boot the resume pass can spend up to two seconds on each
+    // eligible agent. A failed probe skips direnv for this launch.
     let status = crate::output_within(
-        Command::new("direnv")
-            .args(["status", "--json"])
-            .current_dir(cwd),
+        cmd.args(["status", "--json"]).current_dir(cwd),
         Duration::from_secs(2),
     )
     .ok()

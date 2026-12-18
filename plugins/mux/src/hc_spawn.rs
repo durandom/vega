@@ -125,6 +125,10 @@ pub fn spawn(
         .and_then(|v| v["executable"].as_str())
         .unwrap_or(kind)
         .to_string();
+    let launcher = machine()
+        .is_none()
+        .then(vega_herdr::launch::toolbox_launcher)
+        .flatten();
     let (trust_line, direnv) = if let Some(prepared) = remote_prepared {
         (
             prepared["trust"].as_str().map(String::from),
@@ -133,7 +137,10 @@ pub fn spawn(
             }),
         )
     } else {
-        (trust::apply(kind, &cwd), trust::direnv_allowed(kind, &cwd))
+        (
+            trust::apply(kind, &cwd),
+            trust::direnv_allowed(kind, &cwd, launcher.as_deref()),
+        )
     };
     if let Some(line) = trust_line {
         println!("{line}");
@@ -201,10 +208,6 @@ pub fn spawn(
         .filter_map(|(k, v)| v.as_str().map(|v| format!("{k}={v}")))
         .filter(|kv| !user.contains(kv))
         .collect();
-    let launcher = machine()
-        .is_none()
-        .then(vega_herdr::launch::toolbox_launcher)
-        .flatten();
     if let Some(p) = prompt {
         args.extend(prompt_flag(kind).map(String::from));
         args.push(if no_parent && own.is_none() {
