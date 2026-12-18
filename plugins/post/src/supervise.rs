@@ -182,6 +182,12 @@ impl Supervisor {
         out
     }
 
+    /// Receipts survive a temporary gap in the live inventory. The caller
+    /// decides which ones still have durable evidence on this host.
+    pub fn last_wake(&self, parent: &str) -> Option<&Attentions> {
+        self.notified.get(parent)
+    }
+
     /// Whether `parent` has an attention it was not told about. Forgets
     /// attentions that went away, so they count as new if they come back.
     pub fn due(&mut self, parent: &str, current: &Attentions) -> bool {

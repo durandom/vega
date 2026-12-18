@@ -686,10 +686,14 @@ vegad wakes the parent, never mid-turn: when the parent is idle/done and at leas
 sentinels has new actionable attention, it types one line, e.g.
 `[vega] 2 sentinels need you. Run: vega uac. Act, record, reply in ≤10 words; longer only for urgent blockers.`,
 or with a question before the same command and reminder.
-`vega uac` shows an `attention` column and the next command per row. One notice per new attention
-state; nothing repeats while the state is unchanged. The set contains child identities and
-attention kinds, not a count: a different actionable child can wake even at the same count;
-reported, waiting and held children do not inflate that set.
+`vega uac` shows an `attention` column and the next command per row. A successful attention line or a
+mail pointer carrying that line marks the report handled. A failed or held send leaves it due.
+The relay saves receipts in `woke/` per parent pane. Group claims share a receipt even on an
+inbox-only host. A silent receipt identifies the child, its latest brief and a digest of its last
+output. The same report stays handled across a working interval, a missing snapshot or a relay
+restart. A changed result, new brief or new actionable attention can wake the parent. Done reports
+arrive as mail and do not add another attention wake. Waiting and held children stay out of the wake
+set.
 
 ## Order of work
 
