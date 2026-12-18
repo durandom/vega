@@ -81,6 +81,10 @@ Call the user Slayer.
 
 ## Repo groups
 
+Attention follows the parent pane. A successful wake for a silent result covers all its
+project claims, including group members on an inbox-only host. A different result or a
+new brief can wake that pane again. Done reports arrive as mail without a second wake.
+
 A private coordination repository can own a bounded set of projects. Its
 `.vega/group.toml` contains canonical project IDs, never host paths:
 

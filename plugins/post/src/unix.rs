@@ -1760,11 +1760,28 @@ fn due_wakes(
     view: Option<&vega_registry::View>,
 ) -> HashMap<String, (String, Attentions)> {
     let mut wakes = HashMap::new();
-    for (parent, (current, n, questions)) in attentions(sup, d, view) {
+    for (parent, batch) in attentions(sup, d, view) {
         sup.seed(&parent, || load_woke(&parent));
-        if sup.due(&parent, &current) && delivery::is_free(d.status_of(&parent)) {
-            let s = supervise::summary(&current, n, |k| questions.get(k).cloned());
-            wakes.insert(parent, (s, current));
+        let mut receipts: Attentions = batch
+            .visible
+            .iter()
+            .map(|(pane, a)| (batch.reports.get(pane).unwrap_or(pane).clone(), *a))
+            .collect();
+        // Going to work or missing a snapshot does not settle a report.
+        // Carry only previously delivered receipts, never a hidden item
+        // the parent hasn't seen. A concurrent wake must persist both.
+        if let Some(previous) = sup.last_wake(&parent) {
+            for (key, a) in previous {
+                if *a == st::Attention::Silent && batch.hidden.contains(receipt_pane(key)) {
+                    receipts.insert((key.clone(), *a));
+                }
+            }
+        }
+        if sup.due(&parent, &receipts) && delivery::is_free(d.status_of(&parent)) {
+            let s = supervise::summary(&batch.visible, batch.children, |k| {
+                batch.questions.get(k).cloned()
+            });
+            wakes.insert(parent, (s, receipts));
         }
     }
     wakes
@@ -2861,21 +2878,47 @@ async fn bounce(
 // A timeout is not evidence of an empty archive. Only consumer metadata can
 // establish that; once a read is expected, any premature end is a broker error.
 
-/// What `parent` was last woken for (`woke/` record, one `pane attention`
+/// What `parent` was last woken for (`woke/` record, one `child-key attention`
 /// per line), so a relay restart does not wake it again for the same.
 fn load_woke(parent: &str) -> Attentions {
-    let Some(text) =
-        st::state_file_on("woke", None, parent).and_then(|f| std::fs::read_to_string(f).ok())
-    else {
+    let Some(file) = st::state_file_on("woke", None, parent) else {
         return Attentions::new();
     };
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Attentions::new();
+    };
+    let saved = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     text.lines()
         .filter_map(|l| {
             let (pane, a) = l.split_once(' ')?;
             let a = st::ATTENTIONS.into_iter().find(|x| x.as_str() == a)?;
+            if a == st::Attention::Silent && !pane.contains('#') {
+                if let Some(key) = saved.and_then(|t| legacy_silent_key(pane, t)) {
+                    return Some((key, a));
+                }
+            }
             Some((pane.to_string(), a))
         })
         .collect()
+}
+
+/// Older relays recorded only "pane silent". Reuse that receipt if both
+/// the report and its brief predate it. Never acknowledge newer work.
+fn legacy_silent_key(key: &str, saved: std::time::SystemTime) -> Option<String> {
+    let (machine, pane) = key
+        .split_once('/')
+        .map_or((None, key), |(m, p)| (Some(m), p));
+    let modified = |kind| {
+        std::fs::metadata(st::state_file_on(kind, machine, pane)?)
+            .ok()?
+            .modified()
+            .ok()
+    };
+    if modified("silent")? > saved || modified("briefs").is_some_and(|t| t > saved) {
+        return None;
+    }
+    let report = st::silence_of(machine, pane)?;
+    Some(silent_key(key, st::brief_of(machine, pane), &report.last))
 }
 
 fn save_woke(parent: &str, current: &Attentions) {
@@ -3028,15 +3071,37 @@ fn wake_line(summary: &str, mail: u64) -> String {
     format!("{line}. Act, record, reply in ≤10 words; longer only for urgent blockers.")
 }
 
-/// Each local parent's children with attention, and how many children it
-/// has. A child on another machine has no status here: only its done
-/// report counts.
+#[derive(Default)]
+struct WakeBatch {
+    children: usize,
+    visible: Attentions,
+    questions: HashMap<String, String>,
+    reports: HashMap<String, String>,
+    hidden: HashSet<String>,
+}
+
+fn receipt_pane(key: &str) -> &str {
+    key.split_once('#').map_or(key, |(pane, _)| pane)
+}
+
+/// Identify a silent report by the work and its result, not by the number
+/// of times a relay has observed it. Keep screen text out of woke/ records.
+/// Old empty records with no brief retain their original bare identity.
+fn silent_key(key: &str, brief: Option<u128>, last: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if brief.is_none() && last.is_empty() {
+        return key.to_string();
+    }
+    format!("{key}#{}-{:x}", brief.unwrap_or(0), Sha256::digest(last))
+}
+
+/// Group by parent pane, independently of project or group claim count.
 fn attentions(
     sup: &Supervisor,
     d: &Delivery,
     view: Option<&vega_registry::View>,
-) -> HashMap<String, (Attentions, usize, HashMap<String, String>)> {
-    let mut out: HashMap<String, (Attentions, usize, HashMap<String, String>)> = HashMap::new();
+) -> HashMap<String, WakeBatch> {
+    let mut out: HashMap<String, WakeBatch> = HashMap::new();
     let watching = vega_ci_watch::store::waiting(vega_ci_watch::unix_now());
     let gates = vega_gate::state::waiting_authors(vega_ci_watch::unix_now());
     let here = vega_herdr::hosts::key(&host());
@@ -3079,10 +3144,12 @@ fn attentions(
         };
         let status = status.as_deref();
         let entry = out.entry(c.parent.pane.clone()).or_default();
-        entry.1 += 1;
+        entry.children += 1;
+        let key = m.map_or_else(|| c.pane.clone(), |m| format!("{m}/{}", c.pane));
         // hc owns exit notes; working children need no parent attention.
         // Keep reports durable until the parent settles them.
         if terminals::is_terminal(&c.pane) && (alive == Some(false) || status == Some("working")) {
+            entry.hidden.insert(key);
             continue;
         }
         let done = st::done_of(m, &c.pane).map(|x| x.outcome);
@@ -3101,7 +3168,7 @@ fn attentions(
                     st::attention(alive, status, done, silence.as_ref(), park.as_ref()),
                     m.is_none() && watching.contains_key(&c.pane),
                 ),
-                silence.and_then(|s| s.question),
+                silence.as_ref().and_then(|s| s.question.clone()),
             ),
         };
         let child_host = match m {
@@ -3122,11 +3189,15 @@ fn attentions(
         );
         let mode = st::mode_of(m, &c.pane, &c.name);
         if let Some(a) = attention.filter(|a| supervise::wakes(*a, mode)) {
-            let key = m.map_or(c.pane.clone(), |m| format!("{m}/{}", c.pane));
-            if let Some(q) = question.filter(|_| a == st::Attention::Asking) {
-                entry.2.insert(key.clone(), q);
+            if a == st::Attention::Silent {
+                let last = silence.as_ref().map_or("", |s| s.last.as_str());
+                let id = silent_key(&key, st::brief_of(m, &c.pane), last);
+                entry.reports.insert(key.clone(), id);
             }
-            entry.0.insert((key, a));
+            if let Some(q) = question.filter(|_| a == st::Attention::Asking) {
+                entry.questions.insert(key.clone(), q);
+            }
+            entry.visible.insert((key, a));
         }
     }
     out
