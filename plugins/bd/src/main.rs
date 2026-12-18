@@ -1147,6 +1147,7 @@ fn find_project(arg: &str, projects: &[Project]) -> Result<Project, Failure> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn bd_init_preserves_gitignore_even_when_upstream_fails() {
         use std::os::unix::fs::PermissionsExt;
