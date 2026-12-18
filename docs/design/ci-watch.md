@@ -65,8 +65,12 @@ sentinel ──vega ci──► reads the cache, no API call
 - The watch's owner is `--for <pane>`, else the caller's ancestry-verified terminal (`Mux::own`).
   `HC_TERMINAL_ID` alone is only a hint: it can be stale in long-lived processes or missing when a
   tool shell drops it. Outside every terminal the command fails with `not_in_terminal` and registers nothing.
-- Unqualified IDs belong to the local core. A local inventory can end their watches when they disappear;
-  it cannot prove that a machine-qualified watcher (`hc:rhea/t34`) is gone. Such watches survive local
+- Unqualified IDs belong to the local core. If the event stream misses a worker, the CI thread
+  confirms absence with a fresh, complete local inventory before removing its watch. One list serves
+  all misses in the poll cycle. A failed list keeps watches alive. The relay also uses its periodic
+  local inventory to recover missing statuses for pending mail. A failed pointer lookup waits ten
+  seconds before retrying unless new mail or a status change arrives. A local inventory cannot
+  prove that a machine-qualified watcher (`hc:rhea/t34`) is gone. Such watches survive local
   absence and end through the target's normal completion or explicit unwatch. Verdict mail uses the
   qualified machine as its registry host and the bare terminal ID in that host's inbox; its relay
   resolves the pointer on the owning core. Local snapshots likewise preserve remote pending pointers.

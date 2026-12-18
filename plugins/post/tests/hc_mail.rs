@@ -219,6 +219,57 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+fn merged_pr(h: &Path) {
+    let gh = h.join("ci-gh");
+    fs::write(&gh, "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\n{\"state\":\"closed\",\"merged\":true,\"head\":{\"sha\":\"abcdef01\"}}\\n'\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn watch_pr(h: &Path, pane: &str) -> PathBuf {
+    let target = vega_ci_watch::Target::pr("github.com", "o/r", 42);
+    let watch = h.join(format!(
+        "state/vega/ci/watch/{}__{}.json",
+        target.key(),
+        pane.replace([':', '/'], "_")
+    ));
+    fs::create_dir_all(watch.parent().unwrap()).unwrap();
+    write(
+        &watch,
+        &json!({
+            "target":target,
+            "pane":pane, "since":0
+        }),
+    );
+    watch
+}
+
+#[test]
+fn missed_local_creation_recovers_a_remote_spawned_workers_watch_and_pointer() {
+    let mut worker = Fixture::new_host("rhea");
+    let h = worker.home.path().to_path_buf();
+    merged_pr(&h);
+    worker.start();
+    // The local stream missed creation. terminal.list and terminal.get see
+    // this live worker, whose parent belongs to a different machine.
+    let path = h.join("hc.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    inventory["terminals"].as_array_mut().unwrap().push(json!({
+        "address":"t34", "name":"worker", "state":"live",
+        "argv":[], "cwd":h, "labels":{}, "created_ms":0,
+        "screen":"exact", "cols":80, "rows":24, "turn":0,
+        "parent":"ganymede/t1", "status":{"app":"codex","state":"idle"}
+    }));
+    write(&path, &inventory);
+    let watch = watch_pr(&h, "t34");
+    wait(&h, "CI verdict despite missed creation", || {
+        assert!(!worker.log().contains("unwatched"), "{}", worker.log());
+        !worker.prompts("t34").is_empty()
+    });
+    let inbox = worker.post(&["inbox"], "t34");
+    assert!(inbox.contains("merged") && inbox.contains("o/r"), "{inbox}");
+    assert!(!watch.exists());
+}
+
 #[test]
 fn remote_worker_ci_watch_mails_the_owning_core_after_a_local_snapshot() {
     let mut origin = Fixture::new_host("ganymede");
@@ -237,23 +288,9 @@ fn remote_worker_ci_watch_mails_the_owning_core_after_a_local_snapshot() {
     worker.start();
 
     let h = origin.home.path().to_path_buf();
-    let gh = h.join("ci-gh");
-    fs::write(&gh, "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\n{\"state\":\"closed\",\"merged\":true,\"head\":{\"sha\":\"abcdef01\"}}\\n'\n").unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    merged_pr(&h);
     origin.start(); // the local snapshot has no t34
-    let target = vega_ci_watch::Target::pr("github.com", "o/r", 42);
-    let watch = h.join(format!(
-        "state/vega/ci/watch/{}__hc_rhea_t34.json",
-        target.key()
-    ));
-    fs::create_dir_all(watch.parent().unwrap()).unwrap();
-    write(
-        &watch,
-        &json!({
-            "target":target,
-            "pane":"hc:rhea/t34", "since":0
-        }),
-    );
+    let watch = watch_pr(&h, "hc:rhea/t34");
     wait(&h, "CI verdict pointer on rhea", || {
         !worker.prompts("t34").is_empty()
     });

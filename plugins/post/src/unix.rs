@@ -1864,7 +1864,7 @@ async fn local(
                 s.prune((vega_herdr::notes::now_ms() / 1000) as i64);
             }
             let t = Instant::now();
-            let due = report_metadata(&sup, &d, None, &mut decisions, &mut hygiene);
+            let due = report_metadata(&sup, &mut d, None, &mut decisions, &mut hygiene);
             if !due.is_empty() {
                 log("local: hygiene mail waits until its UAC is free");
                 mail.extend(due);
@@ -2237,7 +2237,7 @@ async fn serve(
                 let t = Instant::now();
                 let due = report_metadata(
                     &sup,
-                    &d,
+                    &mut d,
                     registry.view.as_ref(),
                     &mut decisions,
                     &mut hygiene,
@@ -2392,7 +2392,9 @@ async fn serve(
                         true
                     }
                     Err(f) => {
-                        log(&format!("pointer failed: {pane}: {} {}", f.code, f.message));
+                        if !matches!(f.code.as_str(), "pane_not_found" | "pane_gone") || d.missing(&pane) {
+                            log(&format!("pointer failed: {pane}: {} {}", f.code, f.message));
+                        }
                         // A pane that is not a pane id never gets one.
                         f.code == "bad_pane"
                     }
@@ -3877,7 +3879,7 @@ fn git_token(porcelain: &str) -> String {
 /// as tool mail.
 fn report_metadata(
     sup: &Supervisor,
-    d: &Delivery,
+    d: &mut Delivery,
     view: Option<&vega_registry::View>,
     decisions: &mut DecisionCache,
     hygiene: &mut hygiene::Pass,
@@ -3976,9 +3978,19 @@ fn report_metadata(
             .filter(|n| n.counts_on(key, home.as_deref(), &uac_keys))
             .count()
     };
-    let live: Vec<String> = d.panes();
     phases.mark("notes");
     let (layout, hc_available) = Layout::read();
+    // A missed creation can leave a worker's mail pending indefinitely.
+    // Reuse the independent local list for positive observations only.
+    // Neither an unavailable list nor an absent row proves closure here.
+    for row in &layout.panes {
+        if let (Some(pane), Some(status)) = (row["pane_id"].as_str(), row["agent_status"].as_str()) {
+            if d.has_mail(pane) && d.status_of(pane) == "unknown" {
+                d.status(pane, status);
+            }
+        }
+    }
+    let live = d.panes();
     let layout = layout.apply_claims(&uacs);
     let uber = local_uber_pane();
     // The Uber row says "engaged" while the claim's window is open (vega.engaged).

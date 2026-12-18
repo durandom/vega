@@ -110,16 +110,17 @@ mod tests {
             json!({"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}),
             json!({"address":"io/t1","state":"live","status":{"state":"working"}}),
             json!({"address":"t2","state":"finished"}),
+            json!({"address":"t3","state":"live","parent":"peer/t1"}),
         ]
         .iter()
         .map(|t| mux::hc::terminal(t).unwrap())
         .collect();
         assert_eq!(
             relay_event(MuxEvent::Snapshot(ts)),
-            Some(Event::HcSnapshot(HashMap::from([(
-                "t1".into(),
-                "idle".into()
-            )])))
+            Some(Event::HcSnapshot(HashMap::from([
+                ("t1".into(), "idle".into()),
+                ("t3".into(), "unknown".into()),
+            ])))
         );
     }
 

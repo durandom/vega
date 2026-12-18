@@ -79,6 +79,8 @@ pub struct Delivery {
     /// Live arrivals awaiting their first broker-visible count (Unix ms).
     unconfirmed: HashMap<String, u64>,
     wait_logged: HashSet<String>,
+    /// A failed terminal lookup must not retry on every unrelated relay event.
+    missing_until: HashMap<String, Instant>,
     /// Pending panes whose mail can be queued while working (parent or peer).
     queued: HashSet<String>,
     /// Pane -> pointer state.
@@ -360,6 +362,7 @@ impl Delivery {
         self.unconfirmed.remove(pane);
         self.wait_logged.remove(pane);
         self.status.remove(pane);
+        self.missing_until.remove(pane);
         self.unknown_since.remove(pane);
         self.urgent.remove(pane);
         self.parents.remove(pane);
@@ -468,6 +471,9 @@ impl Delivery {
         let mut out: Vec<String> = panes
             .into_iter()
             .filter(|p| {
+                if self.missing_until.get(*p).is_some_and(|until| instant < *until) {
+                    return false;
+                }
                 if self.urgent.contains(*p) {
                     return true;
                 }
@@ -506,6 +512,7 @@ impl Delivery {
         self.unconfirmed.remove(pane);
         if unread == 0 {
             self.wait_logged.remove(pane);
+            self.missing_until.remove(pane);
             self.pending.remove(pane);
             self.urgent.remove(pane);
             self.parents.remove(pane);
@@ -565,9 +572,16 @@ impl Delivery {
         self.wait_logged.insert(pane.into())
     }
 
+    /// A lookup miss alone is not proof of closure. Keep the mail pending
+    /// and log only the first miss until new input or a status change.
+    pub fn missing(&mut self, pane: &str) -> bool {
+        self.missing_until.insert(pane.into(), Instant::now() + RECHECK).is_none()
+    }
+
     /// The pointer was typed (or failed: `typed` false keeps it pending).
     pub fn typed(&mut self, pane: &str, floor: u64, typed: bool) {
         if typed {
+            self.missing_until.remove(pane);
             self.pending.remove(pane);
             self.urgent.remove(pane);
             self.parents.remove(pane);
@@ -760,6 +774,7 @@ impl Delivery {
 
     /// An event for a pointed pane makes the next check immediate.
     fn touch(&mut self, pane: &str) {
+        self.missing_until.remove(pane);
         if let Some(p) = self.pointed.get_mut(pane) {
             p.checked = None;
         }
@@ -1384,6 +1399,24 @@ mod tests {
         g.held.clear();
         g.status("w1:p1", "idle");
         assert_eq!(retry(&mut g), Abort::Retry(BACKOFF[1]));
+    }
+
+    #[test]
+    fn missing_lookup_backs_off_even_urgent_mail_until_a_change() {
+        let mut d = Delivery::default();
+        d.status("t34", "idle");
+        d.mail("t34", Sender::Urgent);
+        assert!(d.missing("t34"));
+        assert!(d.has_mail("t34"));
+        d.status("t34", "idle");
+        assert!(d.candidates(false).is_empty());
+        assert_eq!(d.candidates_at(false, Instant::now() + RECHECK), ["t34"]);
+        assert!(!d.missing("t34"));
+        d.status("t34", "working");
+        assert_eq!(d.candidates(false), ["t34"]);
+        assert!(d.missing("t34"));
+        assert!(d.gone("t34"));
+        assert!(d.missing_until.is_empty());
     }
 
     #[test]
