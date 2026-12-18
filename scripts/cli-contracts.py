@@ -58,7 +58,9 @@ def main():
             path.mkdir()
             env["XDG_" + kind + ("_DIR" if kind == "RUNTIME" else "_HOME")] = str(path)
         Path(env["HOME"]).mkdir()
-        replacements = [(binaries, "<BIN>"), (scratch, "<SCRATCH>"), (ROOT, "<REPO>")]
+        # Linux current_exe resolves the bin symlinks into the build dir, macOS keeps them:
+        # map both to the scratch bin dir so fixtures match on either platform.
+        replacements = [(binaries, "<SCRATCH>/bin"), (scratch, "<SCRATCH>"), (ROOT, "<REPO>")]
         expected_files = set()
         for name in names + ["vega api", "vega statusline"]:
             records = {}
