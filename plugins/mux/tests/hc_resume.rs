@@ -168,7 +168,7 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
         typed[1].1
     );
 
-    // The vegad boot pass: offer (default) leaves one note and types nothing.
+    // The vegad boot pass: offer leaves one note and types nothing.
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     std::env::set_var("HOME", &root);
     std::env::set_var("XDG_STATE_HOME", root.join("state"));
@@ -177,30 +177,56 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     std::env::set_var("VEGA_POST_HOST", "test");
     std::env::remove_var("HC_TERMINAL_ID");
     std::env::set_var("VEGA_BOOT_EPOCH", "boot-1");
-    use vega_herdr::resume::{boot_pass, mode, Mode};
+    use vega_herdr::resume::{mode, BootPoll, BootRecovery, Mode};
+    let mut recovery = BootRecovery::default();
     assert_eq!(mode(), Mode::Auto, "missing resume.toml means auto");
     fs::create_dir_all(root.join("config/vega")).unwrap();
     fs::write(root.join("config/vega/resume.toml"), "mode = \"offer\"\n").unwrap();
     assert_eq!(mode(), Mode::Offer);
-    let pass = boot_pass(mode()).unwrap().unwrap();
+    let BootPoll::Finished(pass) = recovery.poll(mode()).unwrap() else {
+        panic!("expected boot pass")
+    };
     assert_eq!(pass.offered, ["t8", "t9", "t10"]);
     assert_eq!(sends(&root).len(), 3);
     let notes = vega_herdr::notes::Store::local().unwrap().list();
     let note = notes.iter().find(|n| n.kind == "resume").unwrap();
     assert_eq!(note.cmd.as_deref(), Some("vega mux reopen t8 t9 t10"));
-    assert!(boot_pass(mode()).unwrap().is_none(), "once per boot");
+    assert_eq!(
+        recovery.poll(mode()).unwrap(),
+        BootPoll::AlreadyHandled,
+        "once per boot"
+    );
 
     // auto on the next boot: vegad types the same lines itself.
     fs::write(root.join("config/vega/resume.toml"), "mode = \"auto\"\n").unwrap();
     std::env::set_var("VEGA_BOOT_EPOCH", "boot-2");
-    let pass = boot_pass(mode()).unwrap().unwrap();
+    // A successful list before restore, then only one of the recorded
+    // shells. Neither sample consumes this boot or starts any agent.
+    let path = root.join("terminals.json");
+    std::env::set_var("TEST_LIVE_FAILURE", "unavailable");
+    assert!(recovery.poll(mode()).is_err());
+    std::env::remove_var("TEST_LIVE_FAILURE");
+    let restored = fs::read(&path).unwrap();
+    let all: Value = serde_json::from_slice(&restored).unwrap();
+    for sample in [serde_json::json!({}), serde_json::json!({"t8":all["t8"]})] {
+        fs::write(&path, sample.to_string()).unwrap();
+        assert_eq!(recovery.poll(mode()).unwrap(), BootPoll::Restoring);
+        assert_eq!(
+            fs::read_to_string(root.join("state/vega/resume/epoch")).unwrap(),
+            "boot-1"
+        );
+        assert_eq!(sends(&root).len(), 3);
+    }
+    fs::write(&path, restored).unwrap();
+    let BootPoll::Finished(pass) = recovery.poll(mode()).unwrap() else {
+        panic!("expected boot pass")
+    };
     assert_eq!(pass.resumed, ["t8", "t9", "t10"], "{:?}", pass.failed);
     let typed = sends(&root);
     assert_eq!(typed[3..], typed[..3]);
 
     // Hand-started keep agents: an ordinary vega-mux call records them,
     // without claim. A second call refreshes /clear or resumed session IDs.
-    let path = root.join("terminals.json");
     let mut ts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     for (id, kind) in [("t11", "claude"), ("t12", "codex")] {
         ts[id] = serde_json::json!({"address":id,"name":kind,"state":"live","keep":true,
@@ -261,7 +287,17 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
 
     lose_agents(&root, &["t11", "t12"]);
     std::env::set_var("VEGA_BOOT_EPOCH", "boot-3");
-    let pass = boot_pass(Mode::Auto).unwrap().unwrap();
+    // The scan-only t13 above represents a deliberately closed agent.
+    let mut ts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ts["t13"] = ts["t11"].clone();
+    ts["t13"]["address"] = "t13".into();
+    ts["t13"]["name"] = "manual".into();
+    ts["t13"]["state"] = "finished".into();
+    fs::write(&path, ts.to_string()).unwrap();
+    let BootPoll::Finished(pass) = recovery.poll(Mode::Auto).unwrap() else {
+        panic!("expected hand-started recovery")
+    };
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
     assert!(pass.failed.is_empty(), "{:?}", pass.failed);
     assert!(pass.resumed.contains(&"t11".into()));
     assert!(pass.resumed.contains(&"t12".into()));
@@ -276,4 +312,14 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
             "resume current"
         }));
     }
+
+    // Off acknowledges the new boot even if the core is unavailable.
+    std::env::set_var("VEGA_BOOT_EPOCH", "boot-4");
+    std::env::set_var("TEST_LIVE_FAILURE", "unavailable");
+    assert_eq!(
+        recovery.poll(Mode::Off).unwrap(),
+        BootPoll::Finished(Default::default())
+    );
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    assert_eq!(sends(&root), typed);
 }

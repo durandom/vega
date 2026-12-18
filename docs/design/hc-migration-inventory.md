@@ -392,7 +392,12 @@ address, name, labels and parent, but the agent is gone. vega resumes it in plac
    A pi spawn's session is found later: the first file in its session folder started after
    `started_ms` (later files are other pi runs in that cwd, e.g. game sims).
 2. **Detect.** vegad runs one resume pass per boot (epoch: `kern.boottime` / `/proc/stat btime`,
-   done marker `~/.local/state/vega/resume/epoch`), retried every 30 s until `terminal.list` answers.
+   done marker `~/.local/state/vega/resume/epoch`). Transport failures retry every 30 s. A successful
+   list can arrive before shell restoration. While local records with sessions are missing or still
+   lack a foreground process, vegad rechecks every 5 s, without sending input or marking the boot.
+   After 120 s of monotonic time from the first incomplete list it uses the latest successful list,
+   since deliberately closed terminals also leave durable records. A complete list ends the wait early.
+   An unavailable core never consumes the boot. Mode off skips the wait and all terminal reads.
    A candidate is a local live `keep` terminal with a spawn record of the same address and name
    (backend hc) and a session, whose foreground is a plain idle shell: foreground program is
    zsh/bash/sh/dash/ksh/fish, its pid is the terminal pid (no child), no harness status.
