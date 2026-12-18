@@ -149,10 +149,13 @@ fn unprovisioned_claims_save_badges_with_and_without_beads() {
     let bd = root.join("bd");
     std::fs::write(
         &bd,
-        "#!/bin/sh\npwd >> \"$HOME/calls\"\ncat decisions.json\n",
+        "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\npwd >> \"$HOME/calls\"\ncat decisions.json\n",
     )
     .unwrap();
     std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Keep macOS's first-run executable scan outside DecisionCache's bd
+    // deadline. The warmup must not add a call to the location audit log.
+    assert!(Command::new(&bd).arg("--help").status().unwrap().success());
     let unrelated_dir = root.join("unrelated");
     std::fs::create_dir(&unrelated_dir).unwrap();
     std::fs::hard_link(&bd, unrelated_dir.join("bd")).unwrap();
@@ -288,10 +291,13 @@ fn decisions_use_the_claimed_bare_checkout_and_refresh_its_own_journal() {
     let bd = root.join("fake-bd");
     std::fs::write(
         &bd,
-        "#!/bin/sh\npwd >> \"$HOME/calls\"\ncat decisions.json\n",
+        "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\npwd >> \"$HOME/calls\"\ncat decisions.json\n",
     )
     .unwrap();
     std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Keep macOS's first-run executable scan outside DecisionCache's bd
+    // deadline. The warmup must not add a call to the location audit log.
+    assert!(Command::new(&bd).arg("--help").status().unwrap().success());
     let registration = |dir: &Path, common: &Path| Project {
         key: "github.com/team/repo".into(),
         common: common.into(),
