@@ -8,6 +8,23 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+// These bounds detect hangs, not performance regressions. Fresh executables,
+// broker startup and daemon scheduling can all take seconds on a busy host.
+const TEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+async fn connect_broker(url: &str) -> async_nats::Client {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            match async_nats::connect(url).await {
+                Ok(client) => return client,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await
+    .expect("broker did not become ready within test timeout")
+}
+
 struct Server(Child, Option<std::path::PathBuf>);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -50,12 +67,9 @@ fn post(home: &Path, url: &str, args: &[&str]) -> Output {
     post_as(home, url, "a", args)
 }
 fn post_as(home: &Path, url: &str, host: &str, args: &[&str]) -> Output {
-    vega_herdr::output_within(
-        &mut post_command(home, url, host, args),
-        Duration::from_secs(20),
-    )
-    .unwrap()
-    .expect("command timed out")
+    vega_herdr::output_within(&mut post_command(home, url, host, args), TEST_TIMEOUT)
+        .unwrap()
+        .expect("command timed out")
 }
 fn isolated_command(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
     static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -90,7 +104,7 @@ fn post_command(home: &Path, url: &str, host: &str, args: &[&str]) -> Command {
 }
 #[track_caller]
 fn wait_for(mut ready: impl FnMut() -> bool) {
-    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let until = std::time::Instant::now() + TEST_TIMEOUT;
     while !ready() {
         assert!(
             std::time::Instant::now() < until,
@@ -149,7 +163,7 @@ fn quiesced_command(home: &Path, url: &str, host: &str, reason: &str, args: &[&s
         // open the read-model source gate or start the shared mux inventory.
         let mut api = vega_api::Client::connect_until(
             &home.join("run/vega/vegad.sock"),
-            std::time::Instant::now() + Duration::from_secs(10),
+            std::time::Instant::now() + TEST_TIMEOUT,
         )
         .unwrap();
         assert_eq!(api.hello().host.as_deref(), Some(host));
@@ -223,15 +237,7 @@ fn startup_requires_approval_migrates_restarts_and_rollback_blocks_forward_start
         .build()
         .unwrap();
     let (c, kv) = rt.block_on(async {
-        let mut client = None;
-        for _ in 0..50 {
-            if let Ok(c) = async_nats::connect(&url).await {
-                client = Some(c);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let c = client.expect("broker starts");
+        let c = connect_broker(&url).await;
         let kv = async_nats::jetstream::new(c.clone())
             .create_key_value(async_nats::jetstream::kv::Config {
                 bucket: vega_registry::BUCKET.into(),
@@ -805,7 +811,7 @@ fn identity_commands_take_host_and_broker_from_vegad_env() {
     .unwrap();
     let mut cmd = post_command(&home, "", "", &["identity", "rollback"]);
     cmd.env_remove("VEGA_POST_HOST").env_remove("VEGA_NATS_URL");
-    let out = vega_herdr::output_within(&mut cmd, Duration::from_secs(20))
+    let out = vega_herdr::output_within(&mut cmd, TEST_TIMEOUT)
         .unwrap()
         .expect("command timed out");
     assert_eq!(out.status.code(), Some(1), "no journal to roll back");
@@ -833,7 +839,7 @@ fn identity_commands_take_host_and_broker_from_vegad_env() {
     .unwrap();
     let mut cmd = post_command(&home, "", "", &["identity", "verify"]);
     cmd.env_remove("VEGA_POST_HOST").env_remove("VEGA_NATS_URL");
-    let out = vega_herdr::output_within(&mut cmd, Duration::from_secs(20))
+    let out = vega_herdr::output_within(&mut cmd, TEST_TIMEOUT)
         .unwrap()
         .expect("command timed out");
     let text =
@@ -902,15 +908,8 @@ fn rekey_journals_a_new_generation_replays_and_rolls_back() {
         .build()
         .unwrap();
     let kv = rt.block_on(async {
-        let mut client = None;
-        for _ in 0..50 {
-            if let Ok(c) = async_nats::connect(&url).await {
-                client = Some(c);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        async_nats::jetstream::new(client.expect("broker starts"))
+        let client = connect_broker(&url).await;
+        async_nats::jetstream::new(client)
             .create_key_value(async_nats::jetstream::kv::Config {
                 bucket: vega_registry::BUCKET.into(),
                 history: 1,
