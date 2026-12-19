@@ -222,6 +222,20 @@ fn dcg_default_pack_paths_follow_xdg_targets() {
 }
 
 #[test]
+fn herdr_app_documentation_tracks_the_selected_apply_order() {
+    let docs = include_str!("../../../docs/design/config.md");
+    let selected = select(&["herdr-app".into()]).unwrap();
+    let names = selected.iter().map(|u| u.name()).collect::<Vec<_>>();
+    let rows = docs
+        .lines()
+        .filter(|line| line.starts_with("| `herdr-app."))
+        .map(|line| line.split('`').nth(1).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows, names);
+    assert!(docs.contains(&format!("`herdr-app` = `{}`", names.join(" "))));
+}
+
+#[test]
 fn select_takes_units_and_groups_in_order() {
     let s = |n: &[&str]| select(&n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert_eq!(s(&[]).unwrap().len(), Unit::ALL.len());
