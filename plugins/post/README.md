@@ -43,6 +43,12 @@ verify remote names and must use that explicit form from a reply command.
 `vega config infra --fleet` checks names and reports `hc machine rename <old> <host>`
 for mismatches. No SSH alias or remote identity query participates in routing.
 
+After a successful full registry reconciliation, vegad publishes private
+[Services](../../docs/design/herdr-app-ui.md) hosts in
+`$XDG_STATE_HOME/vega/service-hosts.json`. Offline owners stay known. Inbox-only
+hosts and puck are excluded. This list has no effect on broker permissions or
+the separately configured backup streams.
+
 Daemon hc calls have deadlines; timeouts are logged
 and pointer mail remains pending for retry. Event-stream silence triggers a fresh
 snapshot after 30 seconds. See [docs/design/vegad.md](../../docs/design/vegad.md).

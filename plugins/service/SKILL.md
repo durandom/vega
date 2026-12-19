@@ -30,8 +30,10 @@ Run from the owning project checkout on the service's host; this never starts se
   ports may belong to different processes; the primary PID owns registration lifetime.
 - Agent runtimes are hidden by default; **Show agent ports** reveals them.
   Registered ports remain visible within their project. Browser/agent-browser
-  listeners are excluded from Services (see Browsers). Forward uses private-host SSH `-L` to
-  loopback only; Stop or panel close ends its tunnel.
+  listeners are excluded from Services (see Browsers). Forward uses SSH `-L`
+  to loopback only. The app host, machine and SSH target must be private
+  registry members. Until vegad publishes the list, the original private hosts
+  apply. Inbox-only hosts stay excluded. Stop or panel close ends the tunnel.
 
 Spire on ganymede (after installing the CLI there):
 `vega service register --port 5187 --pid "$(cat ~/spellkave-evidence/spire/spire.pid)" --title Spire --description "Spellkave evidence browser" --url http://127.0.0.1:5187`

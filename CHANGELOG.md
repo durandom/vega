@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 346 · 2026-12-19
+
+- migration: After upgrading vega, run `vega config apply herdr-app.vega-services`
+  on app hosts. The updated panel and CLI use the registry for private forwards and exclude inbox-only hosts.
+
 ## 345 · 2026-12-19
 
 - feature: Waiting on you now includes a headed UAC that asks a question

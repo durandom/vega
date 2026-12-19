@@ -2,7 +2,7 @@ import { panes, terminals, startTerminals } from "./terminals.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, readTextFile, appHome, spaces, theme, focused, notify, shared, setShared, window } from "herdr";
-import { attribute, privateTarget, selectedProject, serviceAddress, projectContext, spaceOf, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
+import { attribute, privateHosts, privateTarget, selectedProject, serviceAddress, projectContext, spaceOf, LINK_FORWARDS, LINK_OWNER, rewriteLink, loopbackLink } from "./model.js";
 
 // Phase 2 (vega-nic.19): the local `vega browser ls --json` view published for
 // the sidebar's badge too. One payload, refreshed with the panel (manual),
@@ -58,7 +58,7 @@ export default class Services extends View {
     this.refresh(cx);
   }
   async call(action, args = [], owner = this.owner) {
-    const r = await exec("python3", [this.helper, action, owner, ...args], {timeout: 60000});
+    const r = await exec("vega", ["service", "__forward", action, owner, ...args], {timeout: 60000});
     const data = JSON.parse(r.stdout);
     if (r.code || data.error) throw new Error(data.error || r.stderr || "Services helper failed");
     return data;
@@ -91,6 +91,7 @@ export default class Services extends View {
       });
       try {
         const script = await readTextFile(this.helper);
+        this.privateHosts = await privateHosts(exec);
         const inventory = await hc(["machine", "ls", "--json"]);
         if (inventory.code) throw new Error(inventory.stderr || inventory.stdout);
         this.targets = new Map((JSON.parse(inventory.stdout).machines ?? []).filter(m => !m.temporary && !m.via).map(m => [m.name, m.target]));
@@ -144,14 +145,14 @@ export default class Services extends View {
   toggle(row, cx, openAfter = false) {
     if (this.pending.has(row.key) || this.closed) return;
     const existingKey = this.forwardKey(row), existing = this.forwards.get(existingKey), target = this.targets.get(row.machine);
-    if (!existing && (row.gone || !row.machine || !privateTarget(target) || !privateTarget(row.machine))) return;
+    if (!existing && (row.gone || !row.machine || !privateTarget(target, this.privateHosts) || !privateTarget(row.machine, this.privateHosts))) return;
     this.pending.add(row.key);
     cx.spawn(async cx => {
       try {
         if (existing && !openAfter) { await this.call("stop", [existing.id]); this.forwards.delete(existingKey); }
         else if (!existing) {
           const id = String(++this.next);
-          const args = [id, target, row.host, String(row.port)];
+          const args = [id, row.machine, target, row.host, String(row.port)];
           if (row.registered) args.push("same", ...(row.also_forward ?? []).map(String));
           const f = await this.call("start", args);
           if (this.closed) await this.call("stop", [id]);
@@ -214,7 +215,7 @@ export default class Services extends View {
   }
   serviceLine(t, button, row) {
     const f = this.forwardFor(row), busy = this.pending.has(row.key) || this.pending.has(this.forwardKey(row));
-    const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
+    const allowed = row.machine && privateTarget(row.machine, this.privateHosts) && privateTarget(this.targets.get(row.machine), this.privateHosts);
     const url = serviceAddress(row, f);
     const tip = [
       `${f ? "Forwarded" : row.gone ? "Stopped" : "Running"} · ${row.machine ?? "local"}${f && row.gone ? " · remote listener stopped" : ""}`,
@@ -264,7 +265,7 @@ export default class Services extends View {
     // A CDP port speaks HTTP but is no page: its click brings the browser forward.
     const web = /^https?:\/\//i.test(url) && row.kind !== "CDP";
     const appUrl = APP_SCHEMES.test(url) && window()?.platform === "macos";
-    const allowed = row.machine && privateTarget(row.machine) && privateTarget(this.targets.get(row.machine));
+    const allowed = row.machine && privateTarget(row.machine, this.privateHosts) && privateTarget(this.targets.get(row.machine), this.privateHosts);
     // A local app's own port (CDP, a helper): bring that app forward.
     if (!web && !appUrl && !row.machine && row.app && window()?.platform === "macos") {
       cx.spawn(async () => { await exec("open", ["-a", row.app], {timeout: 10000}).catch(() => null); });

@@ -70,6 +70,7 @@ mod registry_read_test;
 mod registry_ttl;
 mod resume;
 mod service;
+mod service_hosts;
 mod sidebar;
 mod supervise;
 mod terminals;
@@ -4433,6 +4434,7 @@ struct Registry {
     /// `vega gate gc` shares the janitor's five-minute cadence. A failed
     /// feature job is never allowed to take vegad down with it.
     gate_gc: GateGc,
+    service_hosts_error: bool,
 }
 
 enum RegistryUpdate {
@@ -4499,6 +4501,7 @@ impl Registry {
                 self.next = Some(Instant::now() + pace::of(REGISTRY_EVERY));
                 self.note(&format!("registry: in sync ({n} entries of {host})"));
                 if let Some(v) = &self.view {
+                    service_hosts::publish(v, host, &mut self.service_hosts_error).await;
                     observe_remote(sup, v, &mut self.turns);
                 }
                 if let (Some(kv), Some(view), Some(root)) = (&self.kv, &self.view, badges::root()) {

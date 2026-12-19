@@ -1,9 +1,9 @@
-"""Shared service registry/scan backend and private panel SSH helper; Unix only."""
+"""Shared service registry/scan backend; Unix only."""
 import argparse
 import contextlib
 try:
     import fcntl
-except ImportError:  # Windows: no services scan or forwards there
+except ImportError:  # Windows has no services scan
     fcntl = None
 import http.client
 import json
@@ -12,15 +12,12 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
-
-PRIVATE = {"proteus", "ganymede", "io", "io-wsl", "rhea", "titan"}  # keep in sync with model.js PRIVATE_HOSTS
 
 
 def command(args, **kwargs):
@@ -407,107 +404,6 @@ def cli(args):
     return 0
 
 
-def private_host(target):
-    # Fail closed for aliases, IPs and domains not explicitly in our estate;
-    # the tailnet name host.<tailnet>.ts.net counts as host.
-    host = re.sub(r"\.[a-z0-9-]+\.ts\.net$", "", target.rsplit("@", 1)[-1], flags=re.I)
-    return host in PRIVATE
-
-
-def owner_dir(owner):
-    if not re.fullmatch(r"[a-z0-9-]{1,70}", owner):
-        raise ValueError("Invalid panel owner")
-    root = Path("/tmp") / f"vega-services-{os.getuid()}"
-    root.mkdir(mode=0o700, exist_ok=True)
-    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
-        raise ValueError("Unsafe services directory")
-    folder = root / owner
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
-        raise ValueError("Unsafe panel directory")
-    return folder
-
-
-def end(path):
-    if path.exists():
-        r = command(["ssh", "-S", str(path), "-O", "exit", "ignored"])
-        if r.returncode and path.exists():
-            check = command(["ssh", "-S", str(path), "-O", "check", "ignored"])
-            if check.returncode == 0:
-                raise RuntimeError(r.stderr.strip() or "Could not stop forward")
-            path.unlink(missing_ok=True)  # stale socket from an exited master
-
-
-def forward(action, owner, key="", target="", host="", port=0, mode="ephemeral", *also):
-    folder = owner_dir(owner)
-    if action == "close":
-        (folder / "closed").touch()
-    with (folder / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if action == "close":
-            errors = []
-            for path in folder.glob("s*"):
-                try:
-                    end(path)
-                except Exception as error:
-                    errors.append(str(error))
-            if errors:
-                raise RuntimeError("; ".join(errors))
-            return {}
-        if not re.fullmatch(r"[0-9]+", key):
-            raise ValueError("Invalid forward key")
-        path = folder / f"s{key}"
-        if action == "status":
-            return dict(alive=path.exists() and command(["ssh", "-S", str(path), "-O", "check", "ignored"]).returncode == 0)
-        if action == "stop":
-            end(path)
-            return {}
-        if (folder / "closed").exists():
-            raise ValueError("Panel closed")
-        if not private_host(socket.gethostname().split(".")[0]) or not private_host(target):
-            raise ValueError("Forwarding requires a private app host and private SSH target")
-        if not 0 < port < 65536 or host not in ("127.0.0.1", "::1"):
-            raise ValueError("Invalid loopback destination")
-        ports = [port, *(int(p) for p in also)]
-        if (mode not in ("same", "ephemeral") or any(not 0 < p < 65536 for p in ports)
-                or len(set(ports)) != len(ports) or (also and mode != "same")):
-            raise ValueError("Invalid forwarding ports or mode")
-        if mode == "same":
-            # Hold all probes together so the whole bundle is checked before SSH.
-            with contextlib.ExitStack() as stack:
-                for number in ports:
-                    probe = stack.enter_context(contextlib.closing(socket.socket()))
-                    try:
-                        probe.bind(("127.0.0.1", number))
-                    except OSError as error:
-                        raise RuntimeError(f"Local port 127.0.0.1:{number} unavailable; stop its owner before forwarding") from error
-        # SSH confirms the actual bind; retry if another process wins the free-port race.
-        for _ in range(1 if mode == "same" else 5):
-            local = port
-            if mode == "ephemeral":
-                with contextlib.closing(socket.socket()) as probe:
-                    probe.bind(("127.0.0.1", 0))
-                    local = probe.getsockname()[1]
-            far = f"[{host}]" if ":" in host else host
-            bindings = [arg for number in ports for arg in ("-L", f"127.0.0.1:{local if number == port else number}:{far}:{number}")]
-            r = command(["ssh", "-fNT", "-M", "-S", str(path), "-o", "ControlPersist=no",
-                         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                         "-o", "ConnectTimeout=5", "-o", "ExitOnForwardFailure=yes",
-                         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-                         *bindings, "--", target])
-            if r.returncode == 0:
-                if (folder / "closed").exists():
-                    end(path)
-                    raise ValueError("Panel closed")
-                return dict(local=local)
-            if "Address already in use" not in r.stderr:
-                break
-        if mode == "same" and "Address already in use" in r.stderr:
-            end(path)
-            raise RuntimeError(f"Local port conflict in bundle {ports}; stop the local owner before forwarding: {r.stderr.strip()}")
-        raise RuntimeError(r.stderr.strip() or "SSH forwarding failed")
-
-
 def main():
     if sys.argv[1:2] == ["cli"]:
         try:
@@ -522,9 +418,9 @@ def main():
                 print("help: " + json.dumps(hint))
             return 2 if code == "usage" else 1
     try:
-        action, *args = sys.argv[1:]
-        result = scan() if action == "scan" else forward(action, *args[:4], int(args[4]), *args[5:]) if action == "start" else forward(action, *args)
-        print(json.dumps(result))
+        if sys.argv[1:] != ["scan"]:
+            raise UsageError("expected scan")
+        print(json.dumps(scan()))
     except Exception as error:
         print(json.dumps({"error": str(error)}))
         return 1

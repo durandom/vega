@@ -1302,3 +1302,42 @@ fn inbox_only_hosts_refuse_pause_without_saving_a_deadline() {
     }
     assert!(!f.home.path().join("state/vega/post-pauses").exists());
 }
+
+#[test]
+fn service_hosts_follow_the_private_beats_after_reconciliation() {
+    let mut f = Fixture::new();
+    let config = f.home.path().join("config/vega");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("inbox-only"), "corp\n").unwrap();
+    let put = |url: &str, host: &str| {
+        runtime().block_on(async {
+            let client = async_nats::connect(url).await.unwrap();
+            let kv = vega_registry::bucket(&client).await.unwrap();
+            // An offline member retains its beat.
+            kv.put(
+                vega_registry::beat_key(host),
+                json!({"schema": 2, "at": 1}).to_string().into(),
+            )
+            .await
+            .unwrap();
+        });
+    };
+    for host in ["corp", "puck", "rhea"] {
+        put(&f.url, host);
+    }
+    f.start();
+    let path = f.home.path().join("state/vega/service-hosts.json");
+    let includes = |expected: Value| {
+        wait(f.home.path(), "private service hosts", || {
+            fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .is_some_and(|v| v["private"] == expected)
+        });
+    };
+    includes(json!(["rhea", "testhost"]));
+    put(&f.url, "triton");
+    includes(json!(["rhea", "testhost", "triton"]));
+    fs::write(config.join("inbox-only"), "corp\nrhea\n").unwrap();
+    includes(json!(["testhost", "triton"]));
+}

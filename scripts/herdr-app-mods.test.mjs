@@ -3000,11 +3000,11 @@ test('services owns forward lifecycle and refuses puck and unknown targets',asyn
   h.api.exec=async(...args)=>{h.calls.push(args);return {code:0,stdout:'{"local":40518}'};};
   h.mod.toggle(row,h.cx);h.mod.toggle(row,h.cx);await h.flush();
   assert.equal(h.mod.forwards.get(row.key).local,40518); assert.equal(h.calls.length,1);
-  assert.deepEqual(Array.from(h.calls[0][1]).slice(1),['start','test','1','ganymede','127.0.0.1','5187']);
+  assert.deepEqual(Array.from(h.calls[0][1]),['service','__forward','start','test','1','ganymede','ganymede','127.0.0.1','5187']);
   h.mod.toggle(row,h.cx);await h.flush();assert.equal(h.mod.forwards.size,0);
   h.mod.toggle({...row,machine:'puck'},h.cx);await h.flush();assert.equal(h.calls.length,2);
   h.mod.targets.set('ganymede','unknown');h.mod.toggle(row,h.cx);await h.flush();assert.equal(h.calls.length,2);
-  await h.mod.close();assert.equal(h.calls.at(-1)[1][1],'close');
+  await h.mod.close();assert.equal(h.calls.at(-1)[1][2],'close');
   h.mod.toggle(row,h.cx);await h.flush();assert.equal(h.calls.length,3);
 });
 
@@ -3014,7 +3014,7 @@ test('registered bundle forwards all ports in one action and stops its one maste
   const row={key:'bundle',machine:'ganymede',port:5320,host:'127.0.0.1',registered:true,also_forward:[8367]};
   h.mod.call=async(action,args)=>{h.calls.push([action,Array.from(args)]);return {local:5320};};
   h.mod.toggle(row,h.cx);await h.flush();
-  assert.deepEqual(h.calls[0],['start',['1','ganymede','127.0.0.1','5320','same','8367']]);
+  assert.deepEqual(h.calls[0],['start',['1','ganymede','ganymede','127.0.0.1','5320','same','8367']]);
   const dependency={...row,key:'world',port:8367,also_forward:[]};
   assert.equal(h.mod.forwardFor(dependency).local,8367,'separate registered dependency shows its bundled forward');
   h.mod.toggle(dependency,h.cx);await h.flush();
@@ -3041,7 +3041,8 @@ test('services refresh renders fake snapshots and opens the forwarded URL',async
   h.api.exec=async(...args)=>{
     h.calls.push(args);
     if(args[1][0]==='-c') { scans++; return {code:0,stdout:JSON.stringify({listeners:[{pid:100,port:5187,name:'spire',host:'127.0.0.1',scheme:'http'}],parents:{100:10},cwds:{},home:'/temporary-home'})}; }
-    if(args[1][1]==='status') return {code:0,stdout:'{"alive":true}'};
+    if(args[1][2]==='hosts') return {code:0,stdout:'{"private":["ganymede"]}'};
+    if(args[1][2]==='status') return {code:0,stdout:'{"alive":true}'};
     return {code:0,stdout:'{"local":40518}'};
   };
   h.mod.init({},h.cx);await h.flush();
@@ -3327,14 +3328,16 @@ test('clicked-link forwards sit under their space and fold the scanned row of th
   assert(!text.includes('Clicked links'));
 });
 
-function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',target:'mhild@puck'}],helper=action=>action==='status'?{alive:true}:{local:5173}}={}) {
+function loadLink({privateHosts=null,machines=[{name:'ganymede',target:'ganymede'},{name:'puck',target:'mhild@puck'}],helper=action=>action==='status'?{alive:true}:{local:5173}}={}) {
   const state=new Map(), calls=[];
   const api={JSON,Math,Date,Object,Number,String,Error,
     shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),appHome:()=>'/app',
     hc:async()=>({code:0,stdout:JSON.stringify({machines})}),
-    exec:async(cmd,args)=>{calls.push([cmd,...args]);
+    exec:async(cmd,args)=>{
+      if(args[0]==='service'&&args[1]==='__forward'&&args[2]==='hosts')return {code:privateHosts===null?1:0,stdout:JSON.stringify({private:privateHosts})};
+      calls.push([cmd,...args]);
       if(args[0]==='-m')return {code:0,stdout:''};
-      return {code:0,stdout:JSON.stringify(helper(args[1],args.slice(2))??{})};}};
+      return {code:0,stdout:JSON.stringify(helper(args[2],args.slice(3))??{})};}};
   const context=vm.createContext(api);
   for(const file of ['model.js','link.js']){
     const code=fs.readFileSync(new URL(`../config/herdr-app/mods/vega-services/${file}`,import.meta.url),'utf8')
@@ -3626,18 +3629,41 @@ test('loopback links parse and rewrite to the local forward port', () => {
   for(const bad of ['http://localhost.evil.com:80/','http://example.com','http://localhost:70000','ftp://localhost:21']) assert.equal(parse(bad),null,bad);
 });
 
+test('estate hosts replace the fallback for both remote links and panel actions',async()=>{
+  const machines=[{name:'triton',target:'dev@triton.tailnet.ts.net'},{name:'ganymede',target:'ganymede'},{name:'puck',target:'puck'}];
+  const h=loadLink({machines,privateHosts:['triton','puck']});
+  const url='http://localhost:5173/app';
+  for(const name of ['puck','ganymede']) assert.equal(await h.handle(click(url,name)),'pass',name);
+  assert.equal(await h.handle(click(url,'triton')),'handled');
+  assert.deepEqual(h.calls.find(c=>c[3]==='start').slice(0,8),['vega','service','__forward','start','links','1','triton','dev@triton.tailnet.ts.net']);
+  const denied=loadLink({machines,privateHosts:[]});
+  assert.equal(await denied.handle(click(url)),'pass','an empty inventory is authoritative');
+  const panel=load('vega-services');
+  const get=vm.runInContext('privateHosts',panel.api);
+  const old=await get(async()=>{throw new Error('service unavailable');});
+  assert.deepEqual([...old].sort(),['ganymede','io','io-wsl','proteus','rhea','titan']);
+  const mixed=await get(async()=>({code:0,stdout:JSON.stringify({private:['3d-lab',null,'127','0x7f000001','-bad','puck']})}));
+  assert.deepEqual([...mixed],['3d-lab']);
+  const privateHosts=await get(async()=>({code:0,stdout:JSON.stringify({private:['triton','puck']})}));
+  Object.assign(panel.mod,{rows:[],errors:[],forwards:new Map(),pending:new Set(),owner:'test',next:0,targets:new Map(machines.map(m=>[m.name,m.target])),privateHosts});
+  panel.mod.call=async(action,args)=>{panel.calls.push([action,...args]);return {local:5173};};
+  for(const {name} of machines) panel.mod.toggle({key:name,machine:name,port:5173,host:'127.0.0.1'},panel.cx);
+  await panel.flush();
+  assert.deepEqual(panel.calls,[['start','1','triton','dev@triton.tailnet.ts.net','127.0.0.1','5173']]);
+});
+
 test('a remote loopback click forwards once, opens the local end and is shared', async () => {
   const h=loadLink();
   assert.equal(await h.handle(click('http://localhost:5173/app')),'handled');
-  const helper=h.calls.filter(c=>c[1]!=='-m').map(c=>c.slice(2));
+  const helper=h.calls.filter(c=>c[1]!=='-m').map(c=>c.slice(3));
   assert.deepEqual(helper.map(c=>c[0]),['stop','start']);
-  assert.deepEqual(Array.from(helper[1]),['start','links','1','ganymede','127.0.0.1','5173','same']);
+  assert.deepEqual(Array.from(helper[1]),['start','links','1','ganymede','ganymede','127.0.0.1','5173','same']);
   assert.deepEqual(Array.from(h.calls.at(-1)),['python3','-m','webbrowser','-t','http://localhost:5173/app']);
   const f=h.state.get('vega.services.links')['ganymede|127.0.0.1|5173'];
   assert.equal(f.local,5173); assert.equal(f.terminal,'ganymede/t8f');
   h.calls.length=0;
   assert.equal(await h.handle(click('http://localhost:5173/other')),'handled');
-  assert.deepEqual(h.calls.map(c=>c[1]==='-m'?'open':c[2]),['status','open']);
+  assert.deepEqual(h.calls.map(c=>c[1]==='-m'?'open':c[3]),['status','open']);
 });
 
 test('a taken local port falls back to an ephemeral forward', async () => {

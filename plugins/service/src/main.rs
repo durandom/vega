@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod forward;
+
 use std::{env, os::unix::process::CommandExt, process::Command, process::ExitCode};
 
 const GUIDE: &str = include_str!("../SKILL.md");
@@ -7,6 +10,8 @@ const BACKEND: &str = include_str!("../helper.py");
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        #[cfg(unix)]
+        [cmd, rest @ ..] if cmd == "__forward" => return forward::main(rest),
         [arg] if ["--version", "-v", "-V"].contains(&arg.as_str()) => {
             println!("{}", vega_build::version_line!());
             return ExitCode::SUCCESS;

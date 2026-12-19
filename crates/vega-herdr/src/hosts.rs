@@ -1,4 +1,5 @@
 //! Local herdr aliases to registry hosts. Published remote paths are never opened.
+pub mod forwarding;
 use serde_json::Value;
 use std::collections::BTreeSet;
 

@@ -7,6 +7,8 @@ description = "Register host-local service metadata tied to listener processes"
 publish = false
 
 [dependencies]
+libc = "0.2"
+serde_json = "1"
 vega-herdr = { path = "../../crates/vega-herdr" }
 vega-build = { path = "../../crates/vega-build" }
 
@@ -16,4 +18,3 @@ vega-build = { path = "../../crates/vega-build" }
 [dev-dependencies]
 vega-plugin = { path = "../../crates/vega-plugin" }
 tempfile = "3"
-serde_json = "1"
