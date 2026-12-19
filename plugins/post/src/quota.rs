@@ -1,8 +1,8 @@
 //! Provider aborts (docs/design/vegad.md, attention `quota`): a turn that
 //! ended on a rate limit, an overload or a used-up quota. Transient ones
 //! (overloaded, rate limited, at capacity) clear within minutes; an
-//! exhausted quota waits for its reset. The text is the agent's last error
-//! from its session log (vega-transcript), else the end of its screen.
+//! exhausted quota waits for its reset. Only the visible mux turn ending
+//! supplies evidence. An earlier session error may belong to another turn.
 //!
 //! No I/O here: the relay passes the text, the clock and token-burn's reset.
 
@@ -128,15 +128,20 @@ pub fn from_screen(screen: &str) -> Option<Abort> {
 }
 
 /// The record: the reset as a local clock (`offset`: seconds east of UTC);
-/// without one in the text, an exhausted quota takes `fallback` (seconds to
-/// the provider's reset, from token-burn).
-pub fn resolve(a: Abort, now: i64, offset: i64, fallback: Option<i64>) -> Quota {
+/// only an exhausted quota without its own reset needs a provider lookup.
+/// The callback receives the visible error and returns seconds until reset.
+pub fn resolve(
+    a: Abort,
+    now: i64,
+    offset: i64,
+    fallback: impl FnOnce(&str) -> Option<i64>,
+) -> Quota {
     let resets = match a.reset {
         Some(Reset::In(s)) => Some(clock(now + s, now, offset)),
         Some(Reset::Unix(t)) => Some(clock(t, now, offset)),
         Some(Reset::Text(t)) => Some(t),
         None if !a.transient => {
-            fallback.map(|s| format!("{} (token-burn)", clock(now + s, now, offset)))
+            fallback(&a.error).map(|s| format!("{} (token-burn)", clock(now + s, now, offset)))
         }
         None => None,
     };
@@ -375,16 +380,26 @@ mod tests {
         // 2026-10-10 08:00 UTC, 10:00 in UTC+2.
         let now = 1791619200;
         let off = 7200;
-        let q = resolve(abort(AGY_424), now, off, Some(60));
+        let unnecessary = |_: &str| panic!("the screen was sufficient");
+        let q = resolve(abort(AGY_424), now, off, unnecessary);
         assert_eq!(q.resets.as_deref(), Some("12:33"));
-        let q = resolve(abort(CLAUDE_EPOCH), now, off, None);
+        let q = resolve(abort(CLAUDE_EPOCH), now, off, unnecessary);
         assert_eq!(q.resets.as_deref(), Some("16:00"));
         // No reset in the text: token-burn's, marked.
-        let q = resolve(abort(CLAUDE_MODEL_LIMIT), now, off, Some(20 * 3600));
+        let q = resolve(abort(CLAUDE_MODEL_LIMIT), now, off, |error| {
+            assert!(!error.is_empty());
+            Some(20 * 3600)
+        });
         assert_eq!(q.resets.as_deref(), Some("10-11 06:00 (token-burn)"));
-        assert_eq!(resolve(abort(CLAUDE_CREDITS), now, off, None).resets, None);
+        assert_eq!(
+            resolve(abort(CLAUDE_CREDITS), now, off, |_| None).resets,
+            None
+        );
         // Transient: retry soon, no reset.
-        assert_eq!(resolve(abort(CLAUDE_RATE), now, off, Some(60)).resets, None);
+        assert_eq!(
+            resolve(abort(CLAUDE_RATE), now, off, unnecessary).resets,
+            None
+        );
     }
 
     #[test]
@@ -428,6 +443,17 @@ again in 2 hours 3 minutes.
         // A normal end, and a draft in the box that quotes an error.
         let fine = "⏺ All tests pass.\n\n───\n❯ API Error: 529 Overloaded\n───";
         assert_eq!(from_screen(fine), None);
+    }
+
+    #[test]
+    fn only_the_current_visible_turn_tail_can_establish_an_abort() {
+        assert_eq!(from_screen(""), None);
+        let earlier = format!(
+            "API Error: 529 Overloaded\n{}› ",
+            "done\n".repeat(SCREEN_LINES)
+        );
+        assert_eq!(from_screen(&earlier), None);
+        assert!(from_screen("API Error: 529 Overloaded\n› ").is_some_and(|a| a.transient));
     }
 
     #[test]

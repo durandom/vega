@@ -4919,27 +4919,19 @@ fn final_attention_line(pane: &str, waiting_on: Option<&[String]>) -> String {
 /// of the screen. An exhausted quota without a reset in its text takes
 /// token-burn's.
 fn provider_abort(pane: &str, screen: &str) -> Option<st::Quota> {
-    let terminal = vega_herdr::mux::TerminalId::parse(pane)
-        .and_then(|id| vega_herdr::mux::current().ok()?.get(&id).ok());
-    let kind = terminal
-        .as_ref()
-        .and_then(|t| t.agent.as_ref())
-        .map(|a| a.kind.as_str())
-        .unwrap_or("");
     let abort = quota::from_screen(screen)?;
     let now = vega_herdr::capacity::now();
-    let fallback = (!abort.transient && abort.reset.is_none())
-        .then(|| {
-            let p = quota::provider(kind, &abort.error)?;
-            let sample = vega_herdr::capacity::read().ok()?;
-            vega_herdr::capacity::for_provider(&sample, p, now)?.resets_in
-        })
-        .flatten();
     Some(quota::resolve(
         abort,
         now,
         vega_transcript::utc_offset(),
-        fallback,
+        |error| {
+            let id = vega_herdr::mux::TerminalId::parse(pane)?;
+            let terminal = vega_herdr::mux::current().ok()?.get(&id).ok()?;
+            let p = quota::provider(&terminal.agent?.kind, error)?;
+            let sample = vega_herdr::capacity::read().ok()?;
+            vega_herdr::capacity::for_provider(&sample, p, now)?.resets_in
+        },
     ))
 }
 

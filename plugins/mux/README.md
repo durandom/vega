@@ -14,12 +14,12 @@ Mail/cleanup caller ports and real-server onboarding follow separately; see
 
 `spawn` starts hc terminals (`--backend hc` is still accepted). Launches use
 `--outlive-parent`, the shared harness defaults and
-repo trust, a separate API environment map, and the caller's `herdr.space` label.
+repo trust, a separate API environment map, and the caller's `herdr.space` label when available.
 Remote launches run the target's `vega-mux prepare` helper to inherit its existing
 repository trust and hook approvals; matching vega versions are needed on both ends. `--worktree` uses
-worktrunk and `herdr-app do space.new`, then selects the space shown before, so the new space
-opens in the background (if `herdr-app ls` or the reselect fails, spawn warns on stderr and the new space
-stays shown); explicit `--at split|workspace` is refused.
+Worktrunk. The agent can run in its checkout without any UI. With herdr-app
+placement it gets a space in the background. A failed reselect leaves that
+space visible and prints a warning. Explicit `--at split|workspace` is refused.
 
 For a new `--worktree` with `post-start` hooks, mux checks mise trust on the
 target. Worktrunk still checks hook approvals. The hook phases share a

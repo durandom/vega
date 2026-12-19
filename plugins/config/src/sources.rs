@@ -60,7 +60,11 @@ pub const DEFAULTS: [(&str, &str); 73] = [
     default!("herdr-app/mods/vega-services/main.js"),
     default!("herdr-app/mods/vega-services/link.js"),
     default!("herdr-app/mods/vega-services/model.js"),
-    default!("herdr-app/mods/vega-services/helper.py"),
+    // Keep the installed file and local override path. The service plugin owns the source.
+    (
+        "herdr-app/mods/vega-services/helper.py",
+        include_str!("../../service/helper.py"),
+    ),
     default!("herdr-app/mods/vega-services/mod.json"),
     default!("herdr-app/mods/vega-services/UPSTREAM.md"),
     default!("herdr-app/mods/vega-pane/UPSTREAM.md"),

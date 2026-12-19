@@ -980,6 +980,27 @@ esac
     .into_os_string()
 }
 
+#[cfg(unix)]
+#[test]
+fn services_mod_deploys_the_service_helper_and_respects_its_existing_override() {
+    let (d, mut ctx) = setup();
+    ctx.herdr_app = fake_app(d.path());
+    let app = herdr_app::home(&ctx.env);
+    fs::create_dir_all(&app).unwrap();
+    let dest = app.join("mods/vega-services/helper.py");
+    let apply_services = || apply(&ctx, Unit::HerdrAppServices, &BTreeSet::new());
+    assert_eq!(apply_services().kind(), "written");
+    assert_eq!(
+        fs::read_to_string(&dest).unwrap(),
+        include_str!("../../service/helper.py")
+    );
+    let local = sources::init(&ctx.env, "herdr-app/mods/vega-services/helper.py").unwrap();
+    fs::write(&local, "# local override").unwrap();
+    assert_eq!(apply_services().kind(), "written");
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "# local override");
+    assert_eq!(apply_services(), Outcome::Unchanged);
+}
+
 #[test]
 fn app_mod_stages_rejects_and_replaces_the_whole_folder() {
     let (d, mut ctx) = setup();

@@ -14,7 +14,8 @@ sys.dont_write_bytecode = True
 import unittest
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "config/herdr-app/mods/vega-services/helper.py"
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "plugins/service/helper.py"
 spec = importlib.util.spec_from_file_location("services", SOURCE)
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
@@ -43,7 +44,7 @@ class ServicesTest(unittest.TestCase):
             self.assertTrue(helper.private_host(t), t)
         for t in ["puck", "mhild@puck.tailc66a3b.ts.net", "rhea.example.com", "evil.rhea.tailc66a3b.ts.net"]:
             self.assertFalse(helper.private_host(t), t)
-        model = (SOURCE.parent / "model.js").read_text()
+        model = (ROOT / "config/herdr-app/mods/vega-services/model.js").read_text()
         hosts = re.search(r"PRIVATE_HOSTS = new Set\(\[([^\]]*)\]", model).group(1)
         self.assertEqual(set(re.findall(r'"([^"]+)"', hosts)), helper.PRIVATE)
 

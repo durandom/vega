@@ -305,7 +305,7 @@ enum Cmd {
         /// Read the first task from a file (no shell quoting needed)
         #[arg(long, value_name = "PATH")]
         prompt_file: Option<PathBuf>,
-        /// Start in a git worktree for this branch (created if missing), in its own herdr-app space
+        /// Start in a Git worktree for this branch (created if missing), with optional UI placement
         #[arg(long, value_name = "BRANCH")]
         worktree: Option<String>,
         /// Base of a new --worktree branch, e.g. origin/main after `git fetch -q`, or main when it is ahead [default: the local default branch]
@@ -359,7 +359,7 @@ enum At {
 /// Where `spawn` starts the agent.
 enum Place {
     At(At),
-    /// The worktree's own herdr-app space; `--cwd` picks the repo.
+    /// Git worktree branch. `--cwd` selects the repository.
     Worktree {
         branch: String,
         base: Option<String>,

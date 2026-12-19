@@ -50,7 +50,7 @@ hc/herdr-app and the legacy herdr TUI are alternative terminal interfaces.
 | `python3` | optional | `python3` on PATH | herdr-app badge reader and layout maintenance | the OS package manager |
 | `herdr` | optional | `herdr` on PATH (or `HERDR_BIN_PATH`) | legacy backend: agents in panes | https://github.com/herdrdev/herdr |
 | `chezmoi` | optional | absent, or managing none of vega's config targets | `vega config apply` writes every unit | drop vega's targets from the dotfiles (config.md, cut-over) |
-| `wt` | optional | `wt` on PATH | `vega mux spawn --worktree` with worktrunk (else herdr worktrees) | install worktrunk |
+| `wt` | optional | `wt` on PATH | `vega mux spawn --worktree` on hc, with or without a UI | install Worktrunk on the target or pass `--cwd` for an existing checkout |
 | `dcg` | optional, recommended | executable on PATH plus valid `PreToolUse` command hooks in present Claude `settings.json` and Codex `hooks.json` | destructive command protection before shell execution | [dcg installation](https://github.com/Dicklesworthstone/destructive_command_guard#installation); register hooks with its installer, then `dcg doctor`; Claude repair: `dcg install` |
 | `bd` | optional | `bd` on PATH | beads: the herdr-app inbox, UAC decisions, the bd shim | https://github.com/gastownhall/beads |
 | `gh` | optional | `gh` on PATH | `vega ci` for GitHub, the gh shim, `janitor --mine` | https://cli.github.com |
