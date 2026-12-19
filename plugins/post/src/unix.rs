@@ -1422,6 +1422,7 @@ fn relay(once: bool, wait: bool, running_image: service::RunningImage) -> Result
                             &host,
                             once,
                             &mut jobs,
+                            api.as_ref(),
                             carry,
                         )
                         .await?
@@ -2023,6 +2024,7 @@ async fn serve(
     host: &str,
     once: bool,
     jobs: &mut Jobs,
+    api: Option<&api::Maintained>,
     carry: Carry,
 ) -> Result<Served, Failure> {
     let host = host.to_string();
@@ -2223,6 +2225,9 @@ async fn serve(
                         registry.timed_out();
                     }
                 } else {
+                    if let Some(api) = api {
+                        api.sample_input();
+                    }
                     let run = registry.run(&client, &host, &mut sup);
                     if while_up(&client, REGISTRY_CALL, run).await.is_none() {
                         registry.timed_out();

@@ -17,6 +17,11 @@ removes future login startup, leaving vegad and its pins intact. hc machine/SSH
 retains core ownership. macOS needs GUI login; Linux lingering is opt-in.
 See [Lifecycle](../../docs/design/vegad.md#lifecycle-vega-lhc54).
 
+On macOS with `api.ui` enabled, a registry publisher with a live local UI
+also samples desktop hardware activity on registry ticks. Input in other
+apps counts. Only the latest timestamp is kept. Keyboard and mouse contents
+are never read. See the [desktop input contract](../../docs/design/vegad-api.md#macos-desktop-input-vega-105f36).
+
 On native Windows, `vega-post.exe relay start` starts the minimal local hc pointer
 worker. The app falls back to this direct executable when the Unix starter's `sh`
 is absent; a missing executable stays not provisioned. `relay serve` provides

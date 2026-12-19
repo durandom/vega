@@ -29,26 +29,38 @@ const START_RETRY_GAP: Duration = Duration::from_millis(100);
 const RECOVERY_GAP: Duration = Duration::from_secs(30);
 
 /// Kept inside the relay lock's lifetime, including identity/broker waits.
-pub struct Maintained(tokio::task::JoinHandle<()>);
+pub struct Maintained {
+    task: tokio::task::JoinHandle<()>,
+    ticks: Arc<std::sync::OnceLock<mpsc::Sender<()>>>,
+}
 impl Drop for Maintained {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
 impl Maintained {
+    /// Never queue more than one sample or block the registry loop.
+    pub fn sample_input(&self) {
+        if let Some(ticks) = self.ticks.get() {
+            let _ = ticks.try_send(());
+        }
+    }
+
     /// Cancellation must finish before the relay releases its lock.
     pub async fn stop(mut self) {
-        self.0.abort();
-        let _ = (&mut self.0).await;
+        self.task.abort();
+        let _ = (&mut self.task).await;
     }
 }
 
 pub async fn maintain(shared: Published) -> Maintained {
     // Finish the bounded first attempt before synchronous identity preparation.
     let initial = start(shared.clone()).await;
-    Maintained(tokio::spawn(async move {
-        let _server = recover(
+    let ticks = Arc::new(std::sync::OnceLock::new());
+    let connected = ticks.clone();
+    let task = tokio::spawn(async move {
+        let server = recover(
             initial,
             || start(shared.clone()),
             |error| match error {
@@ -59,8 +71,12 @@ pub async fn maintain(shared: Published) -> Maintained {
             },
         )
         .await;
+        if cfg!(target_os = "macos") {
+            let _ = connected.set(server.ticks.clone());
+        }
         std::future::pending::<()>().await;
-    }))
+    });
+    Maintained { task, ticks }
 }
 
 async fn recover<T, F: std::future::Future<Output = io::Result<T>>>(
@@ -110,6 +126,7 @@ async fn retry_start<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Resul
 }
 
 pub struct Server {
+    ticks: mpsc::Sender<()>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(test)]
@@ -265,6 +282,7 @@ pub(super) fn start_model_server(
     let (stop, stopped) = oneshot::channel();
     #[cfg(test)]
     let (disconnect, disconnected) = std::sync::mpsc::channel();
+    let (ticks, mut samples) = mpsc::channel(1);
     let thread = std::thread::Builder::new()
         .name("vegad-api".into())
         .spawn(move || {
@@ -286,6 +304,27 @@ pub(super) fn start_model_server(
                     next_connection: AtomicU64::new(1),
                 });
                 let mut tasks = tokio::task::JoinSet::new();
+                if cfg!(target_os = "macos") {
+                    let uis = state.uis.clone();
+                    // Serial on this server's blocking pool. Dropping Server
+                    // joins its runtime, including any sample still writing.
+                    tasks.spawn(async move {
+                        let mut reported = false;
+                        while samples.recv().await.is_some() {
+                            let uis = uis.clone();
+                            let task = tokio::task::spawn_blocking(move || uis.sample_desktop());
+                            let failure = match task.await {
+                                Ok(Ok(())) => None,
+                                Ok(Err(e)) => Some(e.to_string()),
+                                Err(e) => Some(e.to_string()),
+                            };
+                            if let Some(message) = failure.as_ref().filter(|_| !reported) {
+                                crate::log(&format!("human: desktop sample failed: {message}"));
+                            }
+                            reported = failure.is_some();
+                        }
+                    });
+                }
                 tokio::pin!(stopped);
                 loop {
                     tokio::select! {
@@ -313,6 +352,7 @@ pub(super) fn start_model_server(
             });
         })?;
     Ok(Server {
+        ticks,
         stop: Some(stop),
         thread: Some(thread),
         #[cfg(test)]
@@ -1071,6 +1111,26 @@ mod tests {
         let probe =
             socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
         cloexec(probe.as_raw_fd());
+    }
+
+    #[tokio::test]
+    async fn desktop_ticks_coalesce_without_waiting_for_the_api_or_the_sampler() {
+        let api = Maintained {
+            task: tokio::spawn(std::future::pending::<()>()),
+            ticks: Default::default(),
+        };
+        api.sample_input(); // Recovery has not established the endpoint yet.
+        let (sender, mut receiver) = mpsc::channel(1);
+        api.ticks.set(sender).unwrap();
+        api.sample_input();
+        api.sample_input();
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        api.sample_input();
+        assert_eq!(receiver.try_recv(), Ok(()));
+        drop(receiver);
+        api.sample_input();
+        api.stop().await;
     }
 
     #[tokio::test(start_paused = true)]

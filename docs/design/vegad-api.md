@@ -356,7 +356,7 @@ A client can report host input with a one-shot `vega api call ui.event` without
 disconnected registration, or steal focus/place selection. A registered UI's
 human event updates both its own selection timestamp and the host maximum.
 Neither path needs a running herdr-app, a mux terminal, a read-model lease or
-`api.ui = true`. No event means no new input, including on a headless host.
+`api.ui = true`. These explicit reports also work on a headless host.
 
 The next successful registry reconcile publishes `human_at` in the host beat.
 Its normal interval is 15 s, so reporting-to-beat delay is up to one interval
@@ -366,9 +366,10 @@ inbox-only hosts intentionally publish no registry beat. The field is a
 historical input time, not the current beat time. Stale input is retained and
 cannot become fresh by renewing a beat. Existing notify and Uber readers are
 unchanged; newer input on another host still ends the Uber engaged window.
-There is no input-to-report bound until a client observes and reports input.
+The latency before an explicit report depends on its client. The macOS
+source below runs independently of client reports.
 
-### herdr-app input survey and remaining writer
+### herdr-app input survey
 
 A scratch `herdr-app check` on 2026-12-14 generated gpui-shell 0.7.1 typings.
 `on_window_mouse_up` passively observes releases anywhere in the window,
@@ -382,19 +383,51 @@ miss the main keyboard workflow and cannot provide this signal.
 No mod reporter, rate limiter, lease timestamp or shared-setting change ships
 here. `vega.read-model` on/off behavior is unchanged.
 
-Automatic reporting is tracked in vega-105f.36. OS sampling is deferred. On macOS,
-[CGEventSourceSecondsSinceLastEventType](https://developer.apple.com/documentation/coregraphics/cgeventsource/secondssincelasteventtype(_:eventtype:))
-with the HID system state and any-input event type could derive the last input
-time with one native call per beat tick and zero child processes. It needs a
-new unsafe CoreGraphics framework binding and validation from the login-service
-session, plus a trustworthy desktop/UI-presence gate. No existing binding or
-crate dependency covers that here. Spawning `ioreg` every tick is not adopted.
-On Linux, [logind IdleHint and IdleSinceHint](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
-expose idle state and the last transition of that state, rather than a precise
-last-input timestamp; they cannot substitute for an input event. No OS source
-is sampled by this change. A future sampler must run only while herdr-app is
-reachable or a UI is registered, report nothing on headless hosts and combine
-its observation with the UI-event maximum.
+### macOS desktop input (vega-105f.36)
+
+With `api.ui` enabled, a full registry publisher on macOS samples input
+only while herdr-app accepts a local socket connection or a UI registration
+is live. A watch, lease, terminal, focus change or stale socket file cannot
+enable sampling alone. A registered UI needs no specific capabilities.
+`vega.read-model` may be off. With `api.ui` off there is no automatic
+sampling. Explicit human reports work in either case.
+
+The existing registry tick queues one observation, coalescing overlaps.
+A blocking worker checks the gate, including a bounded app connection
+probe when needed, then queries CoreGraphics in the login session. There
+are no child commands, event taps, key contents, window names or cursor
+coordinates. The [HID system state](https://developer.apple.com/documentation/coregraphics/cgeventsourcestateid/hidsystemstate)
+covers hardware input across the desktop, including **other apps**.
+It cannot attribute activity to a window or select which UI gets focus.
+
+The first nonzero sample sets a baseline. Later samples require an increase in the
+[hardware input count](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype(_:eventtype:))
+for keyboard, mouse and tablet events. Autorepeat alone does not count.
+The [elapsed time](https://developer.apple.com/documentation/coregraphics/cgeventsource/secondssincelasteventtype(_:eventtype:))
+for [any input](https://developer.apple.com/documentation/coregraphics/event-source-token)
+gives the latest keyboard, pointer or tablet event time. An unchanged counter,
+a reset or an invalid clock cannot refresh the input time. A missing UI, disabled source or
+invalid observation at a tick clears the baseline. A gap over 60 s needs a fresh
+baseline. UI events and the sampler share the same monotonic maximum and
+atomic file writer. Only seconds reach the registry.
+
+After a baseline, input reaches the local file within one normal 15 s beat
+interval and a successful beat within two intervals (30 s), plus scheduling
+and I/O time. Startup and a lost baseline need one additional tick.
+Sampling is queued at the start of a registry round. A failed publication
+can delay the beat even after the local file advances. Offline rounds and
+inbox-only hosts skip the sampler. Linux has no automatic source.
+[IdleSinceHint](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+is an idle-state transition and cannot timestamp typing.
+
+For Mac validation use a scratch launch agent in the login session with
+isolated configuration and state. With the source enabled and an app or
+registered UI, wait one tick, type into a terminal, wait two ticks, then
+move or click the mouse. Check `uber/human.json` and the beat for each
+advance. Wait two ticks without physical input and check they stay fixed.
+Repeat with the UI gone and with the source disabled. Check both read-model
+settings, explicit newer and older events, and that no permission prompt
+or UI selection change occurs.
 
 A read-only `hc --help` check and `docs/design/hc-migration-inventory.md` survey
 found no exposed last-input time per terminal or client. The draft quiet-period
@@ -653,8 +686,8 @@ host are unchanged after install, then check health after the next planned login
    vega-105f.35. Precondition: login service verified on every host, including a
    real login. The starter code remains untouched until that follow-up.
 6. **Human input.** vegad persists `ui.event` human reports into `human_at` (vega-105f.27).
-   Automatic herdr-app reporting remains blocked on a trustworthy keyboard input hook or a validated
-   OS input source; the current mod API supplies neither app-wide keyboard events nor a timestamp.
+   macOS can also sample HID activity behind the local UI gate (vega-105f.36).
+   A mod cannot observe keyboard input across every terminal.
 7. **Clean up.** Remove the inline Python readers and the direct `hc` calls from the mods; update
    `docs/design/herdr-app-ui.md` (its "Data path" section already describes hc labels that the mods no
    longer read).

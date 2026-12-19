@@ -102,6 +102,18 @@ impl Registry {
         Ok(json!({"ui":id,"sub":2}))
     }
 
+    fn has_ui(&self) -> bool {
+        self.uis
+            .lock()
+            .unwrap()
+            .values()
+            .any(|ui| !ui.sender.is_closed())
+    }
+
+    pub fn sample_desktop(&self) -> std::result::Result<(), ApiError> {
+        self.human.sample(self.has_ui())
+    }
+
     pub fn remove(&self, id: u64) {
         self.uis.lock().unwrap().remove(&id);
     }
@@ -248,4 +260,23 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.registry.remove(self.id);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_presence_follows_registration_without_a_read_model_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::new(false, Default::default(), dir.path().into());
+    let params = json!({"kind":"fixture","host":"test","can":[]});
+    assert!(!registry.has_ui());
+    let (sender, receiver) = mpsc::channel(1);
+    registry.register(1, params.clone(), sender.clone()).unwrap();
+    assert!(registry.has_ui());
+    registry.register(1, params.clone(), sender.clone()).unwrap();
+    registry.remove(1);
+    assert!(!registry.has_ui());
+    registry.register(2, params, sender).unwrap();
+    assert!(registry.has_ui());
+    drop(receiver);
+    assert!(!registry.has_ui());
 }

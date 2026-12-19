@@ -101,8 +101,9 @@ land in .226.3-.4. No channel is silently treated as delivered.
   including stale hosts, before sending; the ordinary registry reconciler leaves these keys alone.
   A failed receipt/election read pauses broker delivery; corrupt local receipts also stop it.
 - Seat = greatest `human_at`, even when that beat is stale (no failover). Equal timestamps choose the
-  lexically smaller host; no `human_at` means no seat. Focus and human input use herdr's existing
-  focus-event approximation from uber-uac.md; an ask's pane is considered local only on its origin.
+  lexically smaller host. No `human_at` means no seat. The timestamp comes from UI human events and
+  [gated macOS desktop input](vegad-api.md#macos-desktop-input-vega-105f36), including activity
+  outside the app. An ask's pane is considered local only on its origin.
   A recognized text or opaque draft suppresses both seat channels independently of input age.
 - No config means UI with ntfy fallback, without phone timers. With a file, the routing defaults below apply; .226.3 consumes levels,
   projects, channel settings and quiet hours. A level increase sends again once per channel;

@@ -93,14 +93,13 @@ serialize on `$XDG_STATE_HOME/vega/uber/claim.lock`; contention returns retryabl
     pointers, task notices and agent mail are not captures). The hook writes its time to
     `$XDG_STATE_HOME/vega/uber/engaged.json`, and vegad adds it to the claim's key as `engaged_at` (only a
     capture at or after the claim counts).
-  - **End**, whichever comes first: (a) 2 h without a Slayer capture; (b) human input in a herdr client on
-    any host after the last capture. herdr 0.9.5 reports no keystrokes, so the signal is `pane.focused` (any
-    client, no source field): each host's vegad writes the time to `uber/human.json` and its beat carries it
-    as `human_at`. vega's own focus calls are human commands (`vega mux next` and
-    the herdr-app inbox), and `vega mux` spawns with `--no-focus`. A focus within 3 s after a pane closed is
-    ignored, since herdr may move the focus on (whether it does: unknown). Limit: typing into the pane that
-    already has the focus gives no event, so then only (a) ends the window. A prompt in a UAC pane that
-    vegad or mux did not type is not used: a background task notice also turns a pane `working`.
+  - **End** when either two hours pass without a Slayer capture or human
+    input occurs on a host after the last capture. Each host's vegad keeps
+    the newest input time in `uber/human.json` and publishes it as `human_at`.
+    Sources are explicit UI human events and, on macOS with `api.ui` enabled
+    and a live UI, hardware input anywhere on the desktop. Programmatic
+    focus and pane status are insufficient evidence. See the
+    [desktop input contract](vegad-api.md#macos-desktop-input-vega-105f36).
     There is no explicit idle command.
   - **While not engaged**: `vega uber ask` returns `uber_absent` (the message says `the Uber-UAC is idle
     (...)`), vegad resends no open ask to the claim (New epoch, below) and sends no digest wake (§3). Asks
