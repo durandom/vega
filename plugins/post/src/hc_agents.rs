@@ -1,6 +1,7 @@
 //! Typed mux events, with bounded silence and
 //! polling fallback. Only local terminals enter this host's relay/registry.
 use std::collections::HashMap;
+use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,16 +12,22 @@ use tokio::sync::mpsc::UnboundedSender;
 
 type Panes = HashMap<String, String>;
 
-pub fn spawn(tx: UnboundedSender<Event>) {
+pub fn spawn(tx: UnboundedSender<Event>, resume: SyncSender<()>) {
     thread::spawn(move || {
         while !tx.is_closed() {
-            match stream(&tx) {
+            match stream(&tx, &resume) {
                 Ok(()) => thread::sleep(Duration::from_millis(100)),
                 Err(why) => {
                     let _ = tx.send(Event::HcMode(format!("poll (terminal.list; {why})")));
                     let until = Instant::now() + STREAM_RETRY;
+                    // Sample the first successful fallback inventory per
+                    // retry window, not every three-second poll.
+                    let mut first = true;
                     while !tx.is_closed() && Instant::now() < until {
                         if let Ok(agents) = terminals::hc_list() {
+                            if std::mem::take(&mut first) {
+                                let _ = resume.try_send(());
+                            }
                             terminals::native_parents(&agents);
                             let _ = tx.send(Event::HcSnapshot(statuses(&agents)));
                         }
@@ -44,7 +51,7 @@ fn statuses(agents: &[Value]) -> Panes {
         .collect()
 }
 
-fn stream(tx: &UnboundedSender<Event>) -> Result<(), String> {
+fn stream(tx: &UnboundedSender<Event>, resume: &SyncSender<()>) -> Result<(), String> {
     let mux = vega_herdr::mux::current().map_err(|e| e.message)?;
     let mut events = mux.events().map_err(|e| e.message)?;
     loop {
@@ -63,6 +70,7 @@ fn stream(tx: &UnboundedSender<Event>) -> Result<(), String> {
             let snapshot = matches!(event, Event::HcSnapshot(_));
             let _ = tx.send(event);
             if snapshot {
+                let _ = resume.try_send(());
                 let _ = tx.send(Event::HcMode("stream (hc events.subscribe)".into()));
             }
         }

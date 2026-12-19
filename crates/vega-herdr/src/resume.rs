@@ -1,7 +1,9 @@
 //! In-place resume of agents whose kept hc terminal came back as a shell
-//! after a reboot (docs/design/hc-migration-inventory.md, "Resume after a
+//! after a reboot or core restart (docs/design/hc-migration-inventory.md, "Resume after a
 //! reboot"). hc keeps the terminal (address, name, labels, parent) but never
 //! reruns its command; vega types the harness resume command into the shell.
+mod epoch;
+
 use crate::state::{spawn_records, SpawnRecord};
 use crate::Failure;
 use serde_json::Value;
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 /// Shells whose syntax `command_line` uses (`K=V cmd`, `&&`).
 const SHELLS: &[&str] = &["zsh", "bash", "sh", "dash", "ksh", "fish"];
 
-/// What vegad does with lost agents after a boot (`resume.toml` `mode`).
+/// What vegad does with lost agents after a boot or hc restart (`resume.toml` `mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Off,
@@ -533,7 +535,7 @@ fn epoch_file() -> Option<PathBuf> {
     crate::platform::state_home().map(|d| d.join("vega/resume/epoch"))
 }
 
-/// What one boot pass did.
+/// What one recovery pass did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Pass {
     /// Terminals typed into (auto).
@@ -550,6 +552,7 @@ const RESTORE_GRACE: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 pub struct BootRecovery {
+    epoch: epoch::Epoch,
     first_incomplete: Option<Instant>,
 }
 
@@ -595,11 +598,10 @@ impl BootRecovery {
             return Ok(BootPoll::AlreadyHandled);
         };
         let file = epoch_file();
-        if file
-            .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .is_some_and(|e| e.trim() == epoch)
-        {
+        if self.epoch.observe(epoch, mode, file.as_deref())? {
+            self.first_incomplete = None;
+        }
+        if !self.epoch.pending() {
             return Ok(BootPoll::AlreadyHandled);
         }
         let pass = if mode == Mode::Off {
@@ -612,10 +614,7 @@ impl BootRecovery {
             }
             run_pass(mode, &list, &records)
         };
-        if let Some(f) = file {
-            let _ = f.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(f, &epoch);
-        }
+        self.epoch.finish(file.as_deref());
         self.first_incomplete = None;
         Ok(BootPoll::Finished(pass))
     }
@@ -654,7 +653,7 @@ fn offer(panes: &[String]) {
         host: crate::state::post_host(),
         kind: "resume".into(),
         level: Some("action".into()),
-        title: format!("{} agent(s) lost in the reboot", panes.len()),
+        title: format!("{} agent(s) ready to resume", panes.len()),
         body: format!("resume them in place: {cmd}"),
         cmd: Some(cmd),
         ..Default::default()

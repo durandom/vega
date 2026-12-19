@@ -391,10 +391,21 @@ address, name, labels and parent, but the agent is gone. vega resumes it in plac
    never runs vega or an installed state hook, and has no explicit session argv, remains unrecorded.
    A pi spawn's session is found later: the first file in its session folder started after
    `started_ms` (later files are other pi runs in that cwd, e.g. game sims).
-2. **Detect.** vegad runs one resume pass per boot (epoch: `kern.boottime` / `/proc/stat btime`,
-   done marker `~/.local/state/vega/resume/epoch`). Transport failures retry every 30 s. A successful
-   list can arrive before shell restoration. While local records with sessions are missing or still
-   lack a foreground process, vegad rechecks every 5 s, without sending input or marking the boot.
+2. **Detect.** vegad runs one resume pass per boot (`kern.boottime` or `/proc/stat btime`,
+   done marker `~/.local/state/vega/resume/epoch`) and on a detected hc process restart.
+   The worker checks the pinned `server.status` RPC at startup, on a fresh subscription
+   snapshot and on the first successful list in each 30 s fallback window. Only a different
+   PID or lower uptime on the same permanent core ID signals a restart. The sibling
+   `core.json` records the boot, core ID, PID and sampled uptime. The first valid observation
+   on an already handled boot establishes a baseline without replaying recovery.
+   If a pending restart loses its status, vegad waits. A different permanent core
+   ID cancels that restart. Off mode forgets the baseline and skips status checks.
+
+   Transport failures checking a possible restart or listing terminals retry every 30 s.
+   A successful list can arrive before shell restoration. If a local terminal is absent
+   or lacks a foreground process, vegad rechecks every 5 s without sending input or
+   recording completion. This wait covers local hc records with sessions and pi records
+   with `started_ms` that still need a session ID.
    After 120 s of monotonic time from the first incomplete list it uses the latest successful list,
    since deliberately closed terminals also leave durable records. A complete list ends the wait early.
    An unavailable core never consumes the boot. Mode off skips the wait and all terminal reads.
@@ -409,8 +420,9 @@ address, name, labels and parent, but the agent is gone. vega resumes it in plac
 4. **By hand.** `vega mux reopen <t>...` resumes a kept terminal whose foreground is an idle shell in
    place (same command line); a closed terminal still respawns as before.
 
-Limits: an hc core restart without a reboot is not detected (the pinned hc RPC schema has no core
-start time); use `vega mux reopen`. Only the local core; remote machines' vegad resume their own.
+Only the local core is checked. Each remote machine runs its own recovery. A missing or
+malformed status, a replaced core identity, or a reused PID whose uptime has already
+caught up cannot prove a process restart. Use `vega mux reopen` if needed.
 
 ### 3. Suggested slice order (proteus keeps working after each slice)
 

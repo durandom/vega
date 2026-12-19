@@ -339,4 +339,87 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     );
     assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
     assert_eq!(sends(&root), typed);
+
+    // The existing boot marker predates server.status. Learn a baseline
+    // on upgrade, including after a temporarily unusable status, without
+    // replaying an already handled boot or guessing from shell inventory.
+    let status = root.join("core-status.json");
+    let core = |id: &str, pid: u32, uptime: u64| {
+        fs::write(&status, serde_json::json!({
+            "core":{"id":id,"name":"fixture"}, "version":"0.1.19", "pid":pid, "uptime_ms":uptime,
+            "holders":[], "live":5, "finished":1
+        }).to_string()).unwrap();
+    };
+    fs::write(&status, r#"{"pid":42}"#).unwrap();
+    let mut recovery = BootRecovery::default();
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    core("kept", 42, 8000);
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    let stamp = root.join("state/vega/resume/core.json");
+    let baseline = fs::read(&stamp).unwrap();
+    assert_eq!(sends(&root), typed);
+
+    // The first status call on reconnect can fail even if the event stream
+    // stays healthy. Schedule a retry without requiring another snapshot.
+    std::env::set_var("TEST_STATUS_FAILURE", "1");
+    core("kept", 43, 200);
+    assert!(recovery.poll(Mode::Auto).unwrap_err().is_unavailable());
+    std::env::remove_var("TEST_STATUS_FAILURE");
+    assert_eq!(fs::read(&stamp).unwrap(), baseline);
+    // The core restarted but the OS did not. Neither list failure
+    // nor a partial restore consumes this process change.
+    assert!(recovery.poll(Mode::Auto).is_err());
+    std::env::remove_var("TEST_LIVE_FAILURE");
+    lose_agents(&root, &["t8", "t9", "t10", "t11", "t12"]);
+    let restored = fs::read(&path).unwrap();
+    fs::write(&path, "{}").unwrap();
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::Restoring);
+    assert_eq!(fs::read(&stamp).unwrap(), baseline);
+    assert_eq!(sends(&root), typed);
+    fs::write(&path, restored).unwrap();
+    // A vegad re-exec during restore still sees the previous completed PID.
+    let mut recovery = BootRecovery::default();
+    let BootPoll::Finished(pass) = recovery.poll(Mode::Auto).unwrap() else {
+        panic!("missed core restart")
+    };
+    assert!(pass.failed.is_empty(), "{:?}", pass.failed);
+    assert_eq!(pass.resumed.len(), 5);
+    let once = sends(&root);
+    assert_eq!(once.len(), typed.len() + 5);
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    core("kept", 43, 9000);
+    let mut recovery = BootRecovery::default();
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    assert_eq!(sends(&root), once);
+    // Reused PID with lower uptime is also a new process. A different
+    // permanent identity (state replacement) is not restart evidence.
+    core("kept", 43, 100);
+    assert!(matches!(
+        recovery.poll(Mode::Offer).unwrap(),
+        BootPoll::Finished(_)
+    ));
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    // A replacement while a restart is pending invalidates the old
+    // evidence. Do not send anything if identity becomes unavailable.
+    lose_agents(&root, &["t8", "t9", "t10", "t11", "t12"]);
+    let restored = fs::read(&path).unwrap();
+    fs::write(&path, "{}").unwrap();
+    core("kept", 44, 20);
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::Restoring);
+    fs::write(&path, restored).unwrap();
+    fs::write(&status, "{}").unwrap();
+    assert!(recovery.poll(Mode::Auto).is_err());
+    core("replacement", 45, 10);
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    core("replacement", 0, 0);
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    assert_eq!(sends(&root), once);
+    // While disabled, forget the last observation. Turning recovery on
+    // must not replay restarts from that interval.
+    core("replacement", 46, 15);
+    assert_eq!(recovery.poll(Mode::Off).unwrap(), BootPoll::AlreadyHandled);
+    assert!(!stamp.exists());
+    let mut recovery = BootRecovery::default();
+    assert_eq!(recovery.poll(Mode::Auto).unwrap(), BootPoll::AlreadyHandled);
+    assert_eq!(sends(&root), once);
 }
