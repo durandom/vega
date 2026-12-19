@@ -10,4 +10,14 @@ subscribe again for a fresh snapshot. Calls are sequential; events arriving duri
 a call are queued for `event`. A UI keeps its `ui.register` connection open and
 acknowledges forwarded operations with `ui.event` on that same connection. The CLI
 performs inventory watch reconnects.
+
+The Unix `terminal` module provides live views of local terminals when the
+owner enables `api.ui`. Call `Client::attach` with a `terminal::Attach` on
+a fresh connection. It consumes the client and returns a `terminal::Attachment`.
+Use `receive` for terminal bytes, sizes and close events. Interactive views can
+also call `input` and `resize`. An observer can only watch or detach. Call
+`detach` to end the view without stopping the program. A disconnect ends the
+view, so open a new connection to attach again and never replay input.
+See the [terminal attachment contract](../../docs/design/vegad-api.md#live-terminal-attachment-vega-105f38).
+
 Windows transport is deferred to vega-105f.30.
