@@ -16,7 +16,7 @@ import time
 binary = sys.argv[1]
 unit = sys.argv[2] if len(sys.argv) > 2 else None
 
-def run(command, env, trigger=None):
+def run(command, env, trigger=None, keys=b'q'):
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 140, 0, 0))
     before = termios.tcgetattr(slave)
@@ -32,7 +32,7 @@ def run(command, env, trigger=None):
                 output.extend(os.read(master, 65536))
             plain = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', output).replace(b' ', b'')
             if trigger and not sent and trigger.replace(b' ', b'') in plain:
-                os.write(master, b'q')
+                os.write(master, keys)
                 sent = True
         # Drain terminal restore sequences after process exit.
         while select.select([master], [], [], 0.05)[0]:
@@ -157,3 +157,51 @@ with tempfile.TemporaryDirectory() as root:
     assert not thread.is_alive()
     assert not errors, errors
     listener.close()
+
+    # A separate attachment uses only the API and preserves raw terminal bytes.
+    import base64
+    for observe in (False, True):
+        os.unlink(endpoint)
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(endpoint)
+        listener.listen()
+        received_bytes = bytearray()
+        detached = threading.Event()
+        def attach_peer():
+            try:
+                conn, _ = listener.accept()
+                with conn, conn.makefile('rwb', buffering=0) as stream:
+                    for line in stream:
+                        req = json.loads(line)
+                        method = req['method']
+                        params = req['params']
+                        if method == 'hello':
+                            result = dict(schema=1, version='test', methods=['terminal.attach'])
+                        elif method == 'terminal.attach':
+                            assert params['terminal'] == 't82' and params['observe'] == observe
+                            assert (params['cols'], params['rows']) == (140, 24)
+                            result = dict(sub=7, observe=observe)
+                        elif method == 'terminal.input':
+                            assert not observe
+                            received_bytes.extend(base64.b64decode(params['bytes']))
+                            result = {}
+                        else:
+                            assert method == 'terminal.detach', method
+                            detached.set()
+                            result = {}
+                        stream.write((json.dumps(dict(id=req['id'], result=result)) + '\n').encode())
+                        if method == 'terminal.attach':
+                            data = dict(bytes=base64.b64encode(b'ATTACHED_VIEW').decode())
+                            stream.write((json.dumps(dict(event='terminal.output',sub=7,data=data)) + '\n').encode())
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=attach_peer, daemon=True)
+        thread.start()
+        cmd = [binary, '--attach', 't82'] + (['--observe'] if observe else [])
+        chord = b'\x1b[93;5u' if observe else b'\x1d'
+        output = run(cmd, env, b'ATTACHED_VIEW', b'abc\x1b[A' + chord)
+        assert b'\x1b[=0u' in output and b'\x1b[>4;0m' in output
+        thread.join(timeout=3)
+        assert not thread.is_alive() and not errors and detached.is_set(), errors
+        assert received_bytes == (b'' if observe else b'abc\x1b[A'), received_bytes
+        listener.close()

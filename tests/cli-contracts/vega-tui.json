@@ -5,7 +5,7 @@
         "--help"
       ],
       "status": 0,
-      "stdout": "Small terminal dashboard using only the local vegad API. Unix only.\n\nUsage: vega tui [--host <label>]\n  --host <label>  UI registry label (default: hello.host, else local); local endpoint\n  -h, --help     Show this help\n  -v, -V, --version  Show the build version\n  --skill        Print the agent guide\n\nKeys:\n  Tab, 1–4       Terminals / attention / notes / machines\n  Up/down, j/k   Move selection\n  /              Edit filter; Enter finishes, Esc clears\n  f, Enter       Request API focus on the selected terminal\n  q, Ctrl-C      Quit, including while vegad is unavailable\n\nThe selected terminal ID is shown; attachment is not available in the API.\nOnly toast is advertised. Focus requires another capable registered UI.\nNo notes are marked read or cleared. Own key input is reported as human input.\nNo daemon is started. Lost connections retry with 100 ms to 5 s backoff.\nXDG_RUNTIME_DIR, XDG_STATE_HOME and HOME resolve the socket via vega-api.\n\nExamples:\n  vega tui\n  vega tui --host workstation\n",
+      "stdout": "Terminal dashboard and attachment through the local vegad API. Unix only.\n\nUsage: vega tui [--host <label>]\n       vega tui --attach <terminal> [--observe]\n  --attach <terminal>  View a local terminal through vegad. Ctrl+] detaches.\n  --observe      Read only. No input or resize reaches the terminal.\n  --host <label>  UI registry label (default: hello.host, else local); local endpoint\n  -h, --help     Show this help\n  -v, -V, --version  Show the build version\n  --skill        Print the agent guide\n\nDashboard keys:\n  Tab, 1–4       Terminals / attention / notes / machines\n  Up/down, j/k   Move selection\n  /              Edit filter; Enter finishes, Esc clears\n  f, Enter       Request API focus on the selected terminal\n  q, Ctrl-C      Quit, including while vegad is unavailable\n\nAttach uses the displayed terminal ID and requires api.ui on its local hc host.\nInteractive attachment sends input and resize directly to the live terminal.\nIt exits on disconnect. Use Ctrl+] to leave the program running.\n\nThe dashboard registers for toast, reports its own key input as human input,\nand retries lost connections with 100 ms to 5 s backoff. Focus needs another\ncapable UI. Notes stay unread. Neither mode starts vegad.\nXDG_RUNTIME_DIR, XDG_STATE_HOME and HOME resolve the socket via vega-api.\n\nExamples:\n  vega tui\n  vega tui --host workstation\n  vega tui --attach t7 --observe\n",
       "stderr": ""
     },
     "skill": {
@@ -13,7 +13,7 @@
         "--skill"
       ],
       "status": 0,
-      "stdout": "---\nname: vega-tui\ndescription: Displays terminals, attention, notes and machines through the local vegad API. Use when a human wants a small terminal dashboard without herdr-app.\n---\n\n# vega tui\n\nRun `vega tui` in a Unix terminal. `--host <label>` identifies this UI in the\nregistry (default `hello.host`, or `local` with an older vegad); it does not select a remote endpoint.\nThe TUI connects to the socket resolved by vega-api and never starts vegad.\n\nTab or 1–4 selects terminals, attention, notes or machines. Up/down or j/k moves.\n`/` edits a case-insensitive filter; Enter finishes, Esc clears. `q` or Ctrl-C quits.\nOn the terminals view, `f` or Enter requests `ui.focus` for the selected terminal.\nThis needs another capable UI; an unavailable UI is shown in the status line.\nNo terminal attach method exists yet; the selected terminal ID stays visible.\n\nThe TUI advertises only toast, acknowledges after drawing, and reports its own\nkey input as `ui.event human`. It never advertises focus or placement.\nInventory, attention, notes, health and machines use watches on one connection.\nIf hello.methods lacks a watch, health reads every 5 s and machines every 60 s.\nOffline state clears stale data,\nshows `vegad not reachable`, and retries with 100 ms to 5 s backoff. Quit works offline.\nIt restores the terminal on exit and panic. `--help` lists the keys and options.\n",
+      "stdout": "---\nname: vega-tui\ndescription: Displays terminals, attention, notes and machines through the local vegad API. Use when a human wants a dashboard or a live local terminal.\n---\n\n# vega tui\n\nRun `vega tui` in a Unix terminal. `--host <label>` identifies this UI in the\nregistry (default `hello.host`, or `local` with an older vegad); it does not select a remote endpoint.\nThe TUI connects to the socket resolved by vega-api and never starts vegad.\n\nTab or 1–4 selects terminals, attention, notes or machines. Up/down or j/k moves.\n`/` edits a case-insensitive filter; Enter finishes, Esc clears. `q` or Ctrl-C quits.\nOn the terminals view, `f` or Enter requests `ui.focus` for the selected terminal.\nThis needs another capable UI; an unavailable UI is shown in the status line.\n\nRun `vega tui --attach t7 --observe` for a read-only terminal view on a local\nhc host with api.ui enabled. Omit `--observe` to send keys and resize the live\nterminal. Ctrl+] detaches. This mode exits on disconnect without replaying input.\n\nThe dashboard advertises only toast, acknowledges after drawing, and reports its own\nkey input as `ui.event human`. It never advertises focus or placement.\nInventory, attention, notes, health and machines use watches on one connection.\nIf hello.methods lacks a watch, health reads every 5 s and machines every 60 s.\nOffline state clears stale data,\nshows `vegad not reachable`, and retries with 100 ms to 5 s backoff. Quit works offline.\nIt restores the terminal on exit and panic. `--help` lists the keys and options.\n",
       "stderr": ""
     },
     "version": {
@@ -29,7 +29,7 @@
         "contract-unknown-command"
       ],
       "status": 2,
-      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --help --skill --version\"\nhelp: \"vega tui [--host <label>]\"\n",
+      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --attach --observe --help --skill --version\"\nhelp: \"vega tui [--host <label>] | --attach <terminal> [--observe]\"\n",
       "stderr": ""
     },
     "bad-flag": {
@@ -37,7 +37,7 @@
         "--contract-bad-flag"
       ],
       "status": 2,
-      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --help --skill --version\"\nhelp: \"vega tui [--host <label>]\"\n",
+      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --attach --observe --help --skill --version\"\nhelp: \"vega tui [--host <label>] | --attach <terminal> [--observe]\"\n",
       "stderr": ""
     }
   },
@@ -47,7 +47,7 @@
         "--help"
       ],
       "status": 0,
-      "stdout": "Small terminal dashboard using only the local vegad API. Unix only.\n\nUsage: vega tui [--host <label>]\n  --host <label>  UI registry label (default: hello.host, else local); local endpoint\n  -h, --help     Show this help\n  -v, -V, --version  Show the build version\n  --skill        Print the agent guide\n\nKeys:\n  Tab, 1–4       Terminals / attention / notes / machines\n  Up/down, j/k   Move selection\n  /              Edit filter; Enter finishes, Esc clears\n  f, Enter       Request API focus on the selected terminal\n  q, Ctrl-C      Quit, including while vegad is unavailable\n\nThe selected terminal ID is shown; attachment is not available in the API.\nOnly toast is advertised. Focus requires another capable registered UI.\nNo notes are marked read or cleared. Own key input is reported as human input.\nNo daemon is started. Lost connections retry with 100 ms to 5 s backoff.\nXDG_RUNTIME_DIR, XDG_STATE_HOME and HOME resolve the socket via vega-api.\n\nExamples:\n  vega tui\n  vega tui --host workstation\n",
+      "stdout": "Terminal dashboard and attachment through the local vegad API. Unix only.\n\nUsage: vega tui [--host <label>]\n       vega tui --attach <terminal> [--observe]\n  --attach <terminal>  View a local terminal through vegad. Ctrl+] detaches.\n  --observe      Read only. No input or resize reaches the terminal.\n  --host <label>  UI registry label (default: hello.host, else local); local endpoint\n  -h, --help     Show this help\n  -v, -V, --version  Show the build version\n  --skill        Print the agent guide\n\nDashboard keys:\n  Tab, 1–4       Terminals / attention / notes / machines\n  Up/down, j/k   Move selection\n  /              Edit filter; Enter finishes, Esc clears\n  f, Enter       Request API focus on the selected terminal\n  q, Ctrl-C      Quit, including while vegad is unavailable\n\nAttach uses the displayed terminal ID and requires api.ui on its local hc host.\nInteractive attachment sends input and resize directly to the live terminal.\nIt exits on disconnect. Use Ctrl+] to leave the program running.\n\nThe dashboard registers for toast, reports its own key input as human input,\nand retries lost connections with 100 ms to 5 s backoff. Focus needs another\ncapable UI. Notes stay unread. Neither mode starts vegad.\nXDG_RUNTIME_DIR, XDG_STATE_HOME and HOME resolve the socket via vega-api.\n\nExamples:\n  vega tui\n  vega tui --host workstation\n  vega tui --attach t7 --observe\n",
       "stderr": ""
     },
     "skill": {
@@ -55,7 +55,7 @@
         "--skill"
       ],
       "status": 0,
-      "stdout": "---\nname: vega-tui\ndescription: Displays terminals, attention, notes and machines through the local vegad API. Use when a human wants a small terminal dashboard without herdr-app.\n---\n\n# vega tui\n\nRun `vega tui` in a Unix terminal. `--host <label>` identifies this UI in the\nregistry (default `hello.host`, or `local` with an older vegad); it does not select a remote endpoint.\nThe TUI connects to the socket resolved by vega-api and never starts vegad.\n\nTab or 1–4 selects terminals, attention, notes or machines. Up/down or j/k moves.\n`/` edits a case-insensitive filter; Enter finishes, Esc clears. `q` or Ctrl-C quits.\nOn the terminals view, `f` or Enter requests `ui.focus` for the selected terminal.\nThis needs another capable UI; an unavailable UI is shown in the status line.\nNo terminal attach method exists yet; the selected terminal ID stays visible.\n\nThe TUI advertises only toast, acknowledges after drawing, and reports its own\nkey input as `ui.event human`. It never advertises focus or placement.\nInventory, attention, notes, health and machines use watches on one connection.\nIf hello.methods lacks a watch, health reads every 5 s and machines every 60 s.\nOffline state clears stale data,\nshows `vegad not reachable`, and retries with 100 ms to 5 s backoff. Quit works offline.\nIt restores the terminal on exit and panic. `--help` lists the keys and options.\n",
+      "stdout": "---\nname: vega-tui\ndescription: Displays terminals, attention, notes and machines through the local vegad API. Use when a human wants a dashboard or a live local terminal.\n---\n\n# vega tui\n\nRun `vega tui` in a Unix terminal. `--host <label>` identifies this UI in the\nregistry (default `hello.host`, or `local` with an older vegad); it does not select a remote endpoint.\nThe TUI connects to the socket resolved by vega-api and never starts vegad.\n\nTab or 1–4 selects terminals, attention, notes or machines. Up/down or j/k moves.\n`/` edits a case-insensitive filter; Enter finishes, Esc clears. `q` or Ctrl-C quits.\nOn the terminals view, `f` or Enter requests `ui.focus` for the selected terminal.\nThis needs another capable UI; an unavailable UI is shown in the status line.\n\nRun `vega tui --attach t7 --observe` for a read-only terminal view on a local\nhc host with api.ui enabled. Omit `--observe` to send keys and resize the live\nterminal. Ctrl+] detaches. This mode exits on disconnect without replaying input.\n\nThe dashboard advertises only toast, acknowledges after drawing, and reports its own\nkey input as `ui.event human`. It never advertises focus or placement.\nInventory, attention, notes, health and machines use watches on one connection.\nIf hello.methods lacks a watch, health reads every 5 s and machines every 60 s.\nOffline state clears stale data,\nshows `vegad not reachable`, and retries with 100 ms to 5 s backoff. Quit works offline.\nIt restores the terminal on exit and panic. `--help` lists the keys and options.\n",
       "stderr": ""
     },
     "version": {
@@ -71,7 +71,7 @@
         "contract-unknown-command"
       ],
       "status": 2,
-      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --help --skill --version\"\nhelp: \"vega tui [--host <label>]\"\n",
+      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --attach --observe --help --skill --version\"\nhelp: \"vega tui [--host <label>] | --attach <terminal> [--observe]\"\n",
       "stderr": ""
     },
     "bad-flag": {
@@ -79,7 +79,7 @@
         "--contract-bad-flag"
       ],
       "status": 2,
-      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --help --skill --version\"\nhelp: \"vega tui [--host <label>]\"\n",
+      "stdout": "error: usage\nmessage: \"invalid arguments; valid flags: --host --attach --observe --help --skill --version\"\nhelp: \"vega tui [--host <label>] | --attach <terminal> [--observe]\"\n",
       "stderr": ""
     }
   }

@@ -15,6 +15,11 @@ use tokio_util::codec::{Framed, LinesCodec};
 use vega_api::{ApiError, Health, Hello, Reply, Request, MAX_LINE, METHODS, SCHEMA};
 use vega_herdr::mux::inventory::Published;
 
+mod attachment;
+#[cfg(test)]
+#[path = "api_attachment_test.rs"]
+mod attachment_tests;
+
 const MAX_CLIENTS: usize = 32;
 const CHANGE_GAP: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -465,6 +470,18 @@ async fn serve(stream: UnixStream, state: &State) {
                     "hello" => {
                         hello = true;
                         serde_json::to_value(Hello { version: state.version.clone(), schema: SCHEMA, host: Some(state.host.clone()), methods: METHODS.iter().map(|s| (*s).into()).collect() }).unwrap()
+                    }
+                    "terminal.attach" => {
+                        if registered || watch || !model_watches.is_empty() || !requests.is_empty() {
+                            if !send(&mut io, failure(id, "invalid_request", "terminal attachment needs a dedicated connection", "open a fresh connection and send hello")).await { return; }
+                            continue;
+                        }
+                        attachment::serve(&mut io, &state.host, id, request.params).await;
+                        return;
+                    }
+                    "terminal.input" | "terminal.resize" | "terminal.detach" => {
+                        if !send(&mut io, failure(id, "not_attached", "connection has no terminal", "use terminal.attach on a fresh connection")).await { return; }
+                        continue;
                     }
                     "ui.register" => {
                         match state.uis.register(connection.id, request.params, ui_sender.clone()) {

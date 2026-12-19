@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 343 · 2026-12-19
+
+- feature: `vega tui --attach <terminal> [--observe]` opens a local hc
+  terminal through vegad when api.ui is enabled. Use `--observe` to
+  watch without typing or resizing. Ctrl+] detaches the viewer.
+
 ## 342 · 2026-12-19
 
 - feature: Gate, `vega uac answer` and orchestration can verify a local

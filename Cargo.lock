@@ -3057,6 +3057,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -3405,6 +3406,7 @@ dependencies = [
 name = "vega-api"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "socket2",
@@ -3555,6 +3557,7 @@ dependencies = [
  "sha2 0.10.9",
  "socket2",
  "tempfile",
+ "tokio",
  "toml_edit",
  "url",
  "vega-api",
@@ -3862,6 +3865,7 @@ name = "vega-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "serde_json",
  "tempfile",

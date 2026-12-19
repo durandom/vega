@@ -21,6 +21,10 @@ pub const METHODS: &[&str] = &[
     "notes.read",
     "notes.clear",
     "notes.watch",
+    "terminal.attach",
+    "terminal.input",
+    "terminal.resize",
+    "terminal.detach",
     "ui.want",
     "ui.register",
     "ui.event",
@@ -115,6 +119,8 @@ pub struct Health {
 mod client;
 #[cfg(unix)]
 pub use client::Client;
+#[cfg(unix)]
+pub mod terminal;
 
 #[cfg(test)]
 mod tests {
