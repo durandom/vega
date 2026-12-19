@@ -58,9 +58,18 @@ elif args[0] == 'send':
     with (home/'prompts').open('a') as f: f.write(json.dumps({'pane':p,'args':args,'text':text})+'\n')
     if text.startswith('/config theme='):
         settings = home / '.claude/settings.json'
-        before = settings.read_text()
-        settings.write_text(json.dumps({'theme':'light','hooks':{'Stop':[]}}))
-        (home / ('stale-' + p)).write_text(before)
+        # A stale session knew a removed Stop hook. Claude Code 2.1.323+
+        # merges only the changed theme into the latest on-disk settings.
+        stale = {'hooks':{'Stop':[]},'theme':'dark'}
+        stale['theme'] = text.split('=',1)[1]
+        disk = json.loads(settings.read_text())
+        before = disk.get('theme', '')
+        disk['theme'] = stale['theme']
+        # A separate edit during each pane's write must survive the batch.
+        disk.setdefault('edits',[]).append(p)
+        with settings.with_suffix('.tmp').open('w') as stream: json.dump(disk,stream)
+        settings.with_suffix('.tmp').replace(settings)
+        (home / ('merged-' + p)).write_text(before)
     # The text landed but hc's post-send observation missed its deadline.
     if text.startswith('/config theme=') and fail.exists():
         fail.unlink()

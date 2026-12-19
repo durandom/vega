@@ -49,6 +49,10 @@ After a successful full registry reconciliation, vegad publishes private
 hosts and puck are excluded. This list has no effect on broker permissions or
 the separately configured backup streams.
 
+For [live Claude theme changes](../../docs/design/theme.md#vegad), vegad
+relies on Claude Code 2.1.323 or later to merge the theme into current settings.
+Set `live_claude = false` in `theme.toml` when older sessions are still running.
+
 Daemon hc calls have deadlines; timeouts are logged
 and pointer mail remains pending for retry. Event-stream silence triggers a fresh
 snapshot after 30 seconds. See [docs/design/vegad.md](../../docs/design/vegad.md).

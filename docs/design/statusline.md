@@ -330,9 +330,10 @@ Group: `statusline` = `claude.statusline agy.statusline pi.statusline codex.stat
      Leaves every other key (`permissions`, `hooks`, `enabledPlugins`, `outputStyle`, `theme`) untouched.
    - Records redacted `/statusLine` write evidence in `$XDG_STATE_HOME/vega/config-evidence.json` and refreshes
      `~/.claude/settings.json.vega-bak` on change.
-   - Note: running Claude Code sessions can overwrite external `settings.json` edits on exit (vega-lhc.241);
-     apply when sessions are idle or re-apply on `vega deploy`, and restart existing sessions to pick up the new
-     command.
+   - Restart existing sessions to pick up the new command. Older Claude Code
+     sessions can undo external `settings.json` edits on a later `/config` save
+     (vega-lhc.241). Upgrade to [2.1.323 or newer](theme.md#risks) and reapply
+     if an older session removed the setting.
 
 2. **`agy.statusline` (`~/.gemini/antigravity-cli/settings.json`)**
    - Skips when `~/.gemini/antigravity-cli` does not exist. Refuses when chezmoi manages the target.

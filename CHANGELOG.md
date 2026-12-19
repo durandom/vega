@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 348 · 2026-12-19
+
+- migration: Live Claude theme changes rely on the settings fix in Claude
+  Code 2.1.323. Restart older sessions with an updated client or set
+  `live_claude = false` in `theme.toml`. Vegad no longer writes an old settings
+  snapshot over edits made while a live command runs.
+
 ## 347 · 2026-12-19
 
 - feature: `vega deploy apply` copies the deploying host's `[symbols]` table
