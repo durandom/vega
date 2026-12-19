@@ -90,6 +90,13 @@ vegad startup does not start an hc core or alter an existing core LaunchAgent.
 2026-11-07). Do not install a competing hc login job; the operator removes the
 experimental `dev.vega.hc-core` job on ganymede separately.
 
+### Host symbol
+
+On the deploying host, add the new host name and glyph to `[symbols.hosts]`
+in `~/.config/vega/theme.toml`. Set its colour in `[symbols.host_colors]` if
+desired. `vega deploy apply` carries [those symbols](theme-symbols.md) to
+the selected targets. Check the host label on the next vegad sidebar refresh.
+
 ### Remote-only hosts
 
 Run `vega post relay install` once on each host. It pins `vegad.env` and installs

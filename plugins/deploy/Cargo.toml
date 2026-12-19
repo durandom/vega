@@ -11,9 +11,10 @@ vega-herdr = { path = "../../crates/vega-herdr" }
 vega-build = { path = "../../crates/vega-build" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
+toml_edit = "0.25"
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
 vega-plugin = { path = "../../crates/vega-plugin" }
 
 [build-dependencies]

@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 347 · 2026-12-19
+
+- feature: `vega deploy apply` copies the deploying host's `[symbols]` table
+  when present. It replaces that section on the target and keeps other theme
+  settings local. Vegad picks up changes after its two-second cache expires.
+
 ## 346 · 2026-12-19
 
 - migration: After upgrading vega, run `vega config apply herdr-app.vega-services`

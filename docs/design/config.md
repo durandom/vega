@@ -483,6 +483,10 @@ to deploy, onboarding and explicit config apply.
   `vega config apply` instead of `vega skills lib sync`; its `config`
   column is the apply's `summary:` line. Neither fails the deploy.
 
+- Between copying overrides and applying config, deploy merges the
+  deploying host’s [theme symbols](theme-symbols.md#deployment) if present.
+  A merge failure stops deployment for that target.
+
 ## Cut-over per host
 
 Order per host; the UAC drives it, the dotfiles UAC removes the chezmoi sources.

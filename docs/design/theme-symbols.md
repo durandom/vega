@@ -39,6 +39,21 @@ vega = "#d9465f"            # the colour of a browser session that project owns 
   file that is no TOML. vegad logs them once per change.
 - Readers re-read the file at most every 2 s; vegad on its next label refresh. No restart.
 
+## Deployment
+
+When `vega deploy apply` finds a local `[symbols]` table, the target replaces
+its whole symbols table after installation. A host removed from the map
+therefore loses its custom glyph. Only the table's values travel. Mode,
+headless settings, tools and other host preferences stay local. The receiver
+preserves the permissions of a regular file and publishes the change atomically.
+Vegad uses a two-second cache. The first label refresh after expiry sees the
+new symbols without restarting.
+
+A missing source file or section leaves the target unchanged. Invalid source
+symbols stop deployment before installation. An unreadable or malformed
+target file, a symlink or a write failure reports a failed deploy after
+installation and keeps the original file. Correct the file before retrying.
+
 ## Topics
 
 `vega_herdr::theme::TOPICS`, in this order. Nerd codepoints are checked against nerd-fonts'

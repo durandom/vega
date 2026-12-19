@@ -1,4 +1,6 @@
 //! Execute the real CLI and SSH script with isolated local Git repositories.
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,7 @@ exec /bin/sh -s
                 r#"#!/bin/sh
 case "$*" in
   --version) echo fixture ;;
+  'deploy __symbols') exec "$FIXTURE_DEPLOY" __symbols ;;
   'config apply') echo config >> "$HOME/actions"; echo 'evidence[1]{unit,event}:'; echo '  claude.settings,"deploy unchanged"'; echo 'summary: fixture config'; exit "${CONFIG_EXIT:-0}" ;;
   'post relay status')
     if [ -f "$HOME/started" ]; then echo 'vegad: running, binary current'
@@ -184,6 +187,7 @@ ln -sf "$FIXTURE_BIN/vega" "$HOME/.local/bin/vega"
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("FIXTURE_BIN", &self.bin)
+            .env("FIXTURE_DEPLOY", env!("CARGO_BIN_EXE_vega-deploy"))
             .env("CONFIG_EXIT", "0")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
         cmd
@@ -318,6 +322,61 @@ fn missing_remote_branch_fails_before_install() {
     let before = f.actions();
     assert_eq!(f.apply(Some("missing"), false).status.code(), Some(1));
     assert_eq!(f.actions(), before);
+}
+
+#[test]
+fn deploy_replaces_only_shared_theme_symbols() {
+    let f = Fixture::new();
+    let src = f.home.join("deployer-config/vega/theme.toml");
+    let dst = f.home.join(".config/vega/theme.toml");
+    for path in [&src, &dst] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    fs::write(&src, "mode = 'auto'\nheadless = true\n# only here\n[symbols.hosts]\nlane = '◉'\n[symbols.host_colors]\nlane = '#00ff00'\n").unwrap();
+    let local = "mode = 'dark' # owned here\nheadless = false\ntools = ['codex']\n";
+    fs::write(
+        &dst,
+        format!("{local}[symbols.hosts]\nold = 'X'\n[other]\nlabel = 'local'\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&dst, fs::Permissions::from_mode(0o600)).unwrap();
+    f.success(None);
+    let result = fs::read_to_string(&dst).unwrap();
+    assert!(
+        result.contains(local) && !result.contains("only here"),
+        "{result}"
+    );
+    assert!(result.contains("label = 'local'"), "{result}");
+    let sym = vega_herdr::theme::parse(&result);
+    assert!(sym.errors.is_empty(), "{:?}", sym.errors);
+    assert_eq!(sym.host_label("lane"), "◉");
+    assert_eq!(sym.host_label("old"), "old");
+    assert_eq!(
+        sym.host_color("lane"),
+        vega_herdr::theme::Rgb::parse("#00ff00")
+    );
+    assert_eq!(
+        fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::write(&src, "mode = 'auto'\n").unwrap();
+    f.success(None);
+    assert_eq!(fs::read_to_string(&dst).unwrap(), result);
+    fs::write(&src, "[symbols.hosts]\nlane = 7\n").unwrap();
+    let out = f.apply(None, false);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("theme_read"));
+    assert_eq!(fs::read_to_string(&dst).unwrap(), result);
+    fs::write(&src, "[symbols.hosts]\nlane = 'L'\n").unwrap();
+    fs::write(&dst, "[malformed").unwrap();
+    let out = f.apply(None, false);
+    assert!(!out.status.success());
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        report.contains("theme_write") && report.contains("invalid target theme.toml"),
+        "{report}"
+    );
+    assert_eq!(fs::read_to_string(&dst).unwrap(), "[malformed");
 }
 
 #[test]
