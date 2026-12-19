@@ -6,9 +6,11 @@ Host-local metadata for listening TCP services. `register --port <port> --title
 
 This dedicated plugin owns service registration, independent of terminal lifecycle
 or config deployment. Its Rust entry point embeds the self-contained Python 3
-backend in [helper.py](../../config/herdr-app/mods/vega-services/helper.py), also
-used by the Services panel on each scanned machine. The CLI does not need an
-installed panel. It requires `ps` and `ss` (Linux) or `lsof` (macOS).
+backend in [helper.py](helper.py). The backend requires `ps` and `ss` (Linux)
+or `lsof` (macOS). The CLI works independently of the Services panel.
+`vega config` deploys a copy in the `herdr-app.vega-services` unit.
+The existing override at `herdr-app/mods/vega-services/helper.py` still
+applies only to the panel.
 
 Entries are atomic JSON files keyed by port under `$XDG_STATE_HOME/vega/services`
 (default `~/.local/state/vega/services`). A lock serializes mutations and pruning.

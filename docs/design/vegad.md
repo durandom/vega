@@ -643,11 +643,15 @@ Lessons from orca (repos/orca/skill-guides/orchestration*, src/shared/orchestrat
   not add attention wakes. Explicit holds suppress all attention wakes in either mode.
 - **Provider aborts** (vega-lhc.58, `plugins/post/src/quota.rs`). A turn that ends on a rate limit,
   overload or used-up quota looks like `silent`, but the next step differs. When vegad confirms a
-  silent child on its machine, it reads the agent's session log (vega-transcript): an error as the
-  log's last entry is the abort; without a log or an error there (Codex does not log its usage
-  limit), the last lines above the input box. Transient (overloaded, `529`, rate limited, at
-  capacity, `429 Too Many Requests`): retry soon. Exhausted (usage/plan limit, `quota exceeded`,
-  out of credits, a reset duration next to a 424/429): wait for the reset. The reset comes from
+  silent child on its machine, it reads the visible screen through `Mux::read`.
+  Only the last eight nonempty content lines above the input box (or the screen
+  tail if no box is visible) are classified. No app needs to be open. A session
+  error can predate the current turn, and some limit messages appear only on
+  screen. Without screen evidence the relay records no provider abort.
+  Retry transient errors (overloaded, `529`, rate limited, at capacity,
+  `429 Too Many Requests`) soon. For an exhausted quota (usage or plan limit,
+  `quota exceeded`, out of credits, a reset duration next to a 424/429),
+  wait for the reset. The reset comes from
   the text (`resets in 2h33m`, `try again at <clock>`, `resets 3pm (Europe/Berlin)`, Claude's
   `|<unix>`) as a local clock, else from token-burn's binding window (`… (token-burn)`; pi's
   provider is guessed from the error). Ordinary failures (5xx, gateway, context too long, login)

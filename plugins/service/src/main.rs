@@ -2,7 +2,7 @@ use std::{env, os::unix::process::CommandExt, process::Command, process::ExitCod
 
 const GUIDE: &str = include_str!("../SKILL.md");
 // One self-contained backend travels both with this binary and panel scans over hc.
-const BACKEND: &str = include_str!("../../../config/herdr-app/mods/vega-services/helper.py");
+const BACKEND: &str = include_str!("../helper.py");
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();

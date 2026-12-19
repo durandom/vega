@@ -669,6 +669,11 @@ button in vega-tabs only hides and shows that column. Apply its new `herdr-app.v
 the layout; no shipped layout or mod is edited in place. The original small
 implementation and prior-art licenses are documented in its UPSTREAM.md.
 
+The service plugin owns `plugins/service/helper.py`. The config unit ships
+that backend as `mods/vega-services/helper.py` in the checked mod folder.
+The panel keeps its existing local source override. The CLI embeds the
+plugin copy directly and requires no app installation.
+
 A "Browsers" group (vega-nic.19) joins the panel from one local
 `vega browser ls --json` per refresh (first show and manual Refresh, no timer):
 sessions with their colour dot, owner pane/project, headed/headless, age and

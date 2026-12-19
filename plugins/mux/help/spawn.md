@@ -1,8 +1,9 @@
-Spawn opens a tab in the caller's herdr-app space, keeps the native parent link,
-and uses --outlive-parent. --worktree uses wt and, with a local app, a new app space, opened
-in the background: the space shown before is selected again (a warning on stderr when that fails). Explicit --at split
-or --at workspace is refused. Without a local app binary, socket or window,
-worktree agents start as tabs in the caller's space with cwd set to the worktree.
+On hc, spawn keeps the native parent link and uses --outlive-parent. It works
+without a window. With a local UI, the default placement is a tab in the caller's
+space. --worktree uses wt to create or reuse the checkout. With local herdr-app
+placement it requests a background space, warning if restoring the prior selection
+fails. Without an app binary, socket or window the agent uses the worktree cwd
+without a new space. Explicit --at split or --at workspace is refused.
 Remote --machine worktrees run wt on the target. Headed remote children get their own tab
 in a target-machine space matched by exact folder, or a new space, using focus:false.
 Mux finds a window with herdr-app ls locally, then on saved hc hosts via direct

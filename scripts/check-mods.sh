@@ -32,6 +32,8 @@ for mod in "$mods"/*; do
     if [ "$mod" = "$staged/vega" ]; then
         cp "$mods/vega-sidebar/project-window.js" "$mod/" || exit 1
         cp "$mods/vega-window-tabs/console.js" "$mod/" || exit 1
+    elif [ "$mod" = "$staged/vega-services" ]; then
+        cp "$root/plugins/service/helper.py" "$mod/" || exit 1
     fi
     herdr-app check "$mod" || status=$?
     cleanup || exit 1
