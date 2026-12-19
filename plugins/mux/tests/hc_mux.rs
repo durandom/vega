@@ -1025,6 +1025,266 @@ fn close_receipt_lists_and_restores_the_original_linked_worktree() {
     assert_eq!(f.calls().iter().filter(|v| v[0] == "run").count(), 2);
 }
 
+fn unrecorded_terminal(f: &Fixture, kind: &str, cwd: &Path) -> Value {
+    serde_json::json!({"t8":{
+        "address":"t8","state":"live","name":"worker","keep":true,"cwd":cwd,
+        "argv":[kind,"--model","chosen","--","old brief","--model","in-prompt"],"labels":{"vega.kind":kind,"vega.mode":"headless"},
+        "screen":"exact","created_ms":0,"cols":80,"rows":24,"pid":std::process::id(),
+        "foreground":{"argv":["-zsh"],"name":"zsh","pid":std::process::id(),"cwd":f.root()},
+        "status":{"state":"idle"},"turn":0
+    }})
+}
+
+#[test]
+fn import_validates_the_original_launch_and_session_before_an_explicit_reopen() {
+    for kind in ["codex", "claude", "pi"] {
+        let f = Fixture::new();
+        let dir = f.root().join("project");
+        fs::create_dir(&dir).unwrap();
+        let cwd = dir.to_str().unwrap();
+        let mut launch = unrecorded_terminal(&f, kind, &dir);
+        if kind == "pi" {
+            launch["t8"]["labels"] = serde_json::json!({});
+            let parents = f.root().join("state/vega/parents");
+            fs::create_dir_all(&parents).unwrap();
+            fs::write(
+                parents.join("local_hc-7438"),
+                r#"{"name":"worker","parent":"t7","host":"test"}"#,
+            )
+            .unwrap();
+        }
+        fs::write(f.root().join("terminals.json"), launch.to_string()).unwrap();
+        let (log, header, flag) = match kind {
+            "codex" => (
+                f.root()
+                    .join(".codex/sessions/2026/12/14/rollout-2026-12-14-session-8.jsonl"),
+                serde_json::json!({"type":"session_meta","payload":{"id":"session-8","cwd":cwd}}),
+                "resume",
+            ),
+            "claude" => (
+                f.root()
+                    .join(".claude/projects")
+                    .join(vega_transcript::claude_slug(cwd))
+                    .join("session-8.jsonl"),
+                serde_json::json!({"type":"user","sessionId":"session-8","cwd":cwd}),
+                "--resume",
+            ),
+            _ => (
+                f.root()
+                    .join(".pi/agent/sessions")
+                    .join(format!(
+                        "--{}--",
+                        cwd.trim_start_matches('/').replace('/', "-")
+                    ))
+                    .join("x_session-8.jsonl"),
+                serde_json::json!({"type":"session","id":"session-8","cwd":cwd}),
+                "--session",
+            ),
+        };
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let contents = if kind == "claude" {
+            format!("{{\"type\":\"file-history-snapshot\"}}\n{header}\n")
+        } else {
+            header.to_string()
+        };
+        fs::write(log, contents).unwrap();
+        let args = [
+            "import",
+            "t8",
+            "--kind",
+            kind,
+            "--cwd",
+            cwd,
+            "--session",
+            "session-8",
+        ];
+        let out = f.run(&args);
+        assert!(out.contains("vega mux reopen t8"), "{out}");
+        assert!(!f.calls().iter().any(|c| c[0] == "send" || c[0] == "run"));
+        let path = f.root().join("state/vega/spawns/local_hc-7438");
+        let text = fs::read_to_string(&path).unwrap();
+        let r: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(r["session"], "session-8");
+        assert_eq!(r["kind"], kind);
+        assert_eq!(r["name"], "worker");
+        assert_eq!(r["cwd"], cwd);
+        assert!(!text.contains("old brief") && !text.contains("in-prompt"));
+        assert_eq!(r["mode"], "headless");
+        assert!(
+            !f.cmd()
+                .env("HC_TERMINAL_ID", "t8")
+                .env("CODEX_THREAD_ID", "wrong-current-session")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "must not overwrite"
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+        f.run(&["reopen", "t8"]);
+        let calls = f.calls();
+        let line = calls.iter().find(|c| c[0] == "send").unwrap()[2]
+            .as_str()
+            .unwrap();
+        assert!(
+            line.contains("--model chosen") && line.ends_with(&format!("{flag} session-8")),
+            "{line}"
+        );
+        assert!(!line.contains("old brief"));
+    }
+}
+
+#[test]
+fn import_of_a_finished_launch_resumes_only_the_exact_session_in_a_new_tab() {
+    let f = Fixture::new();
+    let alias = f.root().join("linked path");
+    let dir = f.root().join("project");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let mut launch = unrecorded_terminal(&f, "codex", &dir);
+    let t = &mut launch["t8"];
+    t["state"] = "finished".into();
+    t["labels"] = serde_json::json!({});
+    t["argv"] = serde_json::json!([
+        "/usr/bin/codex",
+        "--model",
+        "chosen",
+        "resume",
+        "the-session"
+    ]);
+    for key in ["foreground", "pid", "status"] {
+        t.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(f.root().join("terminals.json"), launch.to_string()).unwrap();
+    fs::write(f.root().join("counter"), "8").unwrap();
+    let logs = f.root().join(".codex/sessions/2026/12/14");
+    fs::create_dir_all(&logs).unwrap();
+    for id in ["the-session", "unrelated"] {
+        let header = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":dir}});
+        fs::write(
+            logs.join(format!("rollout-2026-12-14-{id}.jsonl")),
+            header.to_string(),
+        )
+        .unwrap();
+    }
+    let args = [
+        "import",
+        "hc:t8",
+        "--kind",
+        "codex",
+        "--cwd",
+        alias.to_str().unwrap(),
+        "--session",
+        "the-session",
+    ];
+    let mut wrong = args;
+    wrong[7] = "unrelated";
+    let refused = f.cmd().args(wrong).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("import_mismatch"));
+    f.run(&args);
+    assert!(!f.calls().iter().any(|c| c[0] == "send" || c[0] == "run"));
+    f.run(&["reopen", "t8"]);
+    let calls = f.calls();
+    let runs = calls.iter().filter(|c| c[0] == "run").collect::<Vec<_>>();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0][1]["cwd"], alias.to_str().unwrap());
+    assert_eq!(runs[0][1]["labels"]["vega.mode"], "headed");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(f.root().join("terminals.json")).unwrap()).unwrap();
+    assert_eq!(saved["t9"]["name"], "worker");
+    assert_eq!(saved["t9"]["state"], "live");
+    let argv = runs[0][1]["argv"].as_array().unwrap();
+    assert!(argv.ends_with(&["resume".into(), "the-session".into()]));
+    assert_eq!(argv.iter().filter(|v| *v == "resume").count(), 1);
+}
+
+#[test]
+fn import_refuses_missing_or_conflicting_evidence_without_launching() {
+    let f = Fixture::new();
+    let dir = f.root().join("project");
+    fs::create_dir(&dir).unwrap();
+    let cwd = dir.to_str().unwrap();
+    let terminal = unrecorded_terminal(&f, "codex", &dir);
+    let path = f.root().join("terminals.json");
+    fs::write(&path, terminal.to_string()).unwrap();
+    let log = f
+        .root()
+        .join(".codex/sessions/2026/12/14/rollout-2026-12-14-session-8.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let refuse = |pane: &str, id: &str| {
+        let out = f
+            .cmd()
+            .args([
+                "import",
+                pane,
+                "--kind",
+                "codex",
+                "--cwd",
+                cwd,
+                "--session",
+                id,
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!f.root().join("state/vega/spawns/local_hc-7438").exists());
+    };
+    refuse("t8", "session-8");
+    fs::write(&log, "{not a log}").unwrap();
+    refuse("t8", "session-8");
+    for (id, folder) in [
+        ("other", cwd),
+        ("session-8", f.root().to_str().unwrap()),
+        ("session-8", cwd),
+    ] {
+        fs::write(
+            &log,
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":folder}}).to_string(),
+        )
+        .unwrap();
+        if id == "other" || folder != cwd {
+            refuse("t8", "session-8");
+        }
+    }
+    refuse("t8", "");
+    refuse("t8", log.to_str().unwrap());
+    refuse("t8", "another-session");
+    refuse("other/t8", "session-8");
+    for (key, value) in [
+        ("argv", serde_json::json!([])),
+        ("argv", serde_json::json!(["claude"])),
+        ("argv", serde_json::json!(["codex", "resume", "other"])),
+        ("argv", serde_json::json!(["codex", "-rother"])),
+        ("cwd", serde_json::json!(f.root())),
+        ("argv", serde_json::json!(["codex", "-C/other"])),
+        ("argv", serde_json::json!(["codex", "resume", "--last"])),
+        (
+            "foreground",
+            serde_json::json!({"argv":["/usr/bin/codex","resume","another"],"name":"codex","pid":88}),
+        ),
+        (
+            "foreground",
+            serde_json::json!({"argv":["claude"],"name":"claude","pid":89}),
+        ),
+        (
+            "foreground",
+            serde_json::json!({"argv":[],"name":"claude","pid":89}),
+        ),
+        ("labels", serde_json::json!({"vega.kind":"pi"})),
+    ] {
+        let mut bad = terminal.clone();
+        bad["t8"][key] = value;
+        fs::write(&path, bad.to_string()).unwrap();
+        refuse("t8", "session-8");
+    }
+    assert!(!f
+        .calls()
+        .iter()
+        .any(|c| c[0] == "send" || c[0] == "keys" || c[0] == "run"));
+}
+
 #[test]
 fn hook_session_refresh_preserves_spawn_policy_and_ignores_session_end() {
     use std::io::Write;

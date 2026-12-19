@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 339 · 2026-12-19
+
+- feature: `vega mux import` saves a missing local hc spawn record after
+  checking the original launch against an explicit session and its local log.
+  Use `vega mux reopen` separately to resume that session.
+
 ## 338 · 2026-12-19
 
 - feature: `vega mux close` prints a recovery receipt for recorded local hc

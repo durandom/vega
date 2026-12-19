@@ -50,7 +50,7 @@ that hc address directly and its reply footer names the sender's registry host.
 valid age, or `unknown` without metadata. Unknown does not prove an empty inbox;
 inspect `vega post log --pane <pane>` on the owning host for broker read status.
 
-Commands: `vega mux`, `show`, `transcript`, `send`, `dialog`, `answer`, `spawn`, `close`, `closed`, `reopen`, and for the Slayer `next`
+Commands: `vega mux`, `show`, `transcript`, `send`, `dialog`, `answer`, `spawn`, `close`, `closed`, `reopen`, `import`, and for the Slayer `next`
 (the agent that has waited longest, on any host). There is no default vega key binding for `next`;
 targets focus through `herdr-app do agent.focus`.
 
@@ -109,6 +109,11 @@ unrecoverable directories, running names and unsupported kinds return structured
 Reopen is local only and preserves extra harness args, but does not store or replay
 explicit `--env` values. `spawn --resume <pane>` still means deliver a saved brief
 to an existing pane after the user has answered its startup dialog.
+
+For a pre-record terminal, run `vega mux import <pane> --kind <kind> --cwd <path>
+--session <id>` on its hc host. This requires a retained direct launch and a
+matching local session log. Import never overwrites a spawn record or starts a
+new process in the pane. Use `reopen` separately to resume the verified session.
 
 Local spawns forward the caller's `SSH_AUTH_SOCK` when set, including worktrees.
 Remote spawns (`--machine`) use the target's login environment and never forward
