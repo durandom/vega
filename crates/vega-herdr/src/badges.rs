@@ -407,20 +407,25 @@ mod tests {
         assert_eq!(decision_count("oops"), None);
     }
 
+    fn isolated(name: &str) -> bool {
+        if std::env::var("VEGA_BADGE_TEST_CHILD").as_deref() == Ok(name) {
+            return true;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("badges::tests::{name}")])
+            .env("VEGA_BADGE_TEST_CHILD", name)
+            .env("XDG_STATE_HOME", dir.path())
+            .env("LOCALAPPDATA", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        false
+    }
+
     #[test]
     fn decision_texts_survive_failure_and_clear_on_empty_success() {
-        if std::env::var_os("VEGA_BADGE_TEST_CHILD").is_none() {
-            let dir = tempfile::tempdir().unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "badges::tests::decision_texts_survive_failure_and_clear_on_empty_success",
-                ])
-                .env("VEGA_BADGE_TEST_CHILD", "1")
-                .env("XDG_STATE_HOME", dir.path())
-                .status()
-                .unwrap();
-            assert!(status.success());
+        if !isolated("decision_texts_survive_failure_and_clear_on_empty_success") {
             return;
         }
         let key = "test-project";
@@ -461,6 +466,9 @@ mod tests {
 
     #[test]
     fn waiting_panes_round_trip() {
+        if !isolated("waiting_panes_round_trip") {
+            return;
+        }
         let w = Waiting {
             pane: "w3V:p2".into(),
             uac: false,
@@ -468,10 +476,28 @@ mod tests {
             attention: "asking".into(),
             title: "asks: tabs?".into(),
         };
-        let body = json!({"notes": 0, "decisions": 0, "waiting": 1, "at": 5,
-            "waiting_panes": [{"pane": w.pane, "name": w.name, "attention": w.attention, "title": w.title}, {"name": "no pane"}]});
+        let lead = Waiting {
+            pane: "t2".into(),
+            uac: true,
+            name: "lead".into(),
+            ..w.clone()
+        };
+        let waiting = [w, lead];
+        let b = Badges {
+            waiting: 2,
+            ..Default::default()
+        };
+        let key = "test-project";
+        save_decisions(key, &b, &waiting, Some(&[]), 5);
+        let mut body: Value =
+            serde_json::from_slice(&std::fs::read(file(key).unwrap()).unwrap()).unwrap();
+        let rows = body["waiting_panes"].as_array_mut().unwrap();
+        assert!(rows[0].get("uac").is_none());
+        assert_eq!(rows[1]["uac"], true);
+        assert_eq!(load(key, 5), Some((b, waiting.to_vec())));
+        rows.push(json!({"name":"no pane"}));
         let (b, got) = parse(&body.to_string(), 5).unwrap();
-        assert_eq!(b.waiting, 1);
-        assert_eq!(got, vec![w]);
+        assert_eq!(b.waiting, 2);
+        assert_eq!(got, waiting);
     }
 }
