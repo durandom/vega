@@ -1333,7 +1333,7 @@ fn answer_here(id: &str, text: &str) -> Result<(), Failure> {
         .id
         .to_string();
     let me = vega_herdr::mux::current()
-        .and_then(|mux| mux.own())
+        .and_then(|mux| mux.agent_caller())
         .map(|t| t.map(|id| id.record_address()).unwrap_or_default())
         .unwrap_or_default();
     let reg = thread::spawn(|| vega_registry::read_blocking_cli(Duration::from_secs(4)));

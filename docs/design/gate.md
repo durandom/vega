@@ -186,14 +186,20 @@ The shim calls it (and an agent may, to review before handing work back). Steps:
 
 ### Terminal backends during the hc migration
 
-`own_terminal()` verifies the author's process ancestry and chooses herdr or hc; a TUI pane takes
-precedence over an enclosing hc terminal. TUI reviewers still use `vega mux spawn`. An hc author
-starts a reviewer through a schema-validated `terminal.run` RPC over `hc connect`, with
+The hc adapter verifies `HC_TERMINAL_ID` against the author's process ancestry.
+With that variable missing, an agent session hint, hc context or a core ancestor
+triggers a search for the nearest live local terminal in the process tree.
+This includes the unique toolbox client. A tie, stale explicit ID or failed
+recheck is an identity error. The same lookup identifies the author's harness
+for reviewer selection. A reviewer still needs its explicit, verified ID to
+record a verdict.
+
+An hc author starts a reviewer through a schema-validated `terminal.run` RPC over `hc connect`, with
 `wait: false`, `no_parent: true`, `outlive_parent: true`, name `gate-<review id>`, cwd `<clone>`,
 and labels `vega.role=gate-reviewer` / `vega.review=<review id>`, inheriting the author's
 `herdr.space` label. The program argv begins `env VEGA_GATE_ROLE=reviewer <kind>` and includes the shared
-harness defaults and model arguments. Both paths use `vega-herdr::launch` for defaults and existing
-repo trust propagation; no trust dialog is answered automatically.
+harness defaults and model arguments. Gate uses `vega-herdr::launch` for defaults and existing
+repo trust propagation. No trust dialog is answered automatically.
 
 Review state stores `backend`; old files default to `herdr`. hc state filenames use the lossless
 `hc-<hex address>` token. Liveness and status come from `terminal.get` RPC: `state=live`, `status.state`, `turn`
@@ -294,7 +300,7 @@ closed bead with `verdict=pass`. Only a pass lets the push through; `fail` beads
 | Case | Behaviour |
 |---|---|
 | No capacity / no candidate left after the author exclusion | fail open: push proceeds, stderr line, bead `no-reviewer` (visible in `vega gate log`) |
-| No terminal (neither `HERDR_PANE_ID` nor `HC_TERMINAL_ID`) | fail open: push proceeds, stderr `vega gate: no terminal, push not reviewed, recorded as <bead>`, a closed bead per segment with verdict `unreviewed`. No headless fallback |
+| No terminal (no explicit ID and no matching hc terminal) | fail open: push proceeds, stderr `vega gate: no terminal, push not reviewed, recorded as <bead>`, a closed bead per segment with verdict `unreviewed`. No headless fallback |
 | Stale terminal context or unavailable terminal backend | identity error, not absence; `gate start` reports the error, and the git shim follows its own-error fail-open rule |
 | Spawn brings up no pane (binary missing, startup timeout) | the next candidate tries (section 4, step 5); none left: the push fails with every spawn's cause and records one `abandoned` bead per segment |
 | TUI spawn stops at a dialog (trust, login) | the push fails once with `vega mux spawn --resume <pane>`; the bead stays `running` until the timeout |

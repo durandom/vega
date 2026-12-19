@@ -412,16 +412,19 @@ pub(crate) fn reaches_via_container(pids: &[u32]) -> bool {
         return false;
     };
     let lineage = ancestors(&table, std::process::id());
+    container_client(&table, &lineage).is_some_and(|client| {
+        reaches(client, pids, |pid| {
+            table.iter().find(|(p, _)| *p == pid).map(|&(_, pp)| pp)
+        })
+    })
+}
+
+/// The same unique toolbox client is required with or without an ID hint.
+fn container_client(table: &[(u32, u32)], lineage: &[u32]) -> Option<u32> {
     let names = comm_names(lineage.iter());
-    let Some(conmon) = names.iter().find(|(_, n)| n == "conmon").map(|(p, _)| *p) else {
-        return false;
-    };
-    let (Some(container), Some(conmon_start)) = (
-        proc_cmdline(conmon).and_then(|a| conmon_container(&a)),
-        proc_start(conmon),
-    ) else {
-        return false;
-    };
+    let conmon = names.iter().find(|(_, n)| n == "conmon").map(|(p, _)| *p)?;
+    let container = proc_cmdline(conmon).and_then(|a| conmon_container(&a))?;
+    let conmon_start = proc_start(conmon)?;
     let near: Vec<u32> = table
         .iter()
         .map(|(p, _)| *p)
@@ -435,10 +438,8 @@ pub(crate) fn reaches_via_container(pids: &[u32]) -> bool {
         })
         .collect();
     match near.as_slice() {
-        [client] => reaches(*client, pids, |pid| {
-            table.iter().find(|(p, _)| *p == pid).map(|&(_, pp)| pp)
-        }),
-        _ => false,
+        [client] => Some(*client),
+        _ => None,
     }
 }
 

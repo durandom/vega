@@ -43,7 +43,7 @@ fn local_endpoint(pane: &str) -> Result<Endpoint, Failure> {
 }
 pub fn caller() -> Result<Actor, Failure> {
     let terminal = vega_herdr::mux::current()
-        .and_then(|mux| mux.own())
+        .and_then(|mux| mux.agent_caller())
         .ok()
         .flatten()
         .ok_or_else(|| fail("wait_identity", "a verified agent terminal is required"))?;

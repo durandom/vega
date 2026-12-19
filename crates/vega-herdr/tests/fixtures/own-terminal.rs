@@ -8,7 +8,11 @@ pub fn fixture(binary: &str) -> (tempfile::TempDir, Command) {
     fs::write(bin.join("hc"), r#"#!/bin/sh
 [ "$1" = connect ] || exit 1
 read -r request
-printf '{"jsonrpc":"2.0","id":1,"result":{"argv":[],"cwd":"/fixture","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{},"state":"live","address":"t7","pid":%s,"name":"child","parent":"t2","status":{"app":"claude-code","state":"idle"},"foreground":{"pid":1,"name":"claude","argv":["claude"],"cwd":"/project"}}}\n' "$TEST_PARENT_PID"
+terminal=$(printf '{"argv":[],"cwd":"/fixture","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{},"state":"live","address":"t7","pid":%s,"name":"child","parent":"t2","status":{"app":"claude-code","state":"idle"},"foreground":{"pid":1,"name":"claude","argv":["claude"],"cwd":"/project"}}' "$TEST_PARENT_PID")
+case "$request" in
+  *terminal.list*) printf '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"machines":[],"terminals":[%s]}}\n' "$terminal" ;;
+  *) printf '{"jsonrpc":"2.0","id":1,"result":%s}\n' "$terminal" ;;
+esac
 "#).unwrap();
     fs::set_permissions(bin.join("hc"), fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = Command::new(binary);

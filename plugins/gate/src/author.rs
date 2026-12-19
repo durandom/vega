@@ -41,7 +41,7 @@ impl Author {
 /// The pushing terminal's kind and model: hc's view of the terminal, its model
 /// from the agent's session log. None outside hc.
 pub fn from_pane() -> Option<(String, Option<String>)> {
-    if let Some((vega_herdr::pane::Backend::Hc, pane)) = crate::terminal::own().ok()? {
+    if let Some((vega_herdr::pane::Backend::Hc, pane)) = crate::terminal::author().ok()? {
         let info = crate::terminal::get(&pane).ok()?;
         let kind = info.agent.as_ref()?.kind.clone();
         let session = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]

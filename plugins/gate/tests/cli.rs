@@ -1,4 +1,5 @@
 //! `vega-gate` on fixture repos with fake bd, vega and hc.
+#![cfg(unix)]
 
 mod common;
 
@@ -313,6 +314,79 @@ fn current_generation_pass_is_accepted() {
 }
 
 #[test]
+fn gate_start_verifies_process_ancestry_without_a_terminal_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = feature(tmp.path());
+    let o = run(
+        &work,
+        tmp.path(),
+        &[("CODEX_THREAD_ID", "fixture"), ("TEST_GATE_ANCESTOR", "1")],
+        &["start"],
+    );
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(!log(tmp.path(), "bd").contains("unreviewed"));
+    assert_eq!(state_of(tmp.path(), "t11").unwrap()["author_pane"], "t1");
+}
+
+#[test]
+fn gate_start_finds_a_core_ancestor_with_all_identity_hints_stripped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = feature(tmp.path());
+    // Keep the real process tree. Only substitute the name of the parent
+    // in the optional lookup hint, independently of the fake hc PID data.
+    common::script(
+        tmp.path(),
+        "ps",
+        r#"if [ "$2" = "pid=,comm=" ]; then
+    parents=${4#*,}
+    printf '%s /fixture/herdr-core\n' "${parents%%,*}"
+    exit 0
+fi
+exec /bin/ps "$@""#,
+    );
+    let (_, path) = fakes(tmp.path())
+        .into_iter()
+        .find(|(k, _)| k == "PATH")
+        .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(tmp.path().to_owned()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let o = run(
+        &work,
+        tmp.path(),
+        &[
+            ("PATH", path.to_str().unwrap()),
+            ("TEST_GATE_ANCESTOR", "1"),
+            ("HC_SCOPE", ""),
+            ("HC_TERMINAL_SOCKET", ""),
+            ("PI_SESSION_ID", ""),
+        ],
+        &["start"],
+    );
+    assert!(o.status.success(), "{}", out(&o));
+    assert_eq!(state_of(tmp.path(), "t11").unwrap()["author_pane"], "t1");
+    assert!(!log(tmp.path(), "bd").contains("unreviewed"));
+}
+
+#[test]
+fn gate_start_cannot_skip_review_when_the_discovered_pid_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = feature(tmp.path());
+    fs::write(tmp.path().join("hc-stale"), "").unwrap();
+    let o = run(
+        &work,
+        tmp.path(),
+        &[("CODEX_THREAD_ID", "fixture"), ("TEST_GATE_ANCESTOR", "1")],
+        &["start"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(out(&o).contains("matching terminal changed"), "{}", out(&o));
+    assert!(!log(tmp.path(), "bd").contains("unreviewed"));
+    assert!(spawns(tmp.path()).is_empty());
+}
+
+#[test]
 fn start_without_a_terminal_records_unreviewed_and_lets_it_through() {
     let tmp = tempfile::tempdir().unwrap();
     let work = feature(tmp.path());
@@ -624,6 +698,19 @@ fn hc_verdict_requires_label_and_ancestry_and_routes_directly_to_hc() {
         state["review"].as_str().unwrap(),
     )
     .unwrap();
+    let no_context = run(
+        &work,
+        tmp.path(),
+        &[("CODEX_THREAD_ID", "fixture"), ("TEST_GATE_ANCESTOR", "1")],
+        &["verdict", "pass"],
+    );
+    assert!(!no_context.status.success(), "{}", out(&no_context));
+    assert!(
+        out(&no_context).contains("no terminal"),
+        "{}",
+        out(&no_context)
+    );
+    assert_eq!(log(tmp.path(), "bd"), before);
     fs::write(tmp.path().join("hc-stale"), "").unwrap();
     let stale = run(&work, tmp.path(), &env, &["verdict", "pass"]);
     assert!(!stale.status.success());
