@@ -426,7 +426,13 @@ fn prepare_remote(target: &str, kind: &str, cwd: &str, place: &Place) -> Result<
             Some(target),
             &Exec {
                 argv: args.into_iter().map(String::from).collect(),
-                timeout: std::time::Duration::from_secs(120),
+                // Keep the existing checkout budget on top of the setup wait.
+                timeout: std::time::Duration::from_secs(120)
+                    + if matches!(place, Place::Worktree { .. }) {
+                        worktree::SETUP_TIMEOUT
+                    } else {
+                        std::time::Duration::ZERO
+                    },
                 ..Default::default()
             },
         )

@@ -101,7 +101,13 @@ spawn location, including worktrees and remote machines.
 
 With --worktree, worktrunk (`wt switch`) creates the worktree and runs the repo's hooks.
 wt is required; the agent starts in a new local app space, or a tab as described above.
-An existing worktree is reused.
+An existing worktree is reused without repeating setup. For new worktrees with
+post-start hooks, mux checks mise trust before setup. If trust is missing, review
+the new checkout, approve it if appropriate and run its start hooks before
+retrying. Mux never grants mise trust or approves Worktrunk hooks.
+Hook phases share a 90-second wait, excluding checkout. A timeout before
+post-start stops the launch. The worktree line reports failed post-start hooks
+or a timeout. After that timeout setup can continue in the background.
 Pass --base the branch that holds the work the task needs: origin/main after a fetch, or
 local main when it has unpushed commits the task needs.
 

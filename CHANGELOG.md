@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 337 · 2026-12-19
+
+- feature: `vega mux spawn --worktree` checks mise trust in new checkouts
+  with post-start hooks. Hook phases share a 90-second limit. Earlier
+  timeouts abort the launch. A post-start failure or timeout prints a
+  warning on the worktree line, so check setup before using dependencies.
+
 ## 336 · 2026-12-19
 
 - feature: On Unix, `vega mux spawn` and `reopen` use `direnv exec .` for Codex,

@@ -1155,11 +1155,197 @@ from pathlib import Path
 root=Path(os.environ['HOME'])
 with open(root/'wt-calls','a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1:] == ['--version']: print('fixture wt')
+elif sys.argv[-3:] == ['hook','show','--format=json']: print('[]')
 else: print(json.dumps({'path':os.environ.get('TEST_PARALLEL_WT',str(root/'worktree')),'action':'created','base_branch':'main'}))
 "#,
     )
     .unwrap();
     fs::set_permissions(wt, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn setup_worktree() -> Fixture {
+    let f = Fixture::new();
+    let tree = f.root().join("worktree");
+    fs::create_dir(&tree).unwrap();
+    for dir in [f.root(), tree.as_path()] {
+        fs::write(dir.join("mise.toml"), "[tools]\n").unwrap();
+    }
+    for (name, script) in [
+        (
+            "mise",
+            r#"#!/bin/sh
+set -eu
+test "$1" = trust
+test "$2" = --show
+echo trust >> "$HOME/order"
+if test -n "${TEST_MISE_DENY:-}"; then
+    echo "$HOME: trusted"
+    echo "$PWD: untrusted"
+elif test -n "${TEST_MISE_FILES:-}"; then
+    echo "$PWD/mise.toml: trusted"
+    echo "$PWD/.mise.toml: untrusted"
+else
+    echo "~/worktree: trusted"
+fi
+"#,
+        ),
+        (
+            "wt",
+            r#"#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+tree = home / "worktree"
+args = sys.argv[1:]
+assert "--yes" not in args
+if args == ["--version"]:
+    print("fixture wt")
+    sys.exit(0)
+assert args[0] == "-C"
+where = Path(args[1])
+phase = args[3] if args[2] == "hook" else "switch"
+if phase == "show":
+    print(json.dumps([{"type": k, "name": "copy", "needs_approval": bool(os.environ.get("TEST_DENY"))}
+                      for k in ("pre-switch", "pre-start", "post-start", "post-switch")]))
+    sys.exit(0)
+with (home / "order").open("a") as out:
+    print(phase, file=out)
+if phase == os.environ.get("TEST_FAIL_PHASE"):
+    print("unexpected hook payload", file=sys.stderr)
+    sys.exit(14)
+if phase == "switch":
+    assert "--no-hooks" in args
+    print(json.dumps(dict(path=str(tree), action=os.environ.get("TEST_ACTION", "created"), base_branch="main")))
+elif phase == "pre-switch":
+    assert where == home and "--branch=worker" in args
+else:
+    assert where == tree and "--base=main" in args
+    if phase == "post-start":
+        assert "--foreground" in args
+        # Simulate the end of project bootstrap before terminal.run.
+        (tree/".ready").touch()
+        print("unexpected hook payload", file=sys.stderr)
+        print("✗ post-start project:js-deps failed (exit code 5)", file=sys.stderr)
+        print("✗ post-start user:build failed (exit code 1)", file=sys.stderr)
+"#,
+        ),
+    ] {
+        let path = f.root().join("bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f
+}
+
+fn setup_spawn(f: &Fixture) -> Command {
+    let mut c = f.cmd();
+    c.args([
+        "spawn",
+        "worker",
+        "--kind",
+        "codex",
+        "--worktree",
+        "worker",
+        "--base",
+        "main",
+        "--",
+        "-m",
+        "chosen",
+    ]);
+    c
+}
+
+#[test]
+fn worktree_setup_checks_mise_waits_for_post_start_and_names_failures() {
+    let f = setup_worktree();
+    // fixtures/hc.py checks the setup marker at terminal.run, not after spawn.
+    let out = success(
+        setup_spawn(&f)
+            .env("TEST_REQUIRE_SETUP", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read_to_string(f.root().join("order")).unwrap(),
+        "pre-switch\nswitch\ntrust\npre-start\npost-switch\npost-start\n"
+    );
+    assert!(
+        out.contains("project:js-deps") && out.contains("user:build"),
+        "{out}"
+    );
+    assert!(!out.contains("unexpected hook payload"));
+    assert!(f.calls().iter().any(|v| v[0] == "run"));
+}
+
+#[test]
+fn worktree_setup_aborts_on_failed_blocking_phase() {
+    for phase in ["pre-start", "post-switch"] {
+        let f = setup_worktree();
+        let out = setup_spawn(&f)
+            .env("TEST_FAIL_PHASE", phase)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success());
+        assert!(
+            text.contains(&format!("worktrunk {phase} failed")),
+            "{text}"
+        );
+        assert!(!text.contains("unexpected hook payload"));
+        assert!(!f.root().join("worktree/.ready").exists());
+        assert!(!f.calls().iter().any(|v| v[0] == "run"));
+    }
+}
+
+#[test]
+fn worktree_setup_is_not_replayed_when_switch_reuses_a_worktree() {
+    let f = setup_worktree();
+    success(
+        setup_spawn(&f)
+            .env("TEST_ACTION", "existing")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read_to_string(f.root().join("order")).unwrap(),
+        "pre-switch\nswitch\npost-switch\n"
+    );
+}
+
+#[test]
+fn worktree_setup_never_grants_project_hook_or_mise_approval() {
+    let f = setup_worktree();
+    let denied = setup_spawn(&f).env("TEST_DENY", "1").output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("approval_required"));
+    assert!(!f.root().join("order").exists());
+    let changed = setup_spawn(&f).env("TEST_MISE_DENY", "1").output().unwrap();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stdout).contains("mise_untrusted"));
+    assert_eq!(
+        fs::read_to_string(f.root().join("order")).unwrap(),
+        "pre-switch\nswitch\ntrust\n"
+    );
+    assert!(!f.calls().iter().any(|v| v[0] == "run"));
+}
+
+#[test]
+fn worktree_setup_needs_each_grant_when_mise_reports_per_file_trust() {
+    let f = setup_worktree();
+    let extra = f.root().join("worktree/.mise.toml");
+    fs::write(&extra, "[tools]\n").unwrap();
+    let run = || {
+        setup_spawn(&f)
+            .env("TEST_MISE_FILES", "1")
+            .output()
+            .unwrap()
+    };
+    let denied = run();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("mise_untrusted"));
+    assert!(!f.calls().iter().any(|v| v[0] == "run"));
+    fs::remove_file(extra).unwrap();
+    success(run());
 }
 
 #[test]
@@ -1331,6 +1517,10 @@ from pathlib import Path
 root=Path(os.environ['HOME'])
 with open(root/'wt-calls','a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1:] == ['--version']: print('fixture wt')
+elif sys.argv[-3:] == ['hook','show','--format=json']: print('[{"type":"post-start","name":"remote-build","needs_approval":false}]')
+elif sys.argv[3:5] == ['hook', 'post-start']:
+ assert '--foreground' in sys.argv and Path(sys.argv[2]) == root/'worktree'
+ print('✗ post-start user:remote-build failed (exit code 1)', file=sys.stderr)
 else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_branch':'main'}))
 "#,
     )
@@ -1341,7 +1531,16 @@ else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_bra
         .env("TEST_MACHINES", r#"{"machines":[{"name":"remote","host":"remote","id":"id","version":"0.1.18","state":"connected","target":"user@remote","via":false}]}"#)
         .args(["spawn", "worker", "--kind", "codex", "--machine", "remote", "--cwd", "/remote/repo", "--worktree", "fix-branch", "--base", "main", "--prompt", "remote task", "--", "-m", "chosen"]).output().unwrap());
     assert!(text.contains("child remains unplaced"), "{text}");
+    assert!(
+        text.contains("post-start failed: user:remote-build"),
+        "{text}"
+    );
     let calls = f.calls();
+    let prepare = calls
+        .iter()
+        .find(|c| c[0] == "exec" && c[7] == "prepare")
+        .unwrap();
+    assert_eq!(prepare[4].as_str().unwrap().parse::<f64>().unwrap(), 210.0);
     let run = &calls.iter().find(|v| v[0] == "run").unwrap()[1];
     assert_eq!(run["cwd"], remote.join("worktree").to_str().unwrap());
     assert_eq!(run["on"], "remote");
@@ -1380,6 +1579,7 @@ from pathlib import Path
 root=Path(os.environ['HOME'])
 with open(root/'wt-calls','a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1:] == ['--version']: print('fixture wt')
+elif sys.argv[-3:] == ['hook','show','--format=json']: print('[]')
 else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_branch':'main'}))
 "#,
     )
@@ -1425,6 +1625,7 @@ from pathlib import Path
 root=Path(os.environ['HOME'])
 with open(root/'wt-calls','a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1:] == ['--version']: print('fixture wt')
+elif sys.argv[-3:] == ['hook','show','--format=json']: print('[]')
 else: print(json.dumps({'path':str(root/'worktree'),'action':'created','base_branch':'main'}))
 "#,
     )

@@ -72,6 +72,7 @@ if cmd=='run':
  # and hc forwards that link when launching on another machine.
  if p.get('on') and p.get('parent')=='t7': err('not_found')
  if os.environ.get('TEST_RUN_FAIL'): err('unavailable')
+ if os.environ.get('TEST_REQUIRE_SETUP'): assert (Path(p['cwd'])/'.ready').exists()
  n=p['name']
  if any(t['name']==n and t['state']=='live' for t in ts.values()): err('name_taken')
  i='t'+str(int((root/'counter').read_text())+1 if (root/'counter').exists() else 8)

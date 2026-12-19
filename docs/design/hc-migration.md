@@ -363,6 +363,27 @@ main session owns the harness upgrade and post-deploy idle-pointer verification.
 Core startup/launchd remains vega-0h4c.25; macOS privacy prompts are documented in
 [onboarding](onboarding.md#first-herdr-core-use-on-macos).
 
+### Worktree setup before launch
+
+Ordinary `wt switch` returns JSON while post-start hooks are still running.
+When `wt hook show --format=json` lists a post-start hook, mux checks approval
+before creation and uses `wt switch --no-hooks` with explicit `wt hook` phases.
+Pre-switch runs in the source checkout. The new checkout runs pre-start,
+background post-switch and `post-start --foreground`. Worktrunk still resolves
+the commands and checks approval. A reused checkout skips creation hooks.
+
+Before starting setup, mux checks `mise trust --show` for projects using
+`mise.toml`, `.mise.toml` or `.config/mise/config.toml`. It accepts a directory
+grant (including worktree trust inherited by mise) or a grant per file.
+If the target cannot confirm trust, setup stops for user review. Mux
+never issues a mise grant.
+Worktrunk 0.83 reports individual post-start failures on stderr even on a
+successful exit. The worktree line carries their names. Hook discovery,
+pre-switch, the mise check, pre-start, post-switch dispatch and the post-start
+wait share 90 seconds. Timeouts before post-start abort with the phase name.
+At the deadline mux warns and leaves post-start running. Remote preparation
+adds those 90 seconds to the separate 120-second checkout budget.
+
 ### Toolbox launch of local hc spawns (vega-alc)
 
 The vega binaries are built in the `code` toolbox and can need a newer glibc than the host has, so
