@@ -22,9 +22,10 @@ opens in the background (if `herdr-app ls` or the reselect fails, spawn warns on
 stays shown); explicit `--at split|workspace` is refused.
 
 For a new `--worktree` with `post-start` hooks, mux checks mise trust on the
-target, then waits up to 90 seconds for setup. Worktrunk still checks hook
-approvals. Failed hooks are named on the worktree line. After a timeout the
-hooks can keep running. Check setup before using missing dependencies.
+target. Worktrunk still checks hook approvals. The hook phases share a
+90-second budget, excluding checkout. Timeouts before post-start abort the
+launch. The worktree line names failed post-start hooks or warns when the
+wait expires and setup continues. Check setup before using dependencies.
 Reusing an existing worktree skips creation hooks.
 
 Target commands accept a name, `t7`, `hc:t7` or `hc:machine/t7`.

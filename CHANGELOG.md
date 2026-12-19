@@ -7,10 +7,10 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 
 ## 337 · 2026-12-19
 
-- feature: `vega mux spawn --worktree` waits up to 90 seconds for Worktrunk
-  post-start hooks in new checkouts. It checks mise trust before setup.
-  Check the worktree line for failed hooks or a timeout before relying on
-  dependencies installed by those hooks.
+- feature: `vega mux spawn --worktree` checks mise trust in new checkouts
+  with post-start hooks. Hook phases share a 90-second limit. Earlier
+  timeouts abort the launch. A post-start failure or timeout prints a
+  warning on the worktree line, so check setup before using dependencies.
 
 ## 336 · 2026-12-19
 

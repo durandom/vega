@@ -15,6 +15,7 @@ pub(super) struct Setup {
     pre_start: bool,
     post_switch: bool,
     base: Option<String>,
+    remaining: Duration,
 }
 
 fn checkout(repo: &str, branch: &str) -> Option<String> {
@@ -49,11 +50,34 @@ fn hook_error(phase: &str, path: &str) -> Failure {
     )
 }
 
-fn blocking(cmd: &mut Command, phase: &str, path: &str) -> Result<Output, Failure> {
-    let out = output_within(cmd, SETUP_TIMEOUT)
-        .ok()
-        .flatten()
-        .ok_or_else(|| hook_error(phase, path))?;
+fn timed_out(phase: &str, path: &str) -> Failure {
+    Failure::new(
+        "wt_timeout",
+        format!(
+            "worktree {phase} timed out after {}s of setup in {}",
+            SETUP_TIMEOUT.as_secs(),
+            cell(path)
+        ),
+        "check the timed-out phase and complete any missing setup before retrying",
+    )
+}
+
+fn remaining(deadline: Instant, phase: &str, path: &str) -> Result<Duration, Failure> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|t| !t.is_zero())
+        .ok_or_else(|| timed_out(phase, path))
+}
+
+fn blocking(
+    cmd: &mut Command,
+    phase: &str,
+    path: &str,
+    deadline: Instant,
+) -> Result<Output, Failure> {
+    let out = output_within(cmd, remaining(deadline, phase, path)?)
+        .map_err(|_| hook_error(phase, path))?
+        .ok_or_else(|| timed_out(phase, path))?;
     if out.status.success() {
         return Ok(out);
     }
@@ -73,7 +97,13 @@ pub(super) fn before(
     if exists && checkout(repo, branch).is_some() {
         return Ok(None);
     }
-    let out = blocking(wt(repo, "show", None).arg("--format=json"), "show", repo)?;
+    let deadline = Instant::now() + SETUP_TIMEOUT;
+    let out = blocking(
+        wt(repo, "show", None).arg("--format=json"),
+        "show",
+        repo,
+        deadline,
+    )?;
     let hooks: Vec<Value> =
         serde_json::from_slice(&out.stdout).map_err(|_| hook_error("show", repo))?;
     let has = |kind: &str| hooks.iter().any(|h| h["type"] == kind);
@@ -100,31 +130,45 @@ pub(super) fn before(
             wt(repo, "pre-switch", base.as_deref()).arg(format!("--branch={branch}")),
             "pre-switch",
             repo,
+            deadline,
         )?;
     }
     Ok(Some(Setup {
         pre_start: has("pre-start"),
         post_switch: has("post-switch"),
         base,
+        // Only the checkout itself has a separate time budget.
+        remaining: remaining(deadline, "pre-switch", repo)?,
     }))
 }
 
 impl Setup {
     pub(super) fn after(&self, path: &str, result: &Value) -> Result<Option<String>, Failure> {
+        let deadline = Instant::now() + self.remaining;
         let created = result["action"] == "created";
         let base = result["base_branch"]
             .as_str()
             .filter(|s| !s.is_empty())
             .or(self.base.as_deref());
         if created {
-            check_mise(path)?;
+            check_mise(path, deadline)?;
             if self.pre_start {
-                blocking(&mut wt(path, "pre-start", base), "pre-start", path)?;
+                blocking(
+                    &mut wt(path, "pre-start", base),
+                    "pre-start",
+                    path,
+                    deadline,
+                )?;
             }
         }
         // post-switch keeps its normal background semantics.
         if self.post_switch {
-            blocking(&mut wt(path, "post-switch", base), "post-switch", path)?;
+            blocking(
+                &mut wt(path, "post-switch", base),
+                "post-switch",
+                path,
+                deadline,
+            )?;
         }
         if !created {
             return Ok(None);
@@ -132,12 +176,12 @@ impl Setup {
         post_start(
             wt(path, "post-start", base).arg("--foreground"),
             path,
-            SETUP_TIMEOUT,
+            deadline,
         )
     }
 }
 
-fn post_start(cmd: &mut Command, path: &str, timeout: Duration) -> Result<Option<String>, Failure> {
+fn post_start(cmd: &mut Command, path: &str, deadline: Instant) -> Result<Option<String>, Failure> {
     // Long-running hooks can start services. Stop waiting at the deadline,
     // leaving setup running, just as a regular wt switch would. A private
     // file avoids a blocked pipe if mux exits first.
@@ -150,19 +194,19 @@ fn post_start(cmd: &mut Command, path: &str, timeout: Duration) -> Result<Option
         .stderr(log.try_clone().map_err(fail)?)
         .spawn()
         .map_err(fail)?;
-    let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().map_err(fail)? {
             break status;
         }
-        if start.elapsed() >= timeout {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             std::thread::spawn(move || child.wait());
             return Ok(Some(format!(
-                "warning: post-start timed out after {}s, setup may still be running",
-                timeout.as_secs()
+                "warning: post-start timed out after {}s of setup, hooks may still be running",
+                SETUP_TIMEOUT.as_secs()
             )));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(left.min(Duration::from_millis(50)));
     };
     // Diagnostics are at the end of the stream, after dependency install logs.
     let end = log.metadata().map_err(fail)?.len();
@@ -206,7 +250,7 @@ fn trusted(status: &str, path: &Path) -> bool {
 
 /// Check the target after checkout, before setup. A grant can cover the
 /// whole directory, so never issue one on behalf of the user.
-fn check_mise(path: &str) -> Result<(), Failure> {
+fn check_mise(path: &str, deadline: Instant) -> Result<(), Failure> {
     let untrusted = || {
         Failure::new(
             "mise_untrusted",
@@ -228,12 +272,18 @@ fn check_mise(path: &str) -> Result<(), Failure> {
             .current_dir(&dir)
             .args(["trust", "--show"])
             .env("NO_COLOR", "1"),
-        Duration::from_secs(5),
+        remaining(deadline, "mise trust check", path)?.min(Duration::from_secs(5)),
     )
     .ok()
     .flatten()
     .filter(|out| out.status.success())
-    .ok_or_else(untrusted)?;
+    .ok_or_else(|| {
+        if Instant::now() >= deadline {
+            timed_out("mise trust check", path)
+        } else {
+            untrusted()
+        }
+    })?;
     let status = String::from_utf8_lossy(&out.stdout);
     if trusted(&status, &dir) || configs.iter().all(|file| trusted(&status, file)) {
         return Ok(());
@@ -246,6 +296,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocking_phases_share_the_worktree_setup_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let err = blocking(
+            Command::new("sh").args(["-c", "sleep 1"]),
+            "pre-start",
+            ".",
+            deadline,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "wt_timeout");
+        assert!(err
+            .message
+            .contains("pre-start timed out after 90s of setup"));
+        let err = blocking(
+            Command::new("touch").current_dir(dir.path()).arg("ran"),
+            "post-switch",
+            ".",
+            deadline,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "wt_timeout");
+        assert!(!dir.path().join("ran").exists());
+    }
+
+    #[test]
     fn slow_post_start_has_a_bound() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("complete");
@@ -254,7 +330,7 @@ mod tests {
                 .current_dir(dir.path())
                 .args(["-c", "sleep 0.4; touch complete"]),
             ".",
-            Duration::from_millis(100),
+            Instant::now() + Duration::from_millis(100),
         )
         .unwrap()
         .unwrap();

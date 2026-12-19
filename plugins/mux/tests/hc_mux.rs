@@ -1210,6 +1210,9 @@ if phase == "show":
     sys.exit(0)
 with (home / "order").open("a") as out:
     print(phase, file=out)
+if phase == os.environ.get("TEST_FAIL_PHASE"):
+    print("unexpected hook payload", file=sys.stderr)
+    sys.exit(14)
 if phase == "switch":
     assert "--no-hooks" in args
     print(json.dumps(dict(path=str(tree), action=os.environ.get("TEST_ACTION", "created"), base_branch="main")))
@@ -1255,6 +1258,7 @@ fn setup_spawn(f: &Fixture) -> Command {
 #[test]
 fn worktree_setup_checks_mise_waits_for_post_start_and_names_failures() {
     let f = setup_worktree();
+    // fixtures/hc.py checks the setup marker at terminal.run, not after spawn.
     let out = success(
         setup_spawn(&f)
             .env("TEST_REQUIRE_SETUP", "1")
@@ -1271,6 +1275,26 @@ fn worktree_setup_checks_mise_waits_for_post_start_and_names_failures() {
     );
     assert!(!out.contains("unexpected hook payload"));
     assert!(f.calls().iter().any(|v| v[0] == "run"));
+}
+
+#[test]
+fn worktree_setup_aborts_on_failed_blocking_phase() {
+    for phase in ["pre-start", "post-switch"] {
+        let f = setup_worktree();
+        let out = setup_spawn(&f)
+            .env("TEST_FAIL_PHASE", phase)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success());
+        assert!(
+            text.contains(&format!("worktrunk {phase} failed")),
+            "{text}"
+        );
+        assert!(!text.contains("unexpected hook payload"));
+        assert!(!f.root().join("worktree/.ready").exists());
+        assert!(!f.calls().iter().any(|v| v[0] == "run"));
+    }
 }
 
 #[test]
