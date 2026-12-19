@@ -37,6 +37,13 @@ def emit(v):
  print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':v} if request else v))
 if cmd=='connect':
  request=json.loads(sys.stdin.readline())
+ if request['method']=='server.status':
+  assert request['params']=={}
+  if os.environ.get('TEST_STATUS_FAILURE'): err('unavailable')
+  status=root/'core-status.json'
+  if not status.exists(): err('method_not_found')
+  emit(json.loads(status.read_text()))
+  sys.exit(0)
  if request['method']=='terminal.list':
   assert request['params']=={}
   failure=os.environ.get('TEST_LIVE_FAILURE')

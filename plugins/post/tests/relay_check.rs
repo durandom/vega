@@ -180,7 +180,8 @@ impl Fixture {
 }
 
 /// Full CLI and daemon integration in private HOME/XDG/HC_SESSION directories.
-/// The fake mux rejects every operation except terminal.list.
+/// The fake mux answers inventory and process reads. The relay can attempt
+/// other read-only subscriptions, but the delivery probe must never write.
 #[test]
 fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
     use std::net::TcpListener;
@@ -263,6 +264,7 @@ fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
         f.command(&installed)
             .arg("relay")
             .env("VEGA_NATS_URL", &url)
+            .env("VEGA_BOOT_EPOCH", "test-boot")
             .stdout(File::create(&log_path).unwrap())
             .stderr(Stdio::null())
             .spawn()
@@ -313,11 +315,26 @@ fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
         }
     });
     assert!(!fs::read_to_string(log_path).unwrap().contains("seen:"));
+    // The real relay's startup worker records the local core, even without
+    // any terminal or agent traffic. Keep the health probe alone list-only.
+    let stamp = h.join("state/vega/resume/core.json");
+    while !stamp.exists() {
+        assert!(
+            Instant::now() < until,
+            "resume worker did not record the core"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let sample: Value = serde_json::from_slice(&fs::read(stamp).unwrap()).unwrap();
+    assert_eq!(sample["boot"], "test-boot");
+    assert_eq!(sample["id"], "health-fixture");
+    assert_eq!(sample["pid"], 92);
     let calls = fs::read_to_string(h.join("mux-reads")).unwrap();
     assert!(
-        calls
-            .lines()
-            .all(|method| matches!(method, "terminal.list" | "doc.get" | "events.subscribe")),
+        calls.lines().all(|method| matches!(
+            method,
+            "terminal.list" | "server.status" | "doc.get" | "events.subscribe"
+        )),
         "{calls}"
     );
 }

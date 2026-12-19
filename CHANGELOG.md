@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 341 · 2026-12-19
+
+- feature: vegad also checks for lost agents after an hc core restart
+  without an OS reboot. The existing `resume.toml` mode applies. A
+  reconnect by itself leaves agent sessions alone.
+
 ## 340 · 2026-12-19
 
 - feature: Remote hc launches preserve an owner-qualified local parent as

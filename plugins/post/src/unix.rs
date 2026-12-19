@@ -1541,15 +1541,15 @@ impl Jobs {
             keychain::spawn();
             history::spawn();
             capacity::spawn();
-            hc_agents::spawn(etx);
+            // The resume worker runs once at startup, then checks the
+            // core process on new inventories off the event thread.
+            hc_agents::spawn(etx, resume::spawn());
             // Git sync (gitsync.rs): fetch, fast-forward clean main checkouts.
             gitsync::spawn();
             // The lanista catalog (catalog.rs): fetch on the builder, copy elsewhere.
             catalog::spawn();
             // PagerDuty: one configured host, independent of the mail relay.
             pagerduty::spawn();
-            // Lost agents after a boot (resume.rs): once per boot.
-            resume::spawn();
             match service::state_dir() {
                 Ok(dir) => upstream::spawn(utx, dir),
                 Err(f) => log(&format!("upgrade check: off ({})", f.message)),

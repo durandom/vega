@@ -3,7 +3,7 @@ Resumes a lost agent in place, or reopens a closed spawn.
 In place: after a reboot hc restores a kept terminal with a login shell. When the
 target's terminal is live, at an idle shell, and its record names a session, reopen
 types `cd <cwd> && <recorded env> <launch argv> <resume>` into it: same terminal,
-address, labels and parent. vegad offers this once per boot (see below).
+address, labels and parent. vegad checks after a reboot or hc restart (see below).
 
 Closed: respawns in its recorded directory and a new tab, with the same name,
 kind, parent and headed/headless mode. Before closing a local hc spawn, close
@@ -45,9 +45,11 @@ are connected. For new agents, spawn from the parent with --machine and check
 after a UAC or host reboot.
 Adoption does not create a missing durable spawn record for future `reopen`.
 
-After a boot vegad finds lost agents once and, per ~/.config/vega/resume.toml
-`mode = "offer" | "auto" | "off"` (default auto), leaves one note with this
-command or resumes them itself.
+After a boot or detected hc core restart, vegad checks lost agents once.
+Set `mode = "offer" | "auto" | "off"` in ~/.config/vega/resume.toml to get
+one note with this command, resume automatically (default), or disable recovery.
+A reconnect alone does not trigger recovery. If hc cannot report its process,
+use reopen by hand after a core restart.
 
 Examples:
   vega mux closed
