@@ -401,6 +401,26 @@ creation protects a record saved concurrently by the daemon or a hook.
 The subsequent `reopen` checks for a matching idle shell or a closed agent.
 `vega uac adopt` independently changes supervision.
 
+### Cross-core parent routing after a reboot
+
+For hc 0.1.23 the [caller routes `on`](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/remote.rs#L869-L909)
+through its saved machines. An incoming peer learned via `hello.core` can
+carry a parent link but cannot stand in for a saved outbound target. On a
+fresh connection hc qualifies the caller with its core ID. The destination
+[names that caller](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/remote.rs#L719-L732)
+using the incoming peer. Mux passes a caller-local parent
+as `caller`, including when the supplied ID was explicitly owner-qualified.
+
+The [destination resolves an explicit parent](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/api/run.rs#L115-L125)
+as a [local address](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/addr.rs#L29-L45).
+Thus `hc run --parent other/t7` can return `machine_unknown` even with a
+working reverse connection. Check the target label with `hc machine ls`
+on the calling host for an unknown `--machine`. Start a new remote child
+from its parent terminal with `vega mux spawn --machine <host> ...`. To
+recover an existing lane, resume on its own host and run
+`vega uac adopt hc:<host>/<pane>` from the UAC. Adoption restores Vega
+supervision independently of the native parent.
+
 ### Toolbox launch of local hc spawns (vega-alc)
 
 The vega binaries are built in the `code` toolbox and can need a newer glibc than the host has, so

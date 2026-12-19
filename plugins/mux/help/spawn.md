@@ -99,6 +99,11 @@ its startup background probe; see [openai/codex#54159](https://github.com/openai
 An explicit --env FORCE_COLOR=... wins, including an empty value. This applies to every
 spawn location, including worktrees and remote machines.
 
+For cross-core parenting, run spawn from the parent terminal. The calling core
+must have the target label in `hc machine ls`. hc forwards the caller over that
+connection. An explicit native hc --parent resolves only on the target core.
+After a reboot, see `vega mux reopen --help` to recover an existing lane.
+
 With --worktree, worktrunk (`wt switch`) creates the worktree and runs the repo's hooks.
 wt is required; the agent starts in a new local app space, or a tab as described above.
 An existing worktree is reused without repeating setup. For new worktrees with

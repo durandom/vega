@@ -38,9 +38,11 @@ worktree (for example `codex resume <session-id>`), using `hc run --no-parent`
 if a new terminal is needed. From the current UAC, re-parent each lane with
 `vega uac adopt hc:<host>/<pane>` (add `--headless` for unattended lanes).
 This records vega lineage and mode on the lane host; it does not change hc's
-native parent. Cross-core `hc run --parent <host>/<pane>` requires that core to
-know the parent's machine; `machine_unknown` is an hc machine-routing failure.
-Use vega adoption to re-parent running/restored lanes after a UAC or host reboot.
+native parent. hc resolves an explicit --parent on the core running the child.
+A parent on another core can fail with machine_unknown even when the machines
+are connected. For new agents, spawn from the parent with --machine and check
+`hc machine ls` there. For existing lanes, resume locally and use vega adoption
+after a UAC or host reboot.
 Adoption does not create a missing durable spawn record for future `reopen`.
 
 After a boot vegad finds lost agents once and, per ~/.config/vega/resume.toml

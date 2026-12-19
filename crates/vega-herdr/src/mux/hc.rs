@@ -191,6 +191,46 @@ fn call(method: &str, mut p: Value) -> Result<Value, Failure> {
     )
 }
 
+// A failed --on lookup belongs to the calling core. An explicit parent
+// instead has to be a local terminal on the destination. Both cases use
+// hc's machine_unknown. Preserve its diagnostic if there are two labels.
+fn run_error(f: Failure, target: Option<&str>, parent: Option<&str>) -> Failure {
+    if f.code != "unknown_machine" {
+        return f;
+    }
+    let here = crate::state::post_host();
+    if let Some(parent) = parent.filter(|p| p.contains('/')) {
+        let dest = target.unwrap_or(&here);
+        let route = target
+            .map(|label| format!("caller on {here} routes --on {label}, "))
+            .unwrap_or_default();
+        let hint = if target.is_some() {
+            "check `hc machine ls` on the caller for --on, and use a local parent on the target or spawn from the parent terminal with --machine"
+        } else {
+            "use a local parent on this core or spawn from the parent terminal with --machine"
+        };
+        return Failure::new(
+            "unknown_machine",
+            format!(
+                "{route}target core on {dest} must resolve explicit parent {parent} locally: {}",
+                f.message
+            ),
+            hint,
+        );
+    }
+    if let Some(label) = target {
+        return Failure::new(
+            "unknown_machine",
+            format!(
+                "caller hc core on {here} cannot route --on {label}: {}",
+                f.message
+            ),
+            &format!("check `hc machine ls` on {here} and the saved label {label} before retrying"),
+        );
+    }
+    f
+}
+
 // Inject the transport so tests can inspect its deadline without waiting
 // through the production launch budget. No runtime override is exposed.
 fn spawn_with_rpc(
@@ -206,13 +246,13 @@ fn spawn_with_rpc(
     // hc resolves an explicit parent in the destination's namespace. For
     // a local parent of a remote child, let hc forward the caller link
     // across machines instead (the same path as `hc run --on`).
-    if let Some(parent) = spec
-        .parent
-        .as_ref()
-        .filter(|p| spec.machine.is_some() && p.machine.is_none())
+    // address() normalizes an owner-qualified local ID to a bare caller.
+    if let Some(local) = parent
+        .as_deref()
+        .filter(|p| spec.machine.is_some() && crate::pane::is_hc_id(p))
     {
         p.as_object_mut().expect("run params").remove("parent");
-        p["caller"] = parent.address().into();
+        p["caller"] = local.into();
     }
     let launch_budget = Duration::from_secs(30);
     let timeout = if spec.wait {
@@ -222,7 +262,9 @@ fn spawn_with_rpc(
     } else {
         launch_budget
     };
-    terminal(&rpc("terminal.run", p, timeout)?)
+    let run = rpc("terminal.run", p, timeout)
+        .map_err(|f| run_error(f, spec.machine.as_deref(), parent.as_deref()))?;
+    terminal(&run)
 }
 
 impl Mux for Hc {
@@ -455,6 +497,116 @@ impl Mux for Hc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_core_parent_after_target_reboot() {
+        // Minimal model of hc 0.1.23 remote::route, hello.core, and
+        // api::run. Incoming peers do not become local parent addresses.
+        #[derive(Default)]
+        struct CorePair {
+            saved: bool,
+            incoming: Option<String>,
+            parent_on_target: Option<String>,
+        }
+        impl CorePair {
+            fn run(&mut self, spec: &Spawn, here: &str) -> Result<Terminal, Failure> {
+                spawn_with_rpc(spec, |method, p, _| {
+                    assert_eq!(method, "terminal.run");
+                    self.route(p, here)
+                })
+            }
+            fn route(&mut self, p: Value, here: &str) -> Result<Value, Failure> {
+                let unknown = |label: &str| {
+                    Failure::new(
+                        "unknown_machine",
+                        format!("unknown machine {label:?}"),
+                        "inspect machine inventory",
+                    )
+                };
+                if p["on"] != "lane" || !self.saved {
+                    return Err(unknown("lane"));
+                }
+                // Reconnect advertises the calling core. Only caller is
+                // qualified on the wire and renamed for the incoming peer.
+                let peer = self.incoming.get_or_insert_with(|| here.to_owned());
+                if let Some(parent) = p["parent"].as_str() {
+                    if let Some((label, _)) = parent.split_once('/') {
+                        if label != "lane" {
+                            return Err(unknown(label));
+                        }
+                    }
+                    return Err(Failure::new(
+                        "pane_not_found",
+                        "no such local terminal on lane",
+                        "",
+                    ));
+                }
+                assert_ne!(p["no_parent"], true);
+                let caller = p["caller"].as_str().expect("forwarded local caller");
+                assert!(crate::pane::is_hc_id(caller));
+                self.parent_on_target = Some(format!("{peer}/{caller}"));
+                // On the return route the parent is caller-local again.
+                Ok(json!({"address":"lane/t8","parent":caller,"state":"live"}))
+            }
+        }
+        let here = crate::state::post_host();
+        let mut cores = CorePair::default();
+        let mut spec = Spawn {
+            machine: Some("lane".into()),
+            parent: TerminalId::parse("t1j"),
+            ..Default::default()
+        };
+        let f = cores.run(&spec, &here).unwrap_err();
+        assert_eq!(f.code, "unknown_machine");
+        assert!(
+            f.message.contains("caller") && f.message.contains("lane") && f.message.contains(&here)
+        );
+        assert!(cores.incoming.is_none());
+
+        // Caller retains the saved outbound label. Target reboot loses
+        // transient peers, and a reverse saved machine is unnecessary.
+        cores.saved = true;
+        for parent in ["t1j".to_owned(), format!("hc:{here}/t1j")] {
+            cores.incoming = None;
+            cores.parent_on_target = None;
+            spec.parent = TerminalId::parse(&parent);
+            let result = cores.run(&spec, &here).unwrap();
+            assert_eq!(result.parent, TerminalId::parse("t1j"));
+            assert_eq!(cores.incoming.as_deref(), Some(here.as_str()));
+            assert_eq!(cores.parent_on_target, Some(format!("{here}/t1j")));
+            // Same core and terminal, using native --parent instead of
+            // caller. Even a connected incoming peer is not lane-local.
+            let explicit = json!({"on":"lane","parent":format!("{here}/t1j")});
+            let error = cores.route(explicit, &here).unwrap_err();
+            assert_eq!(error.code, "unknown_machine");
+            assert!(error.message.contains(&here));
+        }
+        spec.parent = TerminalId::parse("other/t1j");
+        let f = cores.run(&spec, &here).unwrap_err();
+        assert_eq!(f.code, "unknown_machine");
+        assert!(f.message.contains("target core on lane") && f.message.contains("other/t1j"));
+        assert!(f.hint.contains("local parent"));
+        spec.parent = TerminalId::parse("lane/t1j");
+        assert_eq!(cores.run(&spec, &here).unwrap_err().code, "pane_not_found");
+
+        // Running an explicit --parent other/t1j directly on the lane
+        // does not involve the --on routing table at all.
+        spec.machine = None;
+        spec.parent = TerminalId::parse("other/t1j");
+        let err = spawn_with_rpc(&spec, |_, params, _| {
+            assert!(params["on"].is_null());
+            assert_eq!(params["parent"], "other/t1j");
+            Err(Failure::new(
+                "unknown_machine",
+                "unknown machine other",
+                "local terminals only",
+            ))
+        })
+        .unwrap_err();
+        assert!(err.message.contains(&format!("target core on {here}")));
+        assert!(err.message.contains("other/t1j"));
+        assert!(!err.hint.contains("--on"));
+    }
 
     #[test]
     fn spawn_transport_covers_the_first_turn() {

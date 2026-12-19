@@ -2583,6 +2583,27 @@ fn remote_spawn_command(f: &Fixture) -> Command {
 }
 
 #[test]
+fn remote_spawn_identifies_the_caller_and_missing_label_before_launch() {
+    let f = Fixture::new();
+    let out = remote_spawn_command(&f)
+        .env("TEST_MACHINES", r#"{"machines":[]}"#)
+        .args(["--", "-m", "chosen"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success());
+    for part in [
+        "unknown_machine",
+        "caller on test",
+        "--machine label remote",
+        "hc machine ls",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(!f.calls().iter().any(|c| c[0] == "run" || c[0] == "exec"));
+}
+
+#[test]
 fn remote_spawn_records_are_readable_on_the_pane_host() {
     for headless in [false, true] {
         let f = Fixture::new();
