@@ -484,8 +484,9 @@ to deploy, onboarding and explicit config apply.
   column is the apply's `summary:` line. Neither fails the deploy.
 
 - Between copying overrides and applying config, deploy merges the
-  deploying host’s [theme symbols](theme-symbols.md#deployment) if present.
-  A merge failure stops deployment for that target.
+  deploying host's [theme symbols](theme-symbols.md#deployment) if present.
+  If the merge fails, deploy still applies config and checks the relay
+  before reporting failure for that target.
 
 ## Cut-over per host
 

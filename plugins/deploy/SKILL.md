@@ -18,8 +18,10 @@ Status always compares with pushed `main`.
 - After `scripts/install-cli.sh`, this host's `~/.config/vega/config/` replaces the
   target overrides, including deletions. A local `[symbols]` replaces only that
   section of the target's `theme.toml`. Other theme settings stay local.
-  Missing source symbols leave the target alone. Invalid symbols or a failed
-  merge fail deployment. Check both theme files before retrying.
+  A missing source section leaves the target alone. Invalid source symbols
+  stop deployment before installation. If a target merge fails, deploy still
+  applies config and checks the relay before reporting the error. Check both
+  theme files before retrying.
 - `vega config apply` leaves chezmoi units alone. A unit failure appears in the
   config summary without failing deployment. `config_evidence` lists redacted
   events from both phases. Each target keeps 256 results in

@@ -363,10 +363,16 @@ fn deploy_replaces_only_shared_theme_symbols() {
     f.success(None);
     assert_eq!(fs::read_to_string(&dst).unwrap(), result);
     fs::write(&src, "[symbols.hosts]\nlane = 7\n").unwrap();
+    let before = f.actions();
     let out = f.apply(None, false);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("theme_read"));
     assert_eq!(fs::read_to_string(&dst).unwrap(), result);
+    assert_eq!(f.actions(), before);
+
+    // Installation has succeeded by the time a bad target is detected.
+    // Config and recovery of a stopped relay must still run.
+    fs::remove_file(f.home.join("started")).unwrap();
     fs::write(&src, "[symbols.hosts]\nlane = 'L'\n").unwrap();
     fs::write(&dst, "[malformed").unwrap();
     let out = f.apply(None, false);
@@ -377,6 +383,9 @@ fn deploy_replaces_only_shared_theme_symbols() {
         "{report}"
     );
     assert_eq!(fs::read_to_string(&dst).unwrap(), "[malformed");
+    assert_eq!(f.actions(), format!("{before}install\nconfig\nstart\n"));
+    assert!(report.contains(",current,0,fixture config,"), "{report}");
+    assert_config_evidence(&report);
 }
 
 #[test]

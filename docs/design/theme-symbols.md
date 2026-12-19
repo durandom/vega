@@ -51,8 +51,9 @@ new symbols without restarting.
 
 A missing source file or section leaves the target unchanged. Invalid source
 symbols stop deployment before installation. An unreadable or malformed
-target file, a symlink or a write failure reports a failed deploy after
-installation and keeps the original file. Correct the file before retrying.
+target file, a symlink or a write failure leaves the original file alone.
+Deploy still applies config and checks the relay, starting it if stopped.
+It then reports a failed deploy for that target. Correct the file before retrying.
 
 ## Topics
 

@@ -34,8 +34,9 @@ still run after installation; install-cli's restart fallback and deploy's stoppe
 
 If this host has a `[symbols]` section in `theme.toml`, apply replaces just
 that section on the target. The target keeps its other settings. Missing
-source symbols leave the target alone. An invalid source or failed merge
-fails deployment. See [theme symbols](../../docs/design/theme-symbols.md).
+source symbols leave the target alone. An invalid source stops deployment
+before installation. A target merge error fails deployment after config apply
+and the relay check. See [theme symbols](../../docs/design/theme-symbols.md).
 
 Design: [upgrade.md](../../docs/design/upgrade.md) (deploy targets), [vegad.md](../../docs/design/vegad.md).
 

@@ -56,7 +56,7 @@ pub fn script() -> Result<String, String> {
     };
     let encoded = super::overrides::base64(data.as_bytes());
     Ok(format!(
-        "printf '%s' '{encoded}' | base64 -d | \"$HOME/.local/bin/vega\" deploy __symbols >&2"
+        "printf '%s' '{encoded}' | base64 -d | \"$HOME/.local/bin/vega\" deploy __symbols 2>&1"
     ))
 }
 
