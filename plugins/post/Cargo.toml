@@ -19,7 +19,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["formatting", "macros"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "net", "io-util"] }
-vega-herdr = { path = "../../crates/vega-herdr" }
+vega-herdr = { path = "../../crates/vega-herdr", features = ["attachment"] }
 vega-registry = { path = "../../crates/vega-registry" }
 vega-uber-msg = { path = "../../crates/vega-uber-msg" }
 vega-plugin = { path = "../../crates/vega-plugin" }

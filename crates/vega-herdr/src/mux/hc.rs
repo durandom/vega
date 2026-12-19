@@ -3,6 +3,8 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
+#[cfg(all(unix, feature = "attachment"))]
+mod attach;
 #[cfg(windows)]
 mod core_status;
 mod events;
@@ -269,6 +271,14 @@ fn spawn_with_rpc(
 }
 
 impl Mux for Hc {
+    #[cfg(all(unix, feature = "attachment"))]
+    fn attach(
+        &self,
+        view: attachment::View,
+    ) -> attachment::Pending<'static, Box<dyn attachment::Channel>> {
+        Box::pin(attach::open(view))
+    }
+
     fn backend(&self) -> Backend {
         Backend::Hc
     }

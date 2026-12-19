@@ -16,7 +16,14 @@ fn builtin_help_and_usage_do_not_need_a_daemon_or_plugin() {
     for args in [vec!["api", "--help"], vec!["help", "api"]] {
         let output = command(root.path()).args(args).output().unwrap();
         assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("inventory.watch"));
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("inventory.watch"));
+        for &method in vega_api::METHODS {
+            if method.starts_with("terminal.") {
+                assert!(help.contains(method), "missing {method} in vega api help");
+            }
+        }
+        assert!(help.contains("dedicated connection"));
     }
     for args in [
         vec!["api", "call", "health", "[]"],

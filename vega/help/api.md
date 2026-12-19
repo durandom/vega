@@ -60,6 +60,17 @@ Examples:
   vega api call ui.place '{"terminal":"t7","hint":{"kind":"tab","parent":"t6"}}'
   vega api call ui.toast '{"title":"Ready","body":"Review the result"}'
 
+Terminal methods:
+  terminal.attach {terminal, caller?, cols, rows, observe}
+  terminal.input {bytes: <base64>}
+  terminal.resize {cols, rows}
+  terminal.detach {}
+
+Use a dedicated connection after hello. Attachment requires api.ui on the
+local hc host. Observers cannot type or resize. Detach leaves the program
+running. A one-shot api call closes immediately and cannot keep a view open.
+Use vega tui --attach t7 --observe for a read-only view. Ctrl+] detaches.
+
 Read model methods:
   ui.want {ttl_s, projects?: [<project>], client?: <lease name>, toast?: boolean}
   attention.get / attention.watch {project?, host?}

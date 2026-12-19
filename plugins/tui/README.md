@@ -6,10 +6,17 @@ notes, machine and health watches, registration, input, focus requests
 and toast receipts. It never starts vegad or a child command and reads no state files.
 
 Tab or 1–4 changes views, j/k or arrows moves, `/` filters, and q or Ctrl-C quits.
-Enter or f requests focus on the selected terminal through `ui.focus`. The TUI
-cannot display a mux terminal itself and advertises only toast. Focus therefore
-requires another capable UI. Terminal IDs stay visible; attachment is a follow-up.
+Enter or f requests focus on the selected terminal through `ui.focus`. The dashboard
+advertises only toast, so focus requires another capable UI. The selected terminal
+ID stays visible.
 Notes are read-only and opening their view does not mark them read.
+
+Use `vega tui --attach <terminal> [--observe]` to open a live terminal through
+a separate API connection. This requires local hc and the default-off api.ui
+switch. Ctrl+] detaches. Interactive mode forwards bytes and terminal sizes.
+An observer cannot send either. Attachment exits on disconnect. It never
+replays input or closes the underlying terminal. The PTY fixture checks
+input, observation, detach and restoration with a private API peer.
 
 The registry label defaults to `hello.host`, the connected vegad's post identity,
 with `local` as the fallback for older servers. `--host <label>` overrides it.
@@ -55,5 +62,5 @@ human input, API focus, test-backend rendering, offline/empty views, guide and
 CLI discovery. Private PTYs check quit while offline, disconnect, ordinary errors
 and panic restoration. PTY children run in a new session with scratch HOME/XDG.
 
-Follow-up: vega-105f.38 (attach). Machine/health watches and local host identity
+Machine/health watches and local host identity
 are implemented. See `docs/design/vegad-api.md` for the contract.

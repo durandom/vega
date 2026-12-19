@@ -65,6 +65,7 @@ serves the old and the new number for one release.
 |---|---|---|
 | Session | `hello`, `health`, `health.watch`, `delivery.probe` | `relay status --json`, the status files |
 | Inventory | `inventory.get`, `inventory.watch` (one snapshot, then changes with `rev`) | `inventory.json`, `inventory.rev`, `vega mux ls --json` in the mods |
+| Live view | `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.detach` | independent terminal viewer on a dedicated API connection |
 | Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
@@ -701,7 +702,7 @@ new clients tolerate old replies without it.
 
 ## Terminal UI proof of concept (vega-105f.20)
 
-`plugins/tui` adds `vega tui`, a Unix-only UI with one `vega-api::Client`
+The `vega tui` dashboard in `plugins/tui` uses one Unix `vega-api::Client`
 connection. It uses snapshot-first `inventory.watch`, `attention.watch`,
 `notes.watch`, `machines.watch`, `health.watch`, `ui.register`, `ui.event` and `ui.focus`.
 It displays local inventory terminal IDs, agent kind/name/status and attention
@@ -729,11 +730,76 @@ vega-api took 6.37 s on proteus; the added stripped binary is about 1.0 MiB.
 The client adds a bounded readability wait, preserving queued and partial
 frames so the socket owner can service input without another connection.
 
-Terminal attachment remains a gap (vega-105f.38). Machine/health watches and
-local host identity are implemented by vega-105f.39 and vega-105f.40. The default
+Machine/health watches and local host identity are implemented by vega-105f.39 and vega-105f.40. The default
 registry label comes from `hello.host`, falling back to `local` with an older
 vegad. `--host` overrides that label; it does not select a remote endpoint.
 No file or CLI fallback is used.
+
+## Live terminal attachment (vega-105f.38)
+
+The Unix TUI offers a separate `vega tui --attach <terminal> [--observe]`
+mode. It uses only the local API. Ctrl+] detaches. The dashboard, its focus
+key and its reconnect policy are unchanged. Ctrl+] works as a control byte,
+a [Kitty key event](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) or
+an [xterm modifyOtherKeys sequence](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html). This viewer needs no registered
+UI. It requires the owner's `api.ui` switch, off by default. Disabling it
+refuses new views. Existing views end when the connection closes.
+
+Open a fresh same-user socket and negotiate schema 1 with `hello`. Check
+`hello.methods` for `terminal.attach`. A view uses the entire connection.
+In Rust, `vega_api::Client::attach` consumes the client and returns a
+`terminal::Attachment` with `receive`, `input`, `resize` and `detach`.
+Keep draining events between writes. The synchronous client queues at most
+32 events during calls. The one-shot `vega api call` does not keep a view open.
+Active watches, UI registrations and outstanding requests cannot share it.
+A client running inside a terminal should supply its own ID as `caller`
+(the TUI passes HC_TERMINAL_ID when set). Use exact local inventory IDs.
+The server accepts bare, backend-prefixed and local owner-qualified IDs,
+checks the active mux and rejects a matching caller and target. Without a
+caller it cannot detect self-attachment. Remote targets and
+backends without streaming support are unavailable. The first adapter is hc.
+
+```json
+{"id":2,"method":"terminal.attach","params":{"terminal":"hc:local/t7","caller":"t1","cols":100,"rows":32,"observe":false}}
+{"id":2,"result":{"sub":7,"observe":false}}
+{"event":"terminal.output","sub":7,"data":{"bytes":"aGkNCg=="}}
+{"id":3,"method":"terminal.input","params":{"bytes":"YQ=="}}
+{"id":3,"result":{}}
+{"id":4,"method":"terminal.resize","params":{"cols":120,"rows":42}}
+{"id":4,"result":{}}
+{"id":5,"method":"terminal.detach","params":{}}
+{"id":5,"result":{}}
+```
+
+- The example host is `local`. Send an explicit boolean `observe` and
+  positive 16-bit `cols` and `rows`, at most one million cells. Observers
+  can receive `terminal.resized` events with `{cols,rows}` before a new paint.
+  They receive `read_only` on input or resize. An interactive attachment can
+  change the live PTY size and send keystrokes to the running program.
+- The attach reply precedes the initial screen bytes. Each input or output
+  carries 1 to 16384 raw bytes in standard padded base64. Feed the bytes in
+  order to a terminal emulator. Escape sequences and UTF-8 can span events.
+  The server never projects or stores the stream. Output events may
+  interleave with subsequent replies. A successful input or resize means
+  the transport accepted the write. It gives no program-level guarantee.
+- Detach ends only this view. A mux close sends `terminal.closed` with
+  `{reason:"closed"}`. Transport loss may send `{reason:"disconnected"}`
+  or simply end the socket. Discard the connection on any transport error.
+  A new viewer must explicitly attach again. Never replay mutations.
+- The existing client cap, line limit, peer checks and one-second write
+  deadline apply. Allow five seconds to attach. A partial client line has
+  a five-second deadline. Quiet attachments have no idle expiry. Every
+  backend connection belongs to its API socket. The adapter limits an
+  early paint to 256 KiB and returns credit only after forwarding output.
+  Dropping the socket releases the transport even during a partial frame.
+  No terminal kill or remove operation is involved.
+
+The hc adapter negotiates the pinned RPC schema's framed hello and
+`terminal.attach` over `hc connect`. This uses hc's usual local startup
+policy. The adapter checks the returned terminal and
+channel before forwarding any bytes. See the [hc frame format](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/wire.rs)
+and [attach handshake](https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/attach.rs).
+Independent clients only need the JSON-lines contract above.
 
 ## Notify UI channel (vega-105f.13)
 

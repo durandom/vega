@@ -69,7 +69,11 @@ mise run install-cli  # portable CLI part only (also what `vega deploy` runs on 
 ```
 
 Then `vega` with no arguments shows the home view, and `vega skills` lists the agent guides.
-`vega api call hello` calls the local vegad endpoint; `vega api watch inventory.watch` streams snapshots and events. This client is built into `vega`. See [the API design](docs/design/vegad-api.md).
+`vega api call hello` calls the local vegad endpoint. `vega api watch inventory.watch`
+streams snapshots and events. This client is built into `vega`.
+Use `vega tui --attach t7 --observe` to watch a local hc terminal through a
+dedicated connection when `api.ui` is enabled. Ctrl+] detaches the viewer.
+See [the API design](docs/design/vegad-api.md).
 
 ## Onboarding with an agent
 

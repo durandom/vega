@@ -4,6 +4,8 @@ use crate::Failure;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, time::Duration};
 
+#[cfg(all(unix, feature = "attachment"))]
+pub mod attachment;
 pub mod declaration;
 pub mod hc;
 pub mod inventory;
@@ -358,6 +360,19 @@ pub trait Events {
 
 pub trait Mux {
     fn backend(&self) -> Backend;
+    #[cfg(all(unix, feature = "attachment"))]
+    fn attach(
+        &self,
+        _view: attachment::View,
+    ) -> attachment::Pending<'static, Box<dyn attachment::Channel>> {
+        Box::pin(async {
+            Err(Failure::new(
+                "mux_unsupported",
+                "terminal attachment is not available on this mux",
+                "use a supported local terminal",
+            ))
+        })
+    }
     fn caps(&self) -> Caps;
     fn own(&self) -> Result<Option<TerminalId>, Failure>;
     /// Identity-sensitive commands may search a local process tree when
