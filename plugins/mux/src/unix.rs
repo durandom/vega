@@ -6,6 +6,7 @@ mod backend;
 mod dialog;
 mod hc_spawn;
 mod hook;
+mod import;
 mod next;
 mod remote_mode;
 mod remote_spawn;
@@ -244,6 +245,21 @@ enum Cmd {
         /// Child: pane id (e.g. hc:t1w, t9) or its recorded agent name
         target: String,
     },
+    /// Recover a local hc spawn record from a verified launch and session
+    #[command(after_help = include_str!("../help/import.md"))]
+    Import {
+        /// Original local hc terminal ID
+        target: String,
+        /// Original harness
+        #[arg(long, value_parser = ["claude", "codex", "pi"])]
+        kind: String,
+        /// Absolute launch directory on this host
+        #[arg(long)]
+        cwd: String,
+        /// Exact local session ID from that harness
+        #[arg(long)]
+        session: String,
+    },
     /// Resume a lost agent in its kept terminal, or respawn a closed one
     #[command(after_help = include_str!("../help/reopen.md"))]
     Reopen {
@@ -453,7 +469,10 @@ fn main() -> ExitCode {
             if cli.backend.as_deref().is_some_and(|expected| expected != mux.backend().to_string()) && needs_mux {
                 return failure_exit(&Failure::new("mux_mismatch", "--backend disagrees with the host declaration", "run the command on the owning host with its declared backend"), live_command, mode_json);
             }
-            let _ = mux.own();
+            // The caller probe can save a session. Import must validate before writing.
+            if !matches!(cli.cmd, Some(Cmd::Import { .. })) {
+                let _ = mux.own();
+            }
         }
         Err(error) if needs_mux => return failure_exit(&error, live_command, mode_json),
         Err(_) => (),
@@ -542,6 +561,7 @@ fn main() -> ExitCode {
         Some(Cmd::Close { target }) => backend::close(&target),
         Some(Cmd::Closed) => reopen::receipt::closed(),
         Some(Cmd::Dismiss { target }) => dismiss(&target),
+        Some(Cmd::Import { target, kind, cwd, session }) => import::run(&target, &kind, &cwd, &session),
         Some(Cmd::Reopen { targets }) => reopen::run_all(&targets),
         Some(Cmd::Next { status }) => next::run(&status),
         Some(Cmd::Mode { target, mode, json }) => set_mode(&target, mode, json),

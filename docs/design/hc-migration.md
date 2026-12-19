@@ -384,6 +384,23 @@ wait share 90 seconds. Timeouts before post-start abort with the phase name.
 At the deadline mux warns and leaves post-start running. Remote preparation
 adds those 90 seconds to the separate 120-second checkout budget.
 
+### Importing a retained local hc launch
+
+For an older terminal without a spawn record, `vega mux import` takes the
+original local ID, harness, session ID and absolute cwd. It checks the
+terminal ID, name, launch cwd, direct harness argv and labels. It verifies
+that an exact-ID local log names both this session and its directory. A
+matching filename alone is insufficient. A missing or ambiguous launch
+requires manual recovery.
+
+Import retains the recorded parent and supported harness options, using
+the normal Vega launch defaults. The recorded mode wins over the mode
+label. Without either, legacy children stay headless and a parentless
+terminal is headed. Import copies no prompts or environment. Atomic
+creation protects a record saved concurrently by the daemon or a hook.
+The subsequent `reopen` checks for a matching idle shell or a closed agent.
+`vega uac adopt` independently changes supervision.
+
 ### Toolbox launch of local hc spawns (vega-alc)
 
 The vega binaries are built in the `code` toolbox and can need a newer glibc than the host has, so

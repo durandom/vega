@@ -29,9 +29,11 @@ spawns have no record; `vega uac claim` records the UAC's own terminal. This
 machine only. Extra harness arguments are retained. Explicit --env values are
 never stored or replayed.
 
-Recovery for a pre-upgrade spawn (`spawn_not_found`): no durable record exists,
-so vega cannot safely reconstruct the harness session, cwd or launch arguments.
-On the lane host, find and resume the original harness session in its original
+A pre-upgrade spawn can lack a durable record (spawn_not_found). If the lane
+host retains the original hc launch, use `vega mux import --help` there to
+validate an explicit session ID and cwd before reopening.
+
+If the launch is gone, find and resume the original session on its host in its
 worktree (for example `codex resume <session-id>`), using `hc run --no-parent`
 if a new terminal is needed. From the current UAC, re-parent each lane with
 `vega uac adopt hc:<host>/<pane>` (add `--headless` for unattended lanes).
