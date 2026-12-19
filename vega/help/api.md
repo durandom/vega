@@ -54,6 +54,10 @@ This setting is named api.ui. Default off uses the in-process Ui path.
 Set ui = false or remove the file to roll back. No restart is needed.
 With vegad down, mux warns on stderr and falls back. Spawn still works without a UI.
 After enabling, check health, spawn placement, mux next, and sidebar space hints.
+On macOS this also enables desktop input sampling on full registry rounds
+when herdr-app is reachable or a UI is registered. Hardware activity in other
+apps can advance human_at. It does not choose which UI gets focus or placement.
+Only the counter and elapsed time are read. Explicit ui.event works either way.
 
 Examples:
   vega api call ui.focus '{"terminal":"t7"}'

@@ -7,7 +7,7 @@
 //!   carries it as `engaged_at` (`uber_state::published`).
 //! - **End**: `WINDOW` without Slayer input, or human input on any host after it:
 //!   a host's beat carries the time in its `human.json` as `human_at`.
-//!   vegad writes it on `ui.event` human input reports.
+//!   vegad combines UI reports and gated macOS HID input.
 //!
 //! `View::uber_engaged` decides from the registry; `decide` is the rule.
 
@@ -33,7 +33,7 @@ pub fn input_file() -> Option<PathBuf> {
 }
 
 /// `uber/human.json` = {at}: this host's last human input (Unix seconds),
-/// written by vegad from UI events, independently of an Uber claim.
+/// written by vegad from UI and desktop input, independently of an Uber claim.
 pub fn human_file() -> Option<PathBuf> {
     Some(uber_dir()?.join("human.json"))
 }

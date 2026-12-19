@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 344 · 2026-12-19
+
+- feature: On macOS with api.ui enabled, vegad can now include desktop
+  hardware input in human_at when herdr-app accepts a local socket
+  connection or a UI is registered.
+  Activity in other apps also counts and may move the notification seat
+  or end the Uber engaged window.
+  The source reads event counts and elapsed time only.
+
 ## 343 · 2026-12-19
 
 - feature: `vega tui --attach <terminal> [--observe]` opens a local hc
