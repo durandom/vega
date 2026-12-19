@@ -29,6 +29,8 @@ pub fn receive(payload: &str) -> Result<(), Failure> {
         serde_json::from_value(request["record"].clone()).map_err(|_| invalid())?;
     if (cfg!(any(windows, feature = "target-only"))
         && !matches!(record.kind.as_str(), "codex" | "claude"))
+        // Worktree restoration paths must be observed on this host at close.
+        || record.checkout.is_some()
         || machine().is_some()
         || request["schema"] != 1
         || !vega_herdr::mux::TerminalId::parse(&format!("{}:{}", record.backend, record.pane))

@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 338 · 2026-12-19
+
+- feature: `vega mux close` prints a recovery receipt for recorded local hc
+  agents. Use `vega mux closed` to find their session IDs. Reopen can
+  recreate a removed linked worktree at its original path when its saved
+  local branch still exists. Reopen refuses an existing linked checkout
+  that has switched away from the recorded branch.
+
 ## 337 · 2026-12-19
 
 - feature: `vega mux spawn --worktree` checks mise trust in new checkouts

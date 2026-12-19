@@ -90,19 +90,28 @@ Deviations from section 3 below:
 
 ### `reopen` (added 2026-10-21, vega-lhc.168)
 
-`vega mux reopen <name|pane>` resumes a closed Claude or Codex sentinel without a
+`vega mux reopen <name|pane>` resumes a closed Claude, Codex or Pi sentinel without a
 new brief. Spawn atomically keeps identity under `$XDG_STATE_HOME/vega/spawns/`:
 name, pane, kind, cwd, original parent (including host), headed/headless mode,
 task label, extra harness args and the session ID herdr reports. It captures
 that ID after startup and brief delivery; close refreshes it before removing the
 pane and supervision records. The durable spawn record survives close.
 
-Reopen uses the same cwd directly in a new workspace, so both worktree and plain
-`--cwd` spawns work and a removed directory is refused rather than recreated.
-The saved parent and mode are installed before agent startup. The installed CLIs'
-help confirms `claude --resume <id>` and `codex resume <id>`; args and lifecycle
-have unit tests. Pi/agy return `unsupported_kind`; no recorded session returns
-`no_session`, a removed directory `cwd_gone`, and a running name `agent_running`.
+Close prints the local hc record as a receipt with its pane, name, kind, parent,
+Git branch, worktree path, cwd and session. It includes a pane-specific reopen
+command and the manual harness command when available. `vega mux closed` compares
+local hc records with live terminals. Earlier records can lack Git metadata.
+
+At close, mux asks Git for the root, common directory, worktree Git directory and
+symbolic HEAD. Only a linked worktree on a named branch can be recreated. After
+checking the session and refusing a live pane or name, reopen verifies the local
+branch and uses `git worktree add --no-guess-remote` at the recorded path. A
+missing branch returns `branch_gone`. An existing linked worktree must still
+match the recorded root, repository and branch. Switching branches or detaching
+from the saved branch returns `worktree_mismatch` before launch. Reopen never
+changes that checkout. Missing plain directories still return `cwd_gone`. The
+saved parent and mode are restored. Supported resume arguments are
+`claude --resume <id>`, `codex resume <id>` and `pi --session <id>`.
 This first version is local only, stores no explicit `--env` values, and needs no
 daemon changes. It replaces the old record when creating the resumed pane, so a
 startup dialog cannot leave duplicate name records. `spawn --resume` remains

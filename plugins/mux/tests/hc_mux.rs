@@ -809,6 +809,223 @@ fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
         .any(|w| w[0] == "resume" && w[1] == "session-8"));
 }
 #[test]
+fn closing_a_plain_directory_prints_claude_fallback_without_recreating_it() {
+    let f = Fixture::new();
+    let dir = f.root().join("plain");
+    fs::create_dir(&dir).unwrap();
+    f.run(&[
+        "spawn",
+        "worker",
+        "--kind",
+        "claude",
+        "--cwd",
+        dir.to_str().unwrap(),
+        "--",
+        "--model",
+        "chosen",
+    ]);
+    success(
+        f.cmd()
+            .env("HC_TERMINAL_ID", "t8")
+            .env("CLAUDE_CODE_SESSION_ID", "session-8")
+            .args(["show", "t8"])
+            .output()
+            .unwrap(),
+    );
+    assert!(f
+        .run(&["close", "t8"])
+        .contains("fallback: claude --resume session-8"));
+    fs::remove_dir(&dir).unwrap();
+    let out = f.cmd().args(["reopen", "worker"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("cwd_gone"));
+    assert!(!dir.exists());
+}
+
+#[test]
+fn close_receipt_lists_and_restores_the_original_linked_worktree() {
+    let f = Fixture::new();
+    let repo = f.root().join("repo");
+    // macOS tempdirs can use /var while Git reports /private/var.
+    let parent = f.root().join("trees");
+    fs::create_dir(&parent).unwrap();
+    let alias = f.root().join("alias");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let tree = parent.join("original path");
+    let cwd = alias.join("original path");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        success(
+            Command::new("git")
+                .current_dir(&repo)
+                .env_clear()
+                .env("HOME", f.root())
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+        "--trailer",
+        "Assisted-by: codex:gpt-6.3-astra",
+    ]);
+    let path = tree.to_str().unwrap();
+    git(&["worktree", "add", "-b", "fix/order", path]);
+    let root = tree.canonicalize().unwrap();
+    f.run(&[
+        "spawn",
+        "worker",
+        "--kind",
+        "codex",
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--",
+        "-m",
+        "chosen",
+    ]);
+    success(
+        f.cmd()
+            .env("HC_TERMINAL_ID", "t8")
+            .env("CODEX_THREAD_ID", "session-8")
+            .args(["show", "t8"])
+            .output()
+            .unwrap(),
+    );
+    assert!(f.run(&["closed"]).contains("closed[0]"));
+    let receipt = f.run(&["close", "worker"]);
+    for part in [
+        "worker",
+        "codex",
+        "t7",
+        "fix/order",
+        root.to_str().unwrap(),
+        "session-8",
+        "vega mux reopen t8",
+        "codex resume session-8",
+    ] {
+        assert!(receipt.contains(part), "{part}: {receipt}");
+    }
+    // The path can still exist while somebody else uses a different branch.
+    // Never switch it back or send the previous agent into that checkout.
+    git(&["-C", path, "switch", "-c", "another"]);
+    for branch in ["another", ""] {
+        if branch.is_empty() {
+            git(&["-C", path, "switch", "--detach"]);
+        }
+        let changed = f.cmd().args(["reopen", "t8"]).output().unwrap();
+        assert!(!changed.status.success(), "{changed:?}");
+        assert!(String::from_utf8_lossy(&changed.stdout).contains("worktree_mismatch"));
+        assert_eq!(
+            git(&["-C", path, "branch", "--show-current"]).trim(),
+            branch
+        );
+        assert_eq!(f.calls().iter().filter(|v| v[0] == "run").count(), 1);
+    }
+    git(&["-C", path, "switch", "fix/order"]);
+    git(&["worktree", "remove", path]);
+    let repeated = f.run(&["close", "t8"]);
+    assert!(
+        repeated.contains("fix/order") && repeated.contains("already absent"),
+        "{repeated}"
+    );
+    let other_host = f
+        .cmd()
+        .args(["--machine", "remote", "closed"])
+        .output()
+        .unwrap();
+    assert!(!other_host.status.success());
+    let list = f.run(&["closed"]);
+    for part in [
+        "closed[1]",
+        "t8",
+        "worker",
+        "codex",
+        "fix/order",
+        root.to_str().unwrap(),
+        "session-8",
+        "vega mux reopen",
+    ] {
+        assert!(list.contains(part), "{part}: {list}");
+    }
+    assert!(!tree.exists(), "listing must not recreate anything");
+
+    // A changed alias must not silently restore into the old physical path.
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&repo, &alias).unwrap();
+    let moved = f.cmd().args(["reopen", "t8"]).output().unwrap();
+    assert!(!moved.status.success(), "{moved:?}");
+    assert!(String::from_utf8_lossy(&moved.stdout).contains("worktree_mismatch"));
+    assert!(!tree.exists() && !cwd.exists());
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+
+    // Refuse to use a new occupant of the old path.
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("marker"), "unrelated").unwrap();
+    let clash = f.cmd().args(["reopen", "t8"]).output().unwrap();
+    assert!(!clash.status.success(), "{clash:?}");
+    assert!(String::from_utf8_lossy(&clash.stdout).contains("worktree_mismatch"));
+    assert_eq!(
+        fs::read_to_string(tree.join("marker")).unwrap(),
+        "unrelated"
+    );
+    fs::remove_file(tree.join("marker")).unwrap();
+    fs::remove_dir(&tree).unwrap();
+
+    // A branch checked out somewhere else must stay there.
+    let other = f.root().join("busy");
+    git(&["worktree", "add", other.to_str().unwrap(), "fix/order"]);
+    let busy = f.cmd().args(["reopen", "t8"]).output().unwrap();
+    assert!(!busy.status.success(), "{busy:?}");
+    assert!(String::from_utf8_lossy(&busy.stdout).contains("worktree_restore_failed"));
+    assert!(!tree.exists());
+    assert_eq!(
+        git(&["-C", other.to_str().unwrap(), "branch", "--show-current"]).trim(),
+        "fix/order"
+    );
+    git(&["worktree", "remove", other.to_str().unwrap()]);
+
+    f.run(&["reopen", "t8"]);
+    assert_eq!(
+        git(&["-C", path, "branch", "--show-current"]).trim(),
+        "fix/order"
+    );
+    let calls = f.calls();
+    let runs: Vec<_> = calls.iter().filter(|v| v[0] == "run").collect();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1][1]["cwd"], cwd.to_str().unwrap());
+    let args = runs[1][1]["argv"].as_array().unwrap();
+    assert!(args
+        .windows(2)
+        .any(|p| p[0] == "resume" && p[1] == "session-8"));
+    assert!(f.run(&["closed"]).contains("closed[0]"));
+
+    f.run(&["close", "worker"]);
+    git(&["worktree", "remove", path]);
+    git(&["branch", "-d", "fix/order"]);
+    let gone = f.cmd().args(["reopen", "worker"]).output().unwrap();
+    assert!(!gone.status.success());
+    let message = String::from_utf8_lossy(&gone.stdout);
+    assert!(
+        message.contains("branch_gone") && message.contains("fix/order"),
+        "{message}"
+    );
+    assert!(!tree.exists());
+    assert_eq!(f.calls().iter().filter(|v| v[0] == "run").count(), 2);
+}
+
+#[test]
 fn hook_session_refresh_preserves_spawn_policy_and_ignores_session_end() {
     use std::io::Write;
     use std::process::Stdio;
@@ -2339,6 +2556,8 @@ fn target_spawn_receiver_rejects_tui_and_invalid_requests() {
         serde_json::json!({"record":{"backend":"herdr"}}),
         serde_json::json!({"record":{"backend":"herdr","pane":"w1:p2"}}),
         serde_json::json!({"record":{"mode":"bogus"}}),
+        // The target only learns checkout paths from its own local Git.
+        serde_json::json!({"record":{"checkout":{"root":"/old","common":"/repo","linked":true,"branch":"main"}}}),
         serde_json::json!({"undelivered":false}),
     ] {
         let mut invalid = request.clone();
@@ -3219,7 +3438,15 @@ fn absent_close_forgets_policy_records_but_keeps_reopen_receipt() {
         let mode = state.join("modes/local_hc-7438");
         assert!(mode.exists());
         fs::write(f.root().join("terminals.json"), "{}").unwrap();
-        assert!(f.run(&["close", target]).contains("already absent"));
+        let out = f.run(&["close", target]);
+        assert!(
+            out.contains("already absent") && out.contains("receipt[1]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("no agent session") && !out.contains("fallback:"),
+            "{out}"
+        );
         assert!(!mode.exists());
         assert!(!state.join("parents/local_hc-7438").exists());
         assert!(state.join("spawns/local_hc-7438").exists());

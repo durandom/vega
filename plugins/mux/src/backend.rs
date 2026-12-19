@@ -167,8 +167,10 @@ pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
         Ok(t) => t,
         Err(f) if f.is_not_found() => {
-            if let Some(id) = TerminalId::parse(&address(target)?) {
-                forget(&id.record_address());
+            let receipt = if let Some(id) = TerminalId::parse(&address(target)?) {
+                let pane = id.record_address();
+                forget(&pane);
+                vega_herdr::state::spawn_records().into_iter().find(|r| r.pane == pane)
             } else {
                 let backend = mux::current()?.backend().to_string();
                 let records: Vec<_> = vega_herdr::state::spawn_records()
@@ -178,9 +180,23 @@ pub fn close(target: &str) -> Result<(), Failure> {
                 // A stale name can have several occupants; never pick one arbitrarily.
                 if let [record] = records.as_slice() {
                     forget(&record.pane);
+                    Some(record.clone())
+                } else {
+                    None
                 }
-            }
+            };
             println!("closed: {target} (already absent)");
+            if let Some(mut record) = receipt {
+                // Capture an already-exited spawn before its tree is removed,
+                // but keep a previous receipt across repeated close calls.
+                if record.checkout.is_none() {
+                    reopen::receipt::snapshot(&mut record);
+                    if record.checkout.is_some() {
+                        reopen::save_best_effort(&record);
+                    }
+                }
+                reopen::receipt::print(&record);
+            }
             return Ok(());
         }
         Err(f) => return Err(f),
@@ -193,7 +209,7 @@ pub fn close(target: &str) -> Result<(), Failure> {
             "close another agent",
         ));
     }
-    reopen::snapshot(&agent_view(&t));
+    let receipt = reopen::snapshot(&agent_view(&t));
     let mux = mux::current()?;
     if t.meta
         .get("vega.worktree-placeholder")
@@ -213,6 +229,9 @@ pub fn close(target: &str) -> Result<(), Failure> {
     mux.remove(&t.id)?;
     forget(&pane);
     println!("closed: {pane}");
+    if let Some(record) = receipt {
+        reopen::receipt::print(&record);
+    }
     Ok(())
 }
 

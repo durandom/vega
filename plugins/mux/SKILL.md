@@ -27,8 +27,9 @@ description: Lists, inspects, messages and spawns coding agents in hc or Rex ter
   Without a bead choose a tier, or supply explicit `-m`/`--model` after `--`.
   `--effort low|medium|high` defaults to medium.
 - `--worktree <branch> --base <ref>` uses Worktrunk; without an app it uses worktree cwd.
-  `close <target>` closes the agent; `dismiss <child>` clears a handled waiting hand.
-  `reopen <target>` supports hc recovery. `next` focuses through herdr-app.
+  `close <target>` prints a local hc recovery receipt. `closed` lists saved sessions.
+  `reopen <target>` can restore a removed worktree from its saved local branch.
+  `dismiss <child>` clears a handled waiting hand. `next` focuses through herdr-app.
 - hc remote: `--machine <host>`, spawn needs `--cwd`. Rex terminal operations run
   on their owning host; broker mail crosses hosts. Never approve trust/permission dialogs.
 

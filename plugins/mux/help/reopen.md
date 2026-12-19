@@ -6,15 +6,28 @@ types `cd <cwd> && <recorded env> <launch argv> <resume>` into it: same terminal
 address, labels and parent. vegad offers this once per boot (see below).
 
 Closed: respawns in its recorded directory and a new tab, with the same name,
-kind, parent and headed/headless mode. The directory must still exist. Close keeps
-the spawn record and refreshes the session id before closing the pane.
+kind, parent and headed/headless mode. Before closing a local hc spawn, close
+refreshes its session ID and records the checkout. The receipt includes a reopen
+command and a manual fallback for supported sessions. Use `vega mux closed` to
+list local records without a live terminal. Older records can lack Git details.
+
+If a linked worktree was removed, reopen uses the original repository and saved
+local branch to recreate it at the exact recorded path. It never creates a branch
+or replaces an unrelated directory. If the linked worktree still exists, its
+repository and branch must match the receipt. Switching branches or detaching
+a recorded branch leaves that checkout untouched and returns worktree_mismatch.
+Check for local work before switching it back. Restore a missing local branch
+(branch_gone), a removed plain directory or a removed detached checkout yourself.
+Git restores committed files only.
+To keep a branch for later, use `wt remove --no-delete-branch <branch>`.
+Run any needed Worktrunk setup separately after restoring.
 
 Resume: claude --resume <id>, codex resume <id>, pi --session <id> (pi: the session
 file its launch started). Other kinds: unsupported_kind. No saved session:
 no_session; missing directory: cwd_gone; a running name: agent_running. Older
 spawns have no record; `vega uac claim` records the UAC's own terminal. This
-machine only. Extra harness args are retained; explicit --env values are not
-stored or replayed.
+machine only. Extra harness arguments are retained. Explicit --env values are
+never stored or replayed.
 
 Recovery for a pre-upgrade spawn (`spawn_not_found`): no durable record exists,
 so vega cannot safely reconstruct the harness session, cwd or launch arguments.
@@ -33,5 +46,6 @@ After a boot vegad finds lost agents once and, per ~/.config/vega/resume.toml
 command or resumes them itself.
 
 Examples:
+  vega mux closed
   vega mux reopen fix-login
   vega mux reopen t1b t2c

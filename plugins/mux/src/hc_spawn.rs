@@ -553,6 +553,7 @@ pub fn reopen(r: &SpawnRecord, extra: &[String]) -> Result<(), Failure> {
         }
     }
     reopen::save(r)?;
+    reopen::receipt::ensure_cwd(r)?;
     spawn(
         &r.name,
         &r.kind,

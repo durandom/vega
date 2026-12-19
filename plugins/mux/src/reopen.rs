@@ -2,6 +2,8 @@
 use super::*;
 use vega_herdr::state::{save_spawn, spawn_records, SpawnRecord};
 
+pub(crate) mod receipt;
+
 /// Store an absolute cwd without changing the path passed to a fresh spawn.
 pub fn recorded_cwd(cwd: &str) -> String {
     let path = Path::new(cwd);
@@ -52,7 +54,7 @@ pub fn capture(record: &mut SpawnRecord) {
     }
 }
 
-pub fn snapshot(agent: &Value) {
+pub fn snapshot(agent: &Value) -> Option<SpawnRecord> {
     let pane = str_of(agent, "pane_id");
     if let Some(mut r) = spawn_records()
         .into_iter()
@@ -62,8 +64,11 @@ pub fn snapshot(agent: &Value) {
         r.parent = parent_of(pane, &r.name);
         r.mode = mode_of(machine(), pane, &r.name).as_str().into();
         r.task = saved_task(pane);
+        receipt::snapshot(&mut r);
         save_best_effort(&r);
+        return Some(r);
     }
+    None
 }
 
 use vega_herdr::resume::resume_args;
@@ -130,13 +135,6 @@ pub fn run(target: &str) -> Result<(), Failure> {
     }
     let mut extra = r.extra.clone();
     extra.extend(resume_args(&r.kind, r.session.as_deref())?);
-    if !Path::new(&r.cwd).is_dir() {
-        return Err(Failure::new(
-            "cwd_gone",
-            format!("recorded cwd {} no longer exists", cell(&r.cwd)),
-            "restore the directory or worktree before reopening",
-        ));
-    }
     crate::hc_spawn::reopen(&r, &extra)
 }
 
