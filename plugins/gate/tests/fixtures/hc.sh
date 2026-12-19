@@ -16,6 +16,15 @@ def fail(message,kind):
  sys.exit()
 def terminal(addr):
  return {"address":addr,"state":"live","argv":[],"cwd":"/nonexistent","created_ms":0,"screen":"exact","cols":80,"rows":24,"labels":{}}
+if op=="list":
+ rows=[]
+ if os.environ.get("TEST_GATE_ANCESTOR"):
+  for addr in ["peer/t2", "t1"]:
+   t=terminal(addr)
+   t.update(pid=os.getppid(),name="author",status={"app":"claude-code","state":"working"})
+   rows.append(t)
+ emit({"hidden_finished":0,"machines":[],"terminals":rows})
+ sys.exit()
 a=[op]
 if op=="run":
  a += ["--bg","--no-parent","--outlive-parent","--name",p["name"],"--cwd",p["cwd"]]

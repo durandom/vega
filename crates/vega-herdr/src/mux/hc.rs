@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 #[cfg(windows)]
 mod core_status;
 mod events;
+mod identity;
 #[cfg(windows)]
 pub use core_status::core_status;
 
@@ -292,6 +293,13 @@ impl Mux for Hc {
             Err(f) if f.code == "not_in_terminal" => Ok(None),
             Err(f) => Err(f),
         }
+    }
+    fn agent_caller(&self) -> Result<Option<TerminalId>, Failure> {
+        // Never reinterpret stale or invalid explicit context.
+        if std::env::var_os("HC_TERMINAL_ID").is_some_and(|s| !s.is_empty()) {
+            return self.own();
+        }
+        identity::discover(self)
     }
     fn machines(&self) -> Result<Vec<Machine>, Failure> {
         let v = call("machine.list", json!({}))?;

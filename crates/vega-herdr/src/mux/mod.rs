@@ -360,6 +360,11 @@ pub trait Mux {
     fn backend(&self) -> Backend;
     fn caps(&self) -> Caps;
     fn own(&self) -> Result<Option<TerminalId>, Failure>;
+    /// Identity-sensitive commands may search a local process tree when
+    /// the agent's tool shell lost its terminal ID.
+    fn agent_caller(&self) -> Result<Option<TerminalId>, Failure> {
+        self.own()
+    }
     fn machines(&self) -> Result<Vec<Machine>, Failure>;
     fn list(&self) -> Result<Vec<Terminal>, Failure>;
     /// A bounded inventory read for health probes.

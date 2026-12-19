@@ -2,24 +2,29 @@
 use vega_herdr::mux::{self, Terminal, TerminalId};
 use vega_herdr::pane::Backend;
 
+/// Reviewer authorization still requires an explicit terminal ID.
 pub fn own() -> Result<Option<(Backend, String)>, String> {
+    identity(false)
+}
+
+pub fn author() -> Result<Option<(Backend, String)>, String> {
+    identity(true)
+}
+
+fn identity(discover: bool) -> Result<Option<(Backend, String)>, String> {
     require_native_lineage().map_err(|f| format!("{}: {}; {}", f.code, f.message, f.hint))?;
-    if !std::env::var("HC_TERMINAL_ID").is_ok_and(|s| !s.is_empty()) {
+    let explicit = std::env::var_os("HC_TERMINAL_ID").is_some_and(|id| !id.is_empty());
+    if !explicit && !discover {
         return Ok(None);
     }
-    mux::current()
-        .and_then(|mux| mux.own())
-        .and_then(|t| {
-            t.map(|id| Some((Backend::Hc, id.address())))
-                .ok_or_else(|| {
-                    vega_herdr::Failure::new(
-                        "not_in_terminal",
-                        "no terminal hosts this process",
-                        "run this from a terminal with its context and process ancestry intact",
-                    )
-                })
-        })
-        .map_err(|e| e.message)
+    let id = mux::current()
+        .and_then(|mux| mux.agent_caller())
+        .map_err(|e| e.message)?;
+    match id {
+        Some(id) => Ok(Some((Backend::Hc, id.address()))),
+        None if explicit => Err("no terminal hosts this process".into()),
+        None => Ok(None),
+    }
 }
 
 pub fn get(pane: &str) -> Result<Terminal, String> {

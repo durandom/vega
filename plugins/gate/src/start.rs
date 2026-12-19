@@ -167,7 +167,10 @@ pub fn skip(dir: &Path, plan: &Plan, branch: &str) -> Result<Vec<String>, String
         "skipped",
         &[
             ("actor", who("BEADS_ACTOR")),
-            ("pane", terminal::own()?.map(|(_, p)| p).unwrap_or_default()),
+            (
+                "pane",
+                terminal::author()?.map(|(_, p)| p).unwrap_or_default(),
+            ),
             ("reason", who("VEGA_GATE_REASON")),
         ],
     )
@@ -417,7 +420,7 @@ pub fn start_from(
     if let Some((k, m)) = author::from_pane() {
         author.add(Some(k), m);
     }
-    let identity = terminal::own()?;
+    let identity = terminal::author()?;
     let author_pane = identity.map(|(_, pane)| pane).unwrap_or_default();
     let repo = toplevel(dir)?;
     let mut reviews = l.reviews.clone();
@@ -842,7 +845,7 @@ fn spawn_review(
     let work = cache_dir().join(&review);
     make_clone(dir, &clone, &plan.head)?;
     let rubrics = export_rubrics(dir, plan, cfg, segs, &work)?;
-    let (backend, author_pane) = terminal::own()?.ok_or("no terminal")?;
+    let (backend, author_pane) = terminal::author()?.ok_or("no terminal")?;
     let repo = toplevel(dir)?;
     let name = repo
         .file_name()

@@ -91,11 +91,18 @@ by a command inside a shell terminal survives that command (the shell is the roo
 - `HC_TERMINAL_ID` set (with `HC_TERMINAL_SOCKET`, `HC_SCOPE`): hc world.
 - It is verified against the process ancestry (the pids of `terminal.get {terminal: $HC_TERMINAL_ID}`),
   so a stale variable never claims a terminal.
-- Not set: no terminal. Gate's fail-open message becomes "no terminal" instead of "no herdr".
+- When the ID is absent, gate, `uac answer` and orchestration check for agent
+  session or hc context hints, or an hc ancestor. These only trigger lookup.
+  A live local terminal must own the nearest matching PID in the process
+  ancestry (or the unique toolbox client's ancestry). A tie fails. The
+  terminal and PID are checked again before use. An invalid or stale
+  explicit ID never falls back to another terminal. No match leaves gate's
+  existing unhosted behavior in place. Ordinary identity queries still
+  require the environment ID.
 - Long-lived daemons (vegad) strip `HC_*`.
 
-One helper in `crates/vega-herdr`, `own_terminal()`, returns `Herdr(w1:p2)` or `Hc(t7)`; every `me()` caller
-that only needs its own identity moves to it.
+The shared mux adapter exposes `own()` for ordinary identity and
+`agent_caller()` for these three commands. The removed TUI ID has no authority.
 
 ## Addresses and the registry
 

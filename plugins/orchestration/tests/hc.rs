@@ -1,9 +1,11 @@
+#![cfg(unix)]
 #[path = "../../../crates/vega-herdr/tests/fixtures/own-terminal.rs"]
 mod common;
 #[test]
 fn hc_wait_and_clear_use_verified_caller() {
     let (dir, mut c) = common::fixture(env!("CARGO_BIN_EXE_vega-orchestration"));
     let o = c
+        .env_remove("HC_TERMINAL_ID")
         .args(["waiting", "--on", "Slayer", "--for", "decision pending"])
         .output()
         .unwrap();

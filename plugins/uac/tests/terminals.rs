@@ -103,7 +103,7 @@ esac"#,
         script(&bin, "vega", "printf '%s\\n' \"$*\" >> \"$HOME/mail\"");
         script(&bin, "gh", "echo '{}'");
         let child = "t2";
-        let terminal = |p: &str| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":p,"name":p,"state":"live","pid":std::process::id(),"status":{"app":"codex","state":"idle"},"cwd":root});
+        let terminal = |p: &str| json!({"argv":[],"labels":{},"created_ms":0,"screen":"exact","cols":80,"rows":24,"address":p,"name":p,"state":"live","pid":if p=="t1"{std::process::id()}else{1},"status":{"app":"codex","state":"idle"},"cwd":root});
         for (name, value) in [
             ("me", terminal("t1")),
             ("child", terminal("t2")),
@@ -134,6 +134,10 @@ esac"#,
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("HC_TERMINAL_ID", "t1");
+            if args.first() == Some(&"answer") {
+                cmd.env_remove("HC_TERMINAL_ID")
+                    .env("CODEX_THREAD_ID", "fixture");
+            }
             cmd.output().unwrap()
         };
         let call = |args: &[&str]| {

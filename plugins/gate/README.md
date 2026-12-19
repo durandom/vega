@@ -25,5 +25,7 @@ Review state records backend `hc`; records without it, or from the removed herdr
 and ignored. A verdict requires matching
 review state and label plus verified process ancestry. Verdict delivery keeps using `hc send`
 directly until hc offers an atomic idle-or-done guard (vega-0h4c.17); direct `hc send` proves
-synchronous delivery. Without an hc terminal context the gate records
-"no terminal"; stale context is an error rather than absence.
+synchronous delivery. If the author's tool shell loses `HC_TERMINAL_ID`,
+gate looks for a live local terminal in the process tree and rechecks the
+match. A stale ID or ambiguous match is an error. An unhosted author still
+gets "no terminal". Reviewers need their explicit verified terminal ID.
