@@ -46,10 +46,11 @@ pub fn spawn(
         vega_herdr::paused::check(m)?;
         let list = mux.machines()?;
         if !list.iter().any(|saved| saved.name == m) {
+            let here = vega_herdr::state::post_host();
             return Err(Failure::new(
                 "unknown_machine",
-                "no saved machine matches --machine",
-                "inspect the saved machine inventory",
+                format!("caller on {here} has no saved --machine label {}", cell(m)),
+                &format!("check `hc machine ls` on {here} and use the exact saved label"),
             ));
         }
     }

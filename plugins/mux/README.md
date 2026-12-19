@@ -30,6 +30,9 @@ Reusing an existing worktree skips creation hooks.
 
 Target commands accept a name, `t7`, `hc:t7` or `hc:machine/t7`.
 `--machine` lookup uses `hc machine ls`. Remote spawn refuses corporate-to-private control.
+Run from the intended parent terminal so hc can forward the caller to the
+destination. A native explicit parent must resolve locally on the destination
+core. For an existing lane after a reboot, see `vega mux reopen --help`.
 
 `mode --machine <host> <pane> [headed|headless]` executes on the pane host through
 hc, so its local mode query, question hooks and `vega review start` share the same
