@@ -348,8 +348,10 @@ then fast-forward only; a fresh host clones that branch. Divergence fails before
 stays on the selected branch; omit `--from-branch` on the next deploy to return to `main`.
 A host whose checkout sits on a feature branch makes gitsync skip main's fast-forward if no other
 checkout has main checked out ([git-sync.md](git-sync.md)). Deploy status always compares with pushed
-`main`. After install, the deploying host's local config overrides replace the target's and
-`vega config apply` runs; config failures never fail the deploy.
+`main`. After install, the deploying host's local config overrides replace the target's.
+Deploy also merges any local [theme symbols](theme-symbols.md#deployment) into
+the target's `theme.toml`. A merge failure fails that deployment after
+`vega config apply` and the relay check. Config apply failures remain nonfatal.
 
 `vega deploy apply` restarts no running vegad itself: it re-execs into the new binary,
 or install-cli's fallback restarts it. A stopped vegad is started once (`relay start`, with

@@ -3523,6 +3523,7 @@ dependencies = [
  "clap",
  "serde_json",
  "tempfile",
+ "toml_edit",
  "vega-build",
  "vega-herdr",
  "vega-plugin",

@@ -32,6 +32,12 @@ main's fast-forward ([git-sync.md](../../docs/design/git-sync.md)). `vega deploy
 against pushed `main`, including after a feature branch deploy. Config overrides and `vega config apply`
 still run after installation; install-cli's restart fallback and deploy's stopped-vegad start still apply.
 
+If this host has a `[symbols]` section in `theme.toml`, apply replaces just
+that section on the target. The target keeps its other settings. Missing
+source symbols leave the target alone. An invalid source stops deployment
+before installation. A target merge error fails deployment after config apply
+and the relay check. See [theme symbols](../../docs/design/theme-symbols.md).
+
 Design: [upgrade.md](../../docs/design/upgrade.md) (deploy targets), [vegad.md](../../docs/design/vegad.md).
 
 Agent guide: `vega skills deploy`

@@ -748,6 +748,40 @@ fn inbox_only_ambiguous_hc_name_requires_an_explicit_terminal_id() {
     assert!(f.prompts("t5").is_empty());
 }
 
+#[test]
+fn theme_symbols_reach_hc_labels_without_restarting_the_relay() {
+    let mut f = Fixture::new();
+    let home = f.home.path().to_owned();
+    let dir = home.join("config").join("vega");
+    fs::create_dir_all(&dir).unwrap();
+    let replace = |glyph: &str| {
+        let next = dir.join("theme.next");
+        fs::write(
+            &next,
+            format!("live_claude = false\n[symbols.hosts]\ntesthost = '{glyph}'\n"),
+        )
+        .unwrap();
+        fs::rename(next, dir.join("theme.toml")).unwrap();
+    };
+    let observed = |glyph: &str| {
+        wait(&home, "updated host glyph on t1", || {
+            fs::read_to_string(home.join("labels"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                .any(|v| v["pane"] == "t1" && v["labels"]["vega.host"] == glyph)
+        });
+    };
+    replace("A");
+    f.start();
+    observed("A");
+    // Match deploy's atomic replacement. There is no hc event, change to
+    // mode or relay restart to force a new metadata publication.
+    replace("◉");
+    observed("◉");
+    assert!(f.relay.as_mut().unwrap().0.try_wait().unwrap().is_none());
+}
+
 fn theme_fixture() -> Fixture {
     let f = Fixture::new();
     let home = f.home.path();

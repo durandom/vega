@@ -5,8 +5,9 @@
 //! vega builds on the target, so every architecture
 //! works without cross-compiling: ssh in, fetch and fast-forward a pushed branch
 //! (`main` unless `--from-branch` selects another), run
-//! `scripts/install-cli.sh`, then copy this host's local config overrides and
-//! run `vega config apply` (docs/design/config.md; never fatal). Only
+//! `scripts/install-cli.sh`, copy overrides, merge any shared theme symbols and
+//! run `vega config apply` (docs/design/config.md). Report a symbol merge
+//! failure after relay recovery. Overrides and config apply are best effort. Only
 //! committed and pushed code gets deployed.
 //!
 //! Replies from other machines go through the broker (`vega post`), so the
@@ -14,6 +15,7 @@
 //! status shows whether its vegad (`vega post relay`) runs the installed binary.
 
 mod overrides;
+mod symbols;
 
 use std::env;
 use std::io::Write;
@@ -50,9 +52,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    // Deployer-to-target protocol. The sender writes only [symbols] to stdin.
+    #[command(name = "__symbols", hide = true)]
+    Symbols,
     /// Pull, build and install vega on machines
     #[command(
-        after_help = "Then copies this host's ~/.config/vega/config/ to the target (replacing the target's; column overrides: the file count) and runs `vega config apply` there (column config: its summary). Neither fails the deploy.\nA running vegad execs the new binary by itself (install-cli restarts one that has not after 15 s); a stopped one is started. `relay` reports current, stale or stopped.\n\nExamples:\n  vega deploy apply ganymede\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix"
+        after_help = "Then copies this host's ~/.config/vega/config/ to the target (replacing the target's; column overrides: the file count) and runs `vega config apply` there (column config: its summary). Neither fails the deploy. A local [symbols] section in theme.toml replaces only that section on the target. Invalid source symbols stop deployment before installation. If the merge fails on a target, deploy still applies config and checks the relay before reporting failure.\nA running vegad execs the new binary by itself (install-cli restarts one that has not after 15 s); a stopped one is started. `relay` reports current, stale or stopped.\n\nExamples:\n  vega deploy apply ganymede\n  vega deploy apply --all\n  vega deploy apply ganymede --from-branch my-fix"
     )]
     Apply {
         /// Saved machine labels (see `vega deploy`)
@@ -144,6 +149,15 @@ fn main() -> ExitCode {
     }
     let result = match cli.cmd {
         None => status(),
+        Some(Cmd::Symbols) => symbols::receive()
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|why| {
+                Failure::new(
+                    "theme_write",
+                    why,
+                    "check the target theme.toml and its permissions",
+                )
+            }),
         Some(Cmd::Apply {
             machines,
             all,
@@ -522,6 +536,13 @@ fn apply_inner(
         vega_herdr::hc::check_direction(&m.label)
             .map_err(|f| Failure::new(&f.code, f.message, &f.hint))?;
     }
+    let symbols = symbols::script().map_err(|e| {
+        Failure::new(
+            "theme_read",
+            e,
+            "check [symbols] in the deploying host's theme.toml",
+        )
+    })?;
     let sync = overrides::script(&overrides::local_dir()).map_err(|e| {
         Failure::new(
             "overrides_unreadable",
@@ -573,6 +594,12 @@ echo "vega-deploy:after=$("$HOME/.local/bin/vega" --version)"
 ( set -e
 {sync}
 ) 2>/dev/null || echo "vega-deploy:overrides=failed"
+# Keep a failed merge's diagnostic for the final SSH error. A broken
+# theme must not prevent config apply or leave a stopped relay offline.
+symbols_ok=1
+symbols_result=$( set -e
+{symbols}
+) || symbols_ok=0
 # Agent and herdr-app config (vega config: skills, app units, instructions, hooks);
 # units chezmoi still manages stay untouched. Never fails the deploy.
 config_ok=1
@@ -584,6 +611,10 @@ echo "vega-deploy:config=${{c:-failed}}"
 # vegad ends at the new binary: it execs it by itself, install-cli restarted it,
 # or it was stopped and starts now (docs/design/vegad.md, Lifecycle).
 echo "vega-deploy:relay=$(relay_ensure)"
+if [ "$symbols_ok" = 0 ]; then
+  printf '%s\n' "$symbols_result" >&2
+  exit 1
+fi
 "#
     );
 
