@@ -655,7 +655,10 @@ host are unchanged after install, then check health after the next planned login
    vegad uses its existing published inventory (agent turn and `herdr.seen`,
    excluding `vega.window` terminals) and fresh attention rows. It captures the
    initial seen value and initial turn per project/parent-host/waiting-pane
-   episode. Only `silent` and `asking` qualify. A seen value at least as new as
+   episode. Only a child's `silent` and `asking` qualify. A UAC's own
+   `waiting_panes` entry carries `uac: true` and clears when the UAC works.
+   The inbox-only relay sends display fields alone, so a live `vega.role=uac`
+   label also excludes a pane from dismissal. A seen value at least as new as
    the initial turn becomes viewed if it increased since the first sample, or
    if a UI reported focus and seen covers the current turn. A later turn beyond
    that viewed value schedules one dismiss. Unseen output, viewing alone, live

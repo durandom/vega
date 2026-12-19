@@ -122,6 +122,7 @@ fn isolated(name: &str) -> bool {
         .env("VEGA_ID_CONSUMER_FIXTURE", name)
         .env("HOME", &root)
         .env("PATH", path)
+        .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
         .env("VEGA_POST_HOST", "fixture")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -135,6 +136,75 @@ fn isolated(name: &str) -> bool {
         String::from_utf8_lossy(&out.stderr)
     );
     false
+}
+
+#[test]
+fn uac_waiting_persists_the_hand_before_hc_labels_arrive() {
+    if !isolated("uac_waiting_persists_the_hand_before_hc_labels_arrive") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    use vega_herdr::badges;
+
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let hc = root.join("hc");
+    std::fs::write(
+        &hc,
+        concat!(
+            "#!/usr/bin/env python3\n",
+            include_str!("../tests/fixtures/hc-mail.py")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(root.join("hc-screen-t2"), "• Which release?\n› ").unwrap();
+    let key = "org/main";
+    let claim = state::project_file("uac", key).unwrap();
+    std::fs::create_dir_all(claim.parent().unwrap()).unwrap();
+    std::fs::write(
+        &claim,
+        json!({
+            "schema":2, "project":key, "host":"fixture", "pane":"t2", "at":5
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let claims = state::project_uac_records();
+    let pane = vega_herdr::mux::hc::terminal(&json!({
+        "address":"t2", "name":"lead", "state":"live", "labels":{},
+        "status":{"app":"codex","state":"idle"}, "turn":4
+    }))
+    .unwrap();
+    let mut layout = crate::Layout {
+        panes: crate::terminals::agents(&[pane]),
+    }
+    .apply_claims(&claims);
+    let mut tracker = crate::uac_waiting::Tracker::new();
+    let mut refresh = |layout: &crate::Layout| {
+        let mut hands = Vec::new();
+        tracker.collect(layout, &claims, &Default::default(), &mut hands);
+        hands.retain(|w| layout.in_project(key, &w.pane));
+        crate::save_project_badges(key, 0, &hands, None, 10);
+        badges::load(key, 10).unwrap()
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    let (b, hands) = loop {
+        let row = refresh(&layout);
+        if !row.1.is_empty() {
+            break row;
+        }
+        assert!(Instant::now() < until, "no question from fake hc");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(b.waiting, 1);
+    assert!(hands[0].uac);
+    assert_eq!(hands[0].pane, "t2");
+    assert_eq!(hands[0].title, "asks: Which release?");
+    layout.panes[0]["agent_status"] = "working".into();
+    let (b, hands) = refresh(&layout);
+    assert_eq!(b.waiting, 0);
+    assert!(hands.is_empty());
 }
 
 #[test]

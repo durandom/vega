@@ -23,6 +23,10 @@ is registered. Input in other apps counts. Only the latest timestamp is kept.
 Keyboard and mouse contents are never read. See the
 [desktop input contract](../../docs/design/vegad-api.md#macos-desktop-input-vega-105f36).
 
+Waiting on you includes a project's headed UAC when its turn ends in a
+question or a dialog needs input. Focus the pane to answer. Its hand clears
+when vegad observes work again. The UAC gets no reminder about its own hand.
+
 On native Windows, `vega-post.exe relay start` starts the minimal local hc pointer
 worker. The app falls back to this direct executable when the Unix starter's `sh`
 is absent; a missing executable stays not provisioned. `relay serve` provides

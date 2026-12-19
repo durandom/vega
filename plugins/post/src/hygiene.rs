@@ -319,6 +319,7 @@ mod tests {
     fn waiting(pane: &str, attention: &str) -> Waiting {
         Waiting {
             pane: pane.into(),
+            uac: false,
             name: "flist".into(),
             attention: attention.into(),
             title: "asks: tabs?".into(),

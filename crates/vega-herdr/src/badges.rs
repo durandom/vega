@@ -24,6 +24,8 @@ pub const STALE_SECS: i64 = 60;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Waiting {
     pub pane: String,
+    /// The project UAC's own hand has no child record to dismiss.
+    pub uac: bool,
     /// The agent's display name.
     pub name: String,
     /// `asking`, `silent` or `input`.
@@ -191,9 +193,14 @@ pub fn save_decisions(
     };
     let panes: Vec<Value> = waiting
         .iter()
-        .map(
-            |w| json!({"pane": w.pane, "name": w.name, "attention": w.attention, "title": w.title}),
-        )
+        .map(|w| {
+            let mut item =
+                json!({"pane": w.pane, "name": w.name, "attention": w.attention, "title": w.title});
+            if w.uac {
+                item["uac"] = true.into();
+            }
+            item
+        })
         .collect();
     let cards = decisions
         .map(|ds| {
@@ -264,6 +271,7 @@ fn parse(text: &str, now: i64) -> Option<(Badges, Vec<Waiting>)> {
                 .filter(|w| w["pane"].is_string())
                 .map(|w| Waiting {
                     pane: s(w, "pane"),
+                    uac: w["uac"] == true,
                     name: s(w, "name"),
                     attention: s(w, "attention"),
                     title: s(w, "title"),
@@ -455,6 +463,7 @@ mod tests {
     fn waiting_panes_round_trip() {
         let w = Waiting {
             pane: "w3V:p2".into(),
+            uac: false,
             name: "flist".into(),
             attention: "asking".into(),
             title: "asks: tabs?".into(),

@@ -820,6 +820,35 @@ test('answer and dismiss use argv and the recorded project cwd; inputs never aut
   assert.equal(h.mod.results.get('project-a/b-1'),'failure');
 });
 
+for (const readModel of [false,true]) test(`a headed UAC has its own waiting hand without child dismiss (read model ${readModel})`,async()=>{
+  const h=load('vega-sidebar',{readModel}), project='project-a';
+  const uac={address:'t1',state:'live',space:'s1',turn:4,meta:{'vega.role':'uac','vega.project-id':project,'herdr.seen':'4'}};
+  const r={...row(),read_model:readModel,notes:0,decisions:0,decision_texts:[],waiting:1,
+    waiting_panes:[{pane:'t1',name:'lead',attention:'asking',title:'Which release?',uac:true}]};
+  h.api.terminals=()=>[uac];h.api.agents=()=>[{address:'t1',space:'s1',status:'idle'}];
+  h.state.set('vega.waiting-state',{[JSON.stringify([project,'','t1'])]:{cleared:true}});
+  h.state.set('vega.badges',[r]);h.mod.init({},h.cx);
+  const nodes=elements(h.render());
+  assert(nodes.some(n=>n.idValue==='vega-t1-waiting'),'the hand appears on the asking UAC itself');
+  assert.deepEqual(texts(nodes.find(n=>n.idValue==='total-uac-project-a')),['1']);
+  h.mod.reconcileWaiting(h.cx);uac.meta['herdr.seen']='5';uac.turn=5;h.mod.reconcileWaiting(h.cx);
+  uac.turn=6;h.mod.reconcileWaiting(h.cx);await h.flush();
+  assert(!h.calls.some(c=>c[0]==='exec'&&c[2].includes('dismiss')));
+  for (const [name,props,go,dismiss] of [
+    ['vega-sidebar',{projectConfig:project,tab:'overview',uac:'t1'},'ov-wait-go-','ov-wait-dismiss-'],
+    ['vega-inbox',{project},'waiting-','dismiss-wait-'],
+  ]) {
+    // The projected hand may precede the live terminal's role label.
+    const m=load(name,{readModel});m.api.terminals=()=>[{...uac,meta:{'vega.project-id':project}}];m.setProps(props);m.state.set('vega.badges',[r]);
+    m.mod.init({},m.cx);await m.flush();
+    const buttons=elements(m.render());
+    assert(buttons.some(n=>n.idValue===go+'t1'),name);
+    assert(!buttons.some(n=>n.idValue===dismiss+'t1'),name);
+  }
+  h.state.set('vega.badges',[{...r,waiting:0,waiting_panes:[]}]);
+  assert(!elements(h.render()).some(n=>n.idValue==='vega-t1-waiting'));
+});
+
 test('waiting child owns the hand and header badge opens a popover without focusing or folding',()=>{
   const h=load('vega-sidebar');
   const project='project-a';
