@@ -401,11 +401,10 @@ covers hardware input across the desktop, including **other apps**.
 It cannot attribute activity to a window or select which UI gets focus.
 
 The first nonzero sample sets a baseline. Later samples require an increase in the
-[hardware input count](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype(_:eventtype:))
-for keyboard, mouse and tablet events. Autorepeat alone does not count.
-The [elapsed time](https://developer.apple.com/documentation/coregraphics/cgeventsource/secondssincelasteventtype(_:eventtype:))
-for [any input](https://developer.apple.com/documentation/coregraphics/event-source-token)
-gives the latest keyboard, pointer or tablet event time. An unchanged counter,
+[hardware input count](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype(_:eventtype:)).
+Both the counter and the [elapsed time](https://developer.apple.com/documentation/coregraphics/cgeventsource/secondssincelasteventtype(_:eventtype:))
+use [the any-input token](https://developer.apple.com/documentation/coregraphics/event-source-token).
+vegad subtracts the elapsed time from the sample time. An unchanged counter,
 a reset or an invalid clock cannot refresh the input time. A missing UI, disabled source or
 invalid observation at a tick clears the baseline. A gap over 60 s needs a fresh
 baseline. UI events and the sampler share the same monotonic maximum and

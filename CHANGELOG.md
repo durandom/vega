@@ -7,8 +7,9 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 
 ## 344 · 2026-12-19
 
-- feature: On macOS with api.ui enabled and a live UI, vegad can now
-  include desktop hardware input in the host's human_at timestamp.
+- feature: On macOS with api.ui enabled, vegad can now include desktop
+  hardware input in human_at when herdr-app accepts a local socket
+  connection or a UI is registered.
   Activity in other apps also counts and may move the notification seat
   or end the Uber engaged window.
   The source reads event counts and elapsed time only.

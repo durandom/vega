@@ -96,8 +96,9 @@ serialize on `$XDG_STATE_HOME/vega/uber/claim.lock`; contention returns retryabl
   - **End** when either two hours pass without a Slayer capture or human
     input occurs on a host after the last capture. Each host's vegad keeps
     the newest input time in `uber/human.json` and publishes it as `human_at`.
-    Sources are explicit UI human events and, on macOS with `api.ui` enabled
-    and a live UI, hardware input anywhere on the desktop. Programmatic
+    Sources are explicit UI human events and hardware input anywhere on a
+    macOS desktop when `api.ui` is enabled and either herdr-app accepts a
+    local socket connection or a UI is registered. Programmatic
     focus and pane status are insufficient evidence. See the
     [desktop input contract](vegad-api.md#macos-desktop-input-vega-105f36).
     There is no explicit idle command.
