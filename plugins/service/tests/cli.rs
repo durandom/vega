@@ -111,3 +111,38 @@ fn registration_persists_canonical_project_and_cwd() {
     let global: serde_json::Value = serde_json::from_slice(&global.stdout).unwrap();
     assert_eq!(global["service"]["project"], "");
 }
+
+#[cfg(unix)]
+#[test]
+fn forward_host_protocol_reads_the_latest_registry_snapshot_and_exclusions() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let file = state.join("vega").join("service-hosts.json");
+    let read = |deny: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_vega-service"))
+            .args(["__forward", "hosts"])
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("XDG_STATE_HOME", &state)
+            .env("VEGA_POST_INBOX_ONLY", deny)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        reply["private"].clone()
+    };
+    assert_eq!(
+        read(""),
+        serde_json::json!(["ganymede", "io", "io-wsl", "proteus", "rhea", "titan"])
+    );
+    vega_herdr::hosts::forwarding::publish(
+        &file,
+        ["puck", "triton", "new", "corp"].map(str::to_owned),
+        &["corp".into()],
+    )
+    .unwrap();
+    assert_eq!(read(""), serde_json::json!(["new", "triton"]));
+    assert_eq!(read("new"), serde_json::json!(["triton"]));
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(read(""), serde_json::json!([]));
+}

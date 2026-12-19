@@ -29,7 +29,10 @@ PID/cwd attribution, otherwise one labelled Global services (owner unknown) grou
 The panel scopes explicit owners even when no live project pane remains; fleet
 scans carry these fields from each host, including ganymede.
 
-The panel keeps explicit SSH forwarding.
+The panel uses the internal `vega service __forward` protocol for private
+host membership and the lifetime of a forward. The Rust helper checks the
+current estate independently at every start. See [Services](../../docs/design/herdr-app-ui.md).
+The scan backend cannot start a forward.
 Metadata is matched by PID and port, never port alone. Recognized runtime
 executables/package paths are hidden until **Show agent ports** is selected;
 registered services remain visible within their project. Browser and agent-browser

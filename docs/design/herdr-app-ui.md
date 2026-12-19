@@ -712,10 +712,19 @@ or foreground cwd, excluding root/home and ambiguous equal matches. Unregistered
 listeners and listeners bound only to a specific non-loopback interface are omitted.
 Unregistered identities include PID and machine; registered identities use host/port.
 
-Forward is explicit, or started by clicking a remote web URL. The app host and
-SSH destination must be known private hosts (proteus, ganymede, io/io-wsl, titan);
-puck, unknown aliases/IPs and command
-transports are read only. This preserves the private-to-corp direction rule in
+Forward is explicit, or started by clicking a remote web URL. The app host,
+machine label and SSH destination must belong to the private estate. After each
+successful registry reconciliation vegad publishes `vega/service-hosts.json`
+under the state directory from canonical host beats, including offline owners.
+It excludes inbox-only hosts and puck. The SSH alias `io-wsl` follows io.
+With no snapshot the initial set is proteus, ganymede, io, io-wsl, rhea and
+titan. Empty or malformed snapshots grant no forwards.
+
+The panel reads the set via `vega service` on refresh and each remote link
+checks it before forwarding. The Rust helper loads it again at start and
+checks the local host, the machine label and the SSH destination, including
+`user@host` and a single tailnet suffix. Unknown aliases, IPs, arbitrary
+domains and command transports are read only. This preserves the private-to-corp direction rule in
 hc-migration.md; it never gives a corporate app a private tunnel. Refresh never
 starts a forward. Each panel owns private SSH control sockets under `/tmp/vega-services-UID`,
 uses strict existing host-key trust and batch authentication, binds only local

@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 346 · 2026-12-19
+
+- feature: Services and remote loopback links pick up new private hosts from
+  the Vega registry. Inbox-only hosts stay excluded. Update the service CLI
+  and the Services mod together for forwarding.
+
 ## 345 · 2026-12-19
 
 - feature: Waiting on you now includes a headed UAC that asks a question

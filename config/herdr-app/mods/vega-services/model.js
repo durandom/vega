@@ -1,8 +1,22 @@
 // Pure attribution: machine boundaries first, ancestry before directory fallback.
 export const PRIVATE_HOSTS = new Set(["proteus", "ganymede", "io", "io-wsl", "rhea", "titan"]);
+// Read the same projection that the local service checks again at start.
+// A valid empty set is authoritative. Old installations have the original fallback.
+export const privateHosts = async exec => {
+  try {
+    const r = await exec("vega", ["service", "__forward", "hosts"], {timeout: 3000});
+    if (r.code) return PRIVATE_HOSTS;
+    const hosts = JSON.parse(r.stdout).private;
+    return Array.isArray(hosts) ? new Set(hosts.filter(h => typeof h === "string" && h !== "puck" &&
+      /^[a-z0-9_][a-z0-9_-]*$/.test(h) && !/^(?:[0-9]+|0x[a-f0-9]*)$/.test(h))) : new Set();
+  } catch { return PRIVATE_HOSTS; }
+};
 // A machine name or SSH target (user@host, or the tailnet name host.<tailnet>.ts.net).
 const TAILNET = /\.[a-z0-9-]+\.ts\.net$/i;
-export const privateTarget = target => PRIVATE_HOSTS.has((target ?? "").split("@").at(-1).replace(TAILNET, ""));
+export const privateTarget = (target, hosts = PRIVATE_HOSTS) => {
+  const match = /^(?:[a-zA-Z0-9._][a-zA-Z0-9._-]*@)?([^@]+)$/.exec(target ?? "");
+  return !!match && hosts.has(match[1].replace(TAILNET, ""));
+};
 export const machineOf = address => address?.includes("/") ? address.split("/")[0] : null;
 export function spaceOf(term, allSpaces) {
   const label = term.meta?.["herdr.space"];
