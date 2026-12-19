@@ -303,8 +303,9 @@ replaces the file atomically (temp file + rename in the same directory).
 
 ## Claude hook plugin (vega-lhc.243)
 
-Claude Code can overwrite external settings edits from a running session's stale snapshot
-(vega-lhc.241). `claude.settings` keeps its seeded preference semantics and separately manages dcg.
+Claude Code 2.1.318 could undo external settings edits on a later `/config` save
+(vega-lhc.241). Version 2.1.323 [fixed those stale writes](theme.md#risks).
+`claude.settings` keeps its seeded preference semantics and separately manages dcg.
 Vega lifecycle/ask-parent hooks live in the
 minimal `vega-hooks@vega-local` plugin: `.claude-plugin/plugin.json` and `hooks/hooks.json`, with no
 skills, prompts or servers. Vega renders a local marketplace under

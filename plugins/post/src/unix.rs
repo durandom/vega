@@ -2594,9 +2594,9 @@ async fn serve(
 /// switch and refreshes persisted pane status from both terminal backends.
 const LIVE_THEME_EVERY: Duration = Duration::from_secs(2);
 
-/// Types `/config theme=<mode>` into each waiting Claude pane that is idle,
-/// or done with an empty input and no dialog (theme::decide). Failed sends remain pending with backoff;
-/// successful inventory snapshots remove closed panes.
+/// Type `/config theme=<mode>` only into idle or done Claude panes with
+/// an empty input and no dialog. The journal bounds retries and stops
+/// on ambiguous delivery. Successful inventories remove closed panes.
 fn type_theme() -> Duration {
     let Some(env) = vega_theme_sync::Env::from_env() else {
         return REGISTRY_EVERY;
@@ -2636,46 +2636,37 @@ fn type_theme_in(env: &vega_theme_sync::Env) -> Result<bool, String> {
         return Ok(false);
     }
     let line = format!("/config theme={}", mode.as_str());
-    let mut snapshot = None;
-    let delivery = (|| -> Result<(), String> {
-        for pane in journal.due(state::unix_now()) {
-            // Missing from an unavailable backend is unknown, not gone.
-            let Some(status) = statuses.get(&pane).map(String::as_str) else {
-                continue;
-            };
-            if theme::decide(Some(status), false, || screen(&pane)) != theme::Action::Send {
-                continue;
-            }
-            let settings = match &snapshot {
-                Some(existing) => existing,
-                None => snapshot.insert(theme::ClaudeSettings::snapshot(env, mode)?),
-            };
-            let before = settings.metadata()?;
-            let sent = journal.send(env, &pane, state::unix_now(), || {
-                let result = theme::send_checked(
-                    &line,
-                    || notify(&pane, &line).map_err(|f| format!("{} {}", f.code, f.message)),
-                    || screen(&pane),
-                );
-                match &result {
-                    Ok(()) => {
-                        log(&format!("theme: typed {line} into {pane}"));
-                    }
-                    Err(e) => log(&format!(
-                        "theme: {pane}: {e}; bounded delivery policy applies"
-                    )),
-                }
-                result
-            });
-            settings.wait_and_restore(&before)?;
-            sent?;
+    for pane in journal.due(state::unix_now()) {
+        // Missing from an unavailable backend is unknown, not gone.
+        let Some(status) = statuses.get(&pane).map(String::as_str) else {
+            continue;
+        };
+        if theme::decide(Some(status), false, || screen(&pane)) != theme::Action::Send {
+            continue;
         }
-        Ok(())
-    })();
-    if let Some(settings) = snapshot {
-        settings.restore()?;
+        // Preserve the existing file guard without retaining a copy to
+        // write back. A missing or unreadable settings file waits for repair.
+        let path = vega_theme_sync::adapters::claude_path(env);
+        if vega_theme_sync::files::read_json(&path)?.is_none() {
+            return Err(format!("missing {}", path.display()));
+        }
+        journal.send(env, &pane, state::unix_now(), || {
+            let result = theme::send_checked(
+                &line,
+                || notify(&pane, &line).map_err(|f| format!("{} {}", f.code, f.message)),
+                || screen(&pane),
+            );
+            match &result {
+                Ok(()) => {
+                    log(&format!("theme: typed {line} into {pane}"));
+                }
+                Err(e) => log(&format!(
+                    "theme: {pane}: {e}; bounded delivery policy applies"
+                )),
+            }
+            result
+        })?;
     }
-    delivery?;
     Ok(journal.panes.values().any(|p| p.pending))
 }
 

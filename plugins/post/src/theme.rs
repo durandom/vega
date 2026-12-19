@@ -4,10 +4,10 @@
 //! `<host>.theme` registry entry) and applies a change to every tool in
 //! process. The applied mode is state; the relay loop publishes it.
 //!
-//! Running Claude panes read their theme only at start, so after a change
-//! the relay loop types `/config theme=<mode>` into each Claude pane of this
-//! host, once idle or done, with an empty input and no dialog. Each send is
-//! bracketed by a settings snapshot and bounded restore.
+//! After a change the relay types `/config theme=<mode>` into each local
+//! Claude pane once idle or done with an empty input and no dialog. Claude
+//! Code 2.1.323 and later merge the change into the current settings.
+//! The relay never replays a file copy.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -177,53 +177,6 @@ pub fn registry_entry(host: &str) -> Option<(String, serde_json::Value)> {
         entry["claude"] = serde_json::to_value(journal).ok()?;
     }
     Some((vega_registry::theme_key(host), entry))
-}
-
-/// The settings to put back after Claude persists its in-memory copy.
-pub struct ClaudeSettings {
-    path: std::path::PathBuf,
-    wanted: serde_json::Value,
-}
-
-impl ClaudeSettings {
-    pub fn snapshot(env: &Env, mode: Mode) -> Result<Self, String> {
-        let path = vega_theme_sync::adapters::claude_path(env);
-        let mut wanted = vega_theme_sync::files::read_json(&path)?
-            .ok_or_else(|| format!("cannot snapshot missing {}", path.display()))?;
-        wanted["theme"] = mode.as_str().into();
-        Ok(Self { path, wanted })
-    }
-
-    /// A stale write can follow a successful or ambiguous send. Also check once
-    /// at the deadline, including when Claude makes no observable change.
-    pub fn wait_and_restore(&self, before: &std::fs::Metadata) -> Result<(), String> {
-        use std::os::unix::fs::MetadataExt;
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while std::time::Instant::now() < deadline {
-            let Ok(now) = self.metadata() else { break };
-            if now.ino() != before.ino() || now.modified().ok() != before.modified().ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        self.restore()
-    }
-
-    pub fn metadata(&self) -> Result<std::fs::Metadata, String> {
-        std::fs::metadata(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))
-    }
-
-    fn matches(&self) -> bool {
-        matches!(vega_theme_sync::files::read_json(&self.path), Ok(Some(v)) if v == self.wanted)
-    }
-
-    pub fn restore(&self) -> Result<(), String> {
-        if self.matches() {
-            return Ok(());
-        }
-        let text = serde_json::to_string_pretty(&self.wanted).map_err(|e| e.to_string())?;
-        vega_theme_sync::files::write_atomic(&self.path, &(text + "\n"))
-    }
 }
 
 /// What to do with a pane waiting for `/config theme=<mode>`.

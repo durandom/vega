@@ -75,14 +75,16 @@ Native `system` and pairs (including `system/system`) are preserved, even with `
   down is caught.
 - The reconcile publishes `<host>.theme` = theme.json (no auth change: hosts own `<host>.>`), and hands the
   fresh hosts' modes to the thread for headless hosts.
-- **Live Claude switch.** Claude Code reads `.theme` at start only; typing `/config theme=<mode>` switches a
-  running pane. After a real change (from the mode this vegad applied, or at start from the recorded state;
-  never on the first apply on a host; a restart resumes previously requested work), the relay loop collects this
-  host's Claude panes and types the line into each once herdr reports it `idle` or `done`, the screen shows no dialog
-  (`vega_herdr::dialog`), the input is empty (`delivery::draft`) and vegad holds no stashed draft there. A
-  blocked or unknown pane waits; a closed one is dropped; a newer change replaces the
-  pending one. A send failure stays pending with its error and exponential backoff
-  (4 s initially, capped at 120 s), retried on the 2 s relay tick. With no pending work,
+- **Live Claude switch.** After a mode change the relay collects the local
+  Claude panes. At startup it compares with the last recorded mode. A host's
+  first apply sends nothing. Restarts resume requests already in the journal.
+  The relay types `/config theme=<mode>` once hc reports `idle` or `done`,
+  the screen shows no dialog (`vega_herdr::dialog`) and the input is empty
+  (`delivery::draft`). Blocked or unknown panes wait. The relay drops closed
+  panes and a newer request replaces pending work. Missing or unreadable
+  settings hold delivery until the file is repaired.
+  A refused send gets up to two retries with backoff (4 s, then 8 s).
+  Uncertain delivery stops retries. With no pending work,
   pane status refreshes on the 15 s registry cadence. The durable request survives a restart
   between tool application and event delivery. Successful backend inventories collect recipients once
   per change and remove closed/non-Claude panes; unavailable backends leave their work intact.
@@ -111,13 +113,12 @@ Native `system` and pairs (including `system/system`) are preserved, even with `
 
 ## Risks
 
-- A file-only light-to-dark switch on 2026-11-24 did not repaint running Claude sessions. Before the first
-  eligible pane command in each batch, vegad snapshots the current settings and sets the snapshot's theme
-  to the requested mode. After each send, including ambiguous sends, it waits up to three seconds for a file
-  change and atomically restores the desired settings if they differ. It checks again when the batch ends.
-  Working panes wait until idle because a queued command could execute beyond the restore window.
-- A concurrent settings edit during the batch can be overwritten. A Claude write after the final check or a
-  daemon exit between delivery and repair can leave stale settings on disk.
+- A file-only change may leave a running Claude session in its earlier theme.
+  Claude Code 2.1.323 fixed [stale settings writes](https://github.com/anthropics/claude-code/issues/93742).
+  Vega's file adapter merges the theme key into the current settings. The relay leaves
+  the file alone after sending a live command, so intervening edits survive. Upgrade
+  older Claude Code sessions before enabling live theme changes. Set
+  `live_claude = false` to keep file-only switching on an older installation.
 - The live line goes into an agent pane: guarded as above, but a screen vegad misreads could still take it.
 
 ## Dotfiles follow-up (dotfiles UAC)

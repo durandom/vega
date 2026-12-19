@@ -832,21 +832,38 @@ fn theme_change_reaches_idle_hc_claude_through_guarded_send() {
         f.log().contains("durable live request for light")
     });
     let home = f.home.path();
-    wait(home, "both stale settings rewrites repaired", || {
-        ["t1", "t2"]
-            .iter()
-            .all(|pane| home.join(format!("stale-{pane}")).exists())
-            && serde_json::from_slice::<Value>(
-                &fs::read(home.join(".claude/settings.json")).unwrap(),
-            )
-            .ok()
-                == Some(json!({"theme":"light","model":"keep"}))
+    // The file adapter must finish its own key merge before live sends.
+    // The fixture records the disk value observed at the start of each send.
+    wait(home, "all live local panes saw the applied theme", || {
+        ["t1", "t2", "t5"].iter().all(|pane| {
+            fs::read_to_string(home.join(format!("merged-{pane}"))).is_ok_and(|s| s == "light")
+        })
     });
-    for pane in ["t1", "t2"] {
-        let before: Value =
-            serde_json::from_slice(&fs::read(home.join(format!("stale-{pane}"))).unwrap()).unwrap();
-        assert_eq!(before, json!({"theme":"light","model":"keep"}));
+    let current: Value =
+        serde_json::from_slice(&fs::read(home.join(".claude/settings.json")).unwrap()).unwrap();
+    assert_eq!(current["theme"], "light");
+    assert_eq!(current["model"], "keep");
+    assert!(current.get("hooks").is_none());
+    let edits = current["edits"]
+        .as_array()
+        .expect("live sends must not restore an older copy over the other edits");
+    assert_eq!(edits.len(), 3);
+    for pane in ["t1", "t2", "t5"] {
+        assert!(edits.iter().any(|entry| entry == pane));
     }
+}
+
+#[test]
+fn live_theme_does_not_create_missing_claude_settings() {
+    let mut f = theme_fixture();
+    let settings = f.home.path().join(".claude").join("settings.json");
+    fs::remove_file(&settings).unwrap();
+    f.start();
+    wait(f.home.path(), "live settings guard", || {
+        f.log().contains("theme: live journal: missing")
+    });
+    assert!(!settings.exists());
+    assert!(!f.home.path().join("prompts").exists());
 }
 
 #[test]
@@ -869,6 +886,16 @@ fn delivered_theme_timeout_is_not_retyped_after_fixture_relay_restart() {
                 !p.pending && p.error.as_deref().is_some_and(|e| e.contains("hc_timeout"))
             })
     });
+    let settings = f.home.path().join(".claude/settings.json");
+    let current: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    // t5 may run after the t2 timeout receipt is persisted.
+    let edits = current["edits"]
+        .as_array()
+        .expect("an uncertain send must not roll back settings edits");
+    for pane in ["t1", "t2"] {
+        assert!(edits.iter().any(|entry| entry == pane));
+    }
+    assert!(current.get("hooks").is_none());
     // Stop only the test relay (the hc core and HOME are fakes).
     drop(f.relay.take());
     assert_eq!(f.prompts("t2").len(), 1);
