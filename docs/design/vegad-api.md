@@ -71,7 +71,7 @@ serves the old and the new number for one release.
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
 | Machines | `machines.get`, `machines.watch` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
-| UI | `ui.register`, `ui.event`, `ui.toast.ack`, and events to the UI (below) | the `Ui` trait in the CLI |
+| UI | `ui.register`, `ui.event`, `ui.toast.ack`, `ui.owner_tab` and events to the UI (below) | the `Ui` trait in the CLI |
 
 Board, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
 needs them.
@@ -85,8 +85,9 @@ Today the CLI detects one app and calls it. With several UIs the direction turns
 
 - A UI connects and sends `ui.register {kind, host, can: ["toast", "focus", "place"]}`.
 - vega asks vegad, not the UI: `ui.toast`, `ui.focus {terminal}`, `ui.place {terminal, hint}`. vegad sends
-  the request as an event to the registered UIs that can do it. A toast goes to all of them. Focus and place
-  go to the UI that last reported human input.
+  the request as an event to the registered UIs that can do it. A toast goes to all of them.
+  Focus and ordinary placement go to the UI that last reported human input.
+  The `ui.owner_tab` method explicitly requests the program host's native app.
 - No UI that can do it: vegad answers `ui_unavailable`. For notify this means the `ui` channel is
   unavailable and routing moves to the next channel; the default becomes `[ui, ntfy]` (vega-105f.13).
 - A UI reports back with `ui.event`: `placed {terminal, where}`, `human {at}`. `human` is the human focus
@@ -315,11 +316,13 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   below. Human events also work on an unregistered one-shot connection; those events do not identify
   a UI and therefore do not change focus/place selection or advertise any capability.
   A `placed` event can also be unsolicited; only the latest placement report per UI is retained.
-  Focus/place select the latest human timestamp; ties select the most recent registration. Toast fans
+  Focus and ordinary placement select the latest human timestamp.
+  Ties select the most recent registration. Toast fans
   out to all capable UIs and succeeds if at least one acknowledges.
-- The built-in herdr-app adapter is the registry's fallback UI for focus/place, with no human timestamp
-  and the leased toast projection described below. A connected capable UI wins focus/place ties over it. The adapter detects reachability
-  on each request using the existing `ui::detect` rules, excluding the offline inherited-space case.
+- The built-in herdr-app adapter handles `ui.owner_tab` directly and serves as fallback
+  for focus and ordinary placement. It has no human timestamp and uses the leased
+  toast projection below. For ordinary requests the adapter detects reachability
+  with `ui::detect`, excluding the offline inherited-space case.
   Its blocking work runs in one bounded worker slot on the API runtime; no app I/O runs on relay loops.
   Spaces are read and interpreted through this same adapter and `vega-herdr::ui::herdr_app` on Unix and
   Windows. The existing inventory enrichment remains independent of window detection.
@@ -335,6 +338,13 @@ budget. No daemon is started or restarted. The install health hook is unchanged.
   spawned terminal. `mux next` calls `ui.focus`. An unreachable endpoint warns on stderr and falls back
   to the in-process path. A lost placement reply is warned about and is not replayed, since the UI may
   already have created a space. Neither operation starts vegad.
+- `vega mux run --tab` sends `ui.owner_tab {terminal}`.
+  This request specifically targets the owner's native herdr-app adapter,
+  bypassing generic UI selection. The adapter verifies the live standalone
+  terminal, sets its space label once and confirms the tab in the host's
+  app. It reports the observed space and tab in `where`. A failure leaves
+  the program running. This separate method makes older servers return
+  `unknown_method` instead of handling a new hint as ordinary placement.
 - After enabling, check `vega api call health`, spawn a terminal and a worktree terminal, and run
   `vega mux next` for a waiting terminal. With two connected test UIs, report human input from each and
   verify selection and toast fanout. With no UI, focus must report `ui_unavailable` while spawn succeeds.

@@ -16,10 +16,25 @@ if sys.argv[1:] == ['ls'] and (root/'app-ls.json').exists():
     if not os.environ.get('TEST_NO_ADOPTION'):
         for t in ts.values():
             labels=t.get('labels',{})
+            # Model herdr-app's asynchronous adoption of a space label
+            # without a tab. Do not mix a peer's t8 with the owner's t8.
+            if labels.get('herdr.space') and 'herdr.tab' not in labels:
+                machine, _, local=t['address'].rpartition('/')
+                if machine != os.environ.get('TEST_REMOTE_APP',''): continue
+                space=next((s for s in snapshot['spaces'] if s['id']==labels['herdr.space'] and not s.get('machine')),None)
+                if space is None:
+                    space={'id':labels['herdr.space'],'folder':t['cwd'],'machine':None,'tabs':[]}
+                    snapshot['spaces'].append(space)
+                space.setdefault('tabs',[]).append({'id':'adopt:tb:'+local,'terminals':[{'terminal':local}]})
+                continue
             if 'herdr.tab' not in labels: continue
             for space in snapshot.get('spaces',[]):
                 if space['id'].split('/')[-1]==labels.get('herdr.space'):
                     space.setdefault('tabs',[]).append({'id':labels['herdr.tab'],'terminals':[{'terminal':t['address']}]})
+    if os.environ.get('TEST_RACING_TAB') and 't8' in ts:
+        # Another caller placed t8 after this view was taken.
+        ts['t8']['labels']['herdr.space']='elsewhere'
+        (root/'terminals.json').write_text(json.dumps(ts))
     print(json.dumps(snapshot))
     sys.exit(0)
 if sys.argv[1:3] == ['do', 'space.select'] and (root/'app-select-fails').exists():

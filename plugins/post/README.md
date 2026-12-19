@@ -23,6 +23,10 @@ is registered. Input in other apps counts. Only the latest timestamp is kept.
 Keyboard and mouse contents are never read. See the
 [desktop input contract](../../docs/design/vegad-api.md#macos-desktop-input-vega-105f36).
 
+The [UI registry](../../docs/design/vegad-api.md) sends an explicit `ui.owner_tab`
+placement directly to the built-in herdr-app adapter on behalf of `vega mux run --tab`.
+Other placement requests still prefer the most recently active capable UI.
+
 Waiting on you includes a project's headed UAC when its turn ends in a
 question or a dialog needs input. Focus the pane to answer. Its hand clears
 when vegad observes work again. The UAC gets no reminder about its own hand.

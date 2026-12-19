@@ -343,7 +343,7 @@ pub fn run(
     meta: Vec<String>,
     argv: Vec<String>,
     machine: Option<String>,
-) -> Result<(), Failure> {
+) -> Result<Terminal, Failure> {
     let mut metadata = BTreeMap::new();
     for item in meta {
         let (key, value) = item
@@ -378,7 +378,7 @@ pub fn run(
     } else {
         println!("terminal: {}", terminal.id);
     }
-    Ok(())
+    Ok(terminal)
 }
 
 pub fn kill(target: &str) -> Result<(), Failure> {

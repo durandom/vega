@@ -270,6 +270,11 @@ fn spawn_with_rpc(
     terminal(&run)
 }
 
+fn labels(id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<Value, Failure> {
+    let labels: BTreeMap<_, _> = changes.iter().map(|(k, v)| (*k, v.unwrap_or(""))).collect();
+    Ok(json!({"terminal":address(id)?,"labels":labels}))
+}
+
 impl Mux for Hc {
     #[cfg(all(unix, feature = "attachment"))]
     fn attach(
@@ -477,12 +482,15 @@ impl Mux for Hc {
         call("terminal.rm", json!({"terminal":address(id)?})).map(|_| ())
     }
     fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure> {
-        let labels: BTreeMap<_, _> = changes.iter().map(|(k, v)| (*k, v.unwrap_or(""))).collect();
-        call(
-            "terminal.label",
-            json!({"terminal":address(id)?,"labels":labels}),
-        )
-        .map(|_| ())
+        call("terminal.label", labels(id, changes)?).map(|_| ())
+    }
+    fn set_meta_within(
+        &self,
+        id: &TerminalId,
+        changes: &[(&str, Option<&str>)],
+        timeout: Duration,
+    ) -> Result<(), Failure> {
+        crate::hc::rpc("terminal.label", labels(id, changes)?, timeout).map(|_| ())
     }
     fn events(&self) -> Result<Box<dyn Events>, Failure> {
         Ok(Box::new(events::Stream::start()?))

@@ -273,6 +273,131 @@ fn local_id(id: &Value, machine: &str) -> Option<String> {
     (!id.is_empty() && !id.contains('/')).then(|| id.to_owned())
 }
 
+/// Metadata reserved for agent policy, layout slots and existing panes.
+pub fn reserved_layout(key: &str) -> bool {
+    matches!(
+        key,
+        "vega.kind"
+            | "vega.harness"
+            | "vega.mode"
+            | "vega.parent"
+            | "vega.role"
+            | "vega.window"
+            | "vega.window.slot"
+            | "herdr.space"
+            | "herdr.tab"
+    )
+}
+
+fn app_budget() -> Result<Duration, Failure> {
+    let remaining = DEADLINE
+        .get()
+        .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+        .unwrap_or(Duration::from_secs(3));
+    if remaining.is_zero() {
+        return Err(unavailable());
+    }
+    Ok(remaining)
+}
+
+fn unplaced_program(mux: &dyn Mux, id: &TerminalId) -> Result<Terminal, Failure> {
+    let t = mux.get_within(id, app_budget()?)?;
+    if t.id != *id
+        || t.state != crate::mux::State::Live
+        || t.parent.is_some()
+        || t.meta.keys().any(|k| reserved_layout(k))
+    {
+        return Err(Failure::new(
+            "not_standalone",
+            "requires a live, unplaced program without a parent",
+            "inspect vega mux ls --json",
+        ));
+    }
+    Ok(t)
+}
+
+/// A new program belongs in the owner's app, regardless of which machine
+/// that app is currently showing. A space label lets it supply a fresh
+/// tab and create the space if there is no local match.
+pub fn owner_tab(id: &TerminalId) -> Result<Value, Failure> {
+    let mux = crate::mux::current()?;
+    if id.backend != crate::mux::Backend::Hc || mux.backend() != crate::mux::Backend::Hc {
+        return Err(unavailable());
+    }
+    if let Some(host) = &id.machine {
+        hc::check_direction(host)?;
+        crate::paused::check(host)?;
+    }
+    unplaced_program(mux, id)?;
+    let window = Window(id.machine.clone());
+    let snapshot = window.call(&["ls"])?;
+    let spaces = snapshot["spaces"].as_array().ok_or_else(unavailable)?;
+    // The target's own app reports its local spaces and terminals without a
+    // machine prefix. A remote space can show exactly the same folder.
+    let local = |s: &&Value| s["machine"].as_str().unwrap_or("").is_empty();
+    let contains = |tab: &Value| {
+        tab["terminals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["terminal"] == id.id)
+    };
+    // An app can already have an unlabelled pane in its layout.
+    if spaces
+        .iter()
+        .filter(local)
+        .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+        .any(contains)
+    {
+        return Err(Failure::new(
+            "already_placed",
+            "terminal already has a pane",
+            "inspect the app on its host",
+        ));
+    }
+    // The app query can take an entire remote round trip. A placement
+    // made during it may have labels before it appears in the layout.
+    let t = unplaced_program(mux, id)?;
+    let space = spaces
+        .iter()
+        .filter(local)
+        .find(|s| !t.cwd.is_empty() && s["folder"] == t.cwd)
+        .and_then(|s| local_id(&s["id"], ""))
+        .unwrap_or_else(|| {
+            let base = format!("vega:sp:{}", id.id);
+            let mut candidate = base.clone();
+            for suffix in 1..=spaces.len() {
+                if spaces.iter().all(|s| s["id"] != candidate) {
+                    break;
+                }
+                candidate = format!("{base}:{suffix}");
+            }
+            candidate
+        });
+    mux.set_meta_within(id, &[("herdr.space", Some(&space))], app_budget()?)?;
+    // Label adoption is asynchronous. A lost reply can follow an applied
+    // change, so this loop only reads and never tries another window.
+    for _ in 0..15 {
+        let view = window.call(&["ls"])?;
+        if let Some(tab) = view["spaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(local)
+            .filter(|s| s["id"] == space)
+            .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+            .find(|tab| contains(tab))
+            .and_then(|tab| local_id(&tab["id"], ""))
+        {
+            return Ok(
+                json!({"terminal":id.address(),"where":{"herdr.space":space,"herdr.tab":tab}}),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100).min(app_budget()?));
+    }
+    Err(unavailable())
+}
+
 pub fn prepare(
     target: &str,
     cwd: &str,

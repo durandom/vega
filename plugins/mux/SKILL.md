@@ -15,6 +15,7 @@ description: Lists, inspects, messages and spawns coding agents in hc or Rex ter
 - `live --json [--machine <host>]`: fresh cleanup inventory, shells included.
   Failed scans: nonzero, empty stdout. Null paths: retain. `live --help`.
 - `run --json --name <name> -- <program>` and `kill <target>` manage programs.
+  Use `run --tab` for a tab in the running herdr-app on that host (hc only).
 - `send <target> "<text>"` (or `--file <path>`) mails it. `--now` requests direct input.
   Rex mail stays pending for `vega post inbox`, including urgent and parent mail;
   vegad never types a Rex pointer. See `spawn --help` for Rex limits.

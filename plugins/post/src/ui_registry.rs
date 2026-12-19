@@ -175,12 +175,15 @@ impl Registry {
                 return Err(invalid("place requires a hint object"));
             }
         }
+        // An owner_tab asks for the native app on the terminal's machine.
+        // Generic placement by UI recency could open it on another desktop.
+        let owner_tab = method == "ui.owner_tab";
         let mut targets: Vec<_> = self
             .uis
             .lock()
             .unwrap()
             .values()
-            .filter(|ui| ui.can.iter().any(|c| c == capability))
+            .filter(|ui| !owner_tab && ui.can.iter().any(|c| c == capability))
             .map(|ui| (ui.human, ui.sequence, ui.sender.clone()))
             .collect();
         targets.sort_by_key(|(human, id, _)| (*human, *id));

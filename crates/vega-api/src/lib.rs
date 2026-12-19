@@ -32,6 +32,7 @@ pub const METHODS: &[&str] = &[
     "ui.toast.ack",
     "ui.focus",
     "ui.place",
+    "ui.owner_tab",
 ];
 
 pub fn endpoint() -> std::io::Result<PathBuf> {

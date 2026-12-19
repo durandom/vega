@@ -891,7 +891,32 @@ Active and pin filters apply, and input changes invalidate the render cache.
 The adapter is the compatibility boundary to replace with daemon UI agent rows
 in vega-105f.28; the current `ui/state.json` projection has no agent collection.
 
-## Terminals panel for machines without the vega layout (vega-c8oj)
+## Standalone programs and the Terminals panel (vega-c8oj)
+
+Use `vega mux run --machine io-win --tab --name monitor -- <program>` to
+open a program in the native window on its host. The hc terminal has no
+parent. With the optional UI API enabled, vegad handles this request.
+Otherwise the CLI uses the same adapter. It checks the new terminal is
+live, standalone and unplaced, then asks just that host's running
+herdr-app for its spaces. The adapter labels the terminal with a matching
+local folder's space or a fresh space keyed by terminal ID. It omits the
+tab label so the app [creates a tab](https://github.com/herdrdev/herdr-app/blob/v0.1.19/src/window.rs#L6055-L6086)
+even when the active space belongs to another machine. The app also
+[enables retention](https://github.com/herdrdev/herdr-app/blob/v0.1.19/src/window.rs#L2668-L2691).
+Adoption needs an available layout document. The adapter checks that the
+owner lists the terminal in that space.
+Remote app queries use bounded machine execution and obey the existing
+direction policy. If the label was applied but the reply was lost or
+adoption is slow, the tab can still appear later. The CLI warns on stderr,
+keeps the original launch result including JSON, and never retries the label.
+
+This explicit request avoids moving intentionally hidden jobs or sub-agents.
+There is no background adoption scan. Plain `hc run` and `vega mux run`
+keep their existing behavior. To check on the desktop, launch a long-lived
+program with and without `--tab`. Only the former should open a tab there.
+A closed window should leave the program running with a CLI warning.
+An older vegad without `ui.owner_tab` also warns. Check the original
+terminal before retrying.
 
 `vega-terminals` lists every live hc terminal the app sees, grouped by space, and
 the ones without a space (started with plain `hc run`, so no pane anywhere) on
