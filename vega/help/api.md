@@ -30,6 +30,7 @@ UI methods:
   ui.toast {title, body, class?: "info" | "success" | "warning" | "error"}
   ui.toast.ack {ids: [<projection toast id>]}
   ui.focus {terminal}
+  ui.owner_tab {terminal}
   ui.place {terminal, hint: {kind: "tab" | "space" | "background", name?, parent?}}
 
 A UI registers on a persistent connection after hello. Disconnect removes it.
@@ -41,7 +42,9 @@ For failure use {event:"done", request, error:{code,message,hint}}.
 Human input uses integer Unix milliseconds, at most 5 s in the future. It saves
 the host maximum for human_at in the next beat (normally within 15 s plus I/O).
 One-shot human events need no registration and do not claim UI focus. Registered
-UI input also updates selection; latest input wins focus/place. Toast reaches all
+UI input also updates selection. Latest input wins focus and ordinary placement.
+ui.owner_tab targets only the native herdr-app on the program's host.
+It requires a live, unplaced hc terminal without a parent. Toast reaches all
 capable UIs. No capable UI, disconnect or a 4 s timeout returns ui_unavailable.
 The built-in herdr-app adapter supports focus/place and, with the read-model
 mod enabled and a fresh toast-reader lease, toasts through ui/toasts.json.

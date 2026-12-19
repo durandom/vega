@@ -102,6 +102,21 @@ impl Session {
     }
 }
 
+/// Ask only the owner's native app. The generic UI chosen by recency can
+/// be on a different host and has no access to the owner's selected space.
+pub fn owner_tab(id: &TerminalId) -> Result<(), Failure> {
+    if let Some(mut session) = connect() {
+        // Older servers treat unknown placement hints as ordinary tabs.
+        // A separate method lets them refuse without moving the terminal.
+        session.call("ui.owner_tab", json!({"terminal":id.record_address()}))?;
+    } else {
+        super::herdr_app::within(std::time::Duration::from_secs(3), || {
+            super::herdr_app::owner_tab(id)
+        })?;
+    }
+    Ok(())
+}
+
 pub fn focus(id: &TerminalId) -> Result<(), Failure> {
     if let Some(mut session) = connect() {
         match session.call("ui.focus", json!({"terminal": id.record_address()})) {

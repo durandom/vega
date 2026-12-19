@@ -11,6 +11,11 @@ a call are queued for `event`. A UI keeps its `ui.register` connection open and
 acknowledges forwarded operations with `ui.event` on that same connection. The CLI
 performs inventory watch reconnects.
 
+`ui.owner_tab {terminal}` targets the running native herdr-app on an hc
+program's own machine. It uses the built-in adapter and never forwards to
+registered UIs. On an older server, `unknown_method` leaves the program
+running. Do not retry as a generic `ui.place` on a different desktop.
+
 The Unix `terminal` module provides live views of local terminals when the
 owner enables `api.ui`. Call `Client::attach` with a `terminal::Attach` on
 a fresh connection. It consumes the client and returns a `terminal::Attachment`.

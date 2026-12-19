@@ -119,7 +119,9 @@ fn fake_ui_api(f: &Fixture, unavailable: bool) -> std::thread::JoinHandle<Value>
         assert!(terminals
             .get(request["params"]["terminal"].as_str().unwrap())
             .is_some());
-        let reply = if unavailable {
+        let reply = if unavailable && request["method"] == "ui.owner_tab" {
+            serde_json::json!({"id":request["id"],"error":{"code":"unknown_method","message":"unknown API method","hint":"call hello for the method list"}})
+        } else if unavailable {
             serde_json::json!({"id":request["id"],"error":{"code":"ui_unavailable","message":"no screen","hint":"connect a UI"}})
         } else {
             serde_json::json!({"id":request["id"],"result":{"ok":true}})
@@ -373,6 +375,254 @@ fn live_inventory_remote_realpath_is_batched_and_fails_closed() {
         assert!(!output.status.success(), "{failure}");
         assert!(output.stdout.is_empty(), "{failure}: {:?}", output.stdout);
     }
+}
+
+const RUN_TAB: &[&str] = &[
+    "run",
+    "--tab",
+    "--json",
+    "--name",
+    "dashboard",
+    "--cwd",
+    "/tmp",
+    "--",
+    "top",
+];
+
+#[test]
+fn run_tab_uses_only_the_owners_app_and_no_parent() {
+    for remote in [false, true] {
+        let f = Fixture::new();
+        // A remote space can show the same path. Even when it is
+        // selected, only a space local to the program may receive the tab.
+        let mut spaces = vec![
+            serde_json::json!({"id":"peer/s1","machine":"peer","folder":"/tmp","active":true,"tabs":[]}),
+        ];
+        if remote {
+            spaces.push(serde_json::json!({"id":"local","machine":null,"folder":"/tmp","tabs":[]}));
+        }
+        fs::write(
+            f.root().join("app-ls.json"),
+            serde_json::json!({"spaces":spaces}).to_string(),
+        )
+        .unwrap();
+        let mut cmd = f.cmd();
+        if remote {
+            cmd.args(["--machine", "remote"])
+                .env("TEST_APP_HOST", "remote");
+        }
+        let out = cmd.args(RUN_TAB).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !stderr.contains("warning:"),
+            "{stderr}"
+        );
+        let t: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(t["id"]["id"], "t8");
+        let calls = f.calls();
+        let runs: Vec<_> = calls.iter().filter(|c| c[0] == "run").collect();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0][1]["no_parent"], true);
+        assert_eq!(runs[0][1]["argv"], serde_json::json!(["top"]));
+        let exec: Vec<_> = calls.iter().filter(|c| c[0] == "exec").collect();
+        if remote {
+            assert_eq!(t["id"]["machine"], "remote");
+            assert_eq!(exec.len(), 2);
+            assert!(exec.iter().all(|e| e[2] == "remote"));
+        } else {
+            assert!(exec.is_empty());
+        }
+        let labels: Vec<_> = calls.iter().filter(|c| c[0] == "label").collect();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0][1], if remote { "remote/t8" } else { "t8" });
+        assert_eq!(
+            labels[0][2],
+            if remote {
+                "herdr.space=local"
+            } else {
+                "herdr.space=vega:sp:t8"
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(f.root().join("app-calls")).unwrap(),
+            "ls\nls\n"
+        );
+        assert!(!calls.iter().any(|c| c[0] == "kill" || c[0] == "rm"));
+    }
+}
+
+#[test]
+fn run_tab_skips_parented_programs_and_refuses_reserved_slots() {
+    let f = Fixture::new();
+    for label in [
+        "vega.window=console",
+        "herdr.space=s1",
+        "vega.mode=headless",
+        "vega.kind=codex",
+    ] {
+        let out = f
+            .cmd()
+            .args(["run", "--tab", "--json", "--meta", label, "--", "top"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("usage"));
+    }
+    assert!(!f.root().join("calls").exists() || !f.calls().iter().any(|c| c[0] == "run"));
+    let out = f
+        .cmd()
+        .env("TEST_RUN_PARENT", "t7")
+        .args(RUN_TAB)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not_standalone"),
+        "{out:?}"
+    );
+    let _: Value = serde_json::from_str(&success(out)).unwrap();
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn run_tab_preserves_unlabelled_panes_and_existing_space_ids() {
+    for placed in [true, false] {
+        let f = Fixture::new();
+        let address = if placed { "t8" } else { "t3" };
+        let view = serde_json::json!({"spaces":[{"id":"vega:sp:t8","folder":"/another","tabs":[{"id":"older","terminals":[{"terminal":address}]}]}]});
+        fs::write(f.root().join("app-ls.json"), view.to_string()).unwrap();
+        let out = f.cmd().args(RUN_TAB).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success());
+        let calls = f.calls();
+        let labels: Vec<_> = calls.iter().filter(|c| c[0] == "label").collect();
+        if placed {
+            assert!(stderr.contains("already_placed"), "{stderr}");
+            assert!(labels.is_empty());
+        } else {
+            assert!(!stderr.contains("warning:"), "{stderr}");
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels[0][2], "herdr.space=vega:sp:t8:1");
+        }
+    }
+}
+
+#[test]
+fn run_tab_leaves_a_concurrent_placement_intact() {
+    let f = Fixture::new();
+    fs::write(f.root().join("app-ls.json"), r#"{"spaces":[]}"#).unwrap();
+    let out = f
+        .cmd()
+        .env("TEST_RACING_TAB", "1")
+        .args(RUN_TAB)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not_standalone"),
+        "{out:?}"
+    );
+    let _: Value = serde_json::from_str(&success(out)).unwrap();
+    assert!(!f.calls().iter().any(|c| c[0] == "label"));
+    let ts: Value =
+        serde_json::from_slice(&fs::read(f.root().join("terminals.json")).unwrap()).unwrap();
+    assert_eq!(ts["t8"]["labels"]["herdr.space"], "elsewhere");
+}
+
+#[test]
+fn run_tab_unavailable_keeps_the_program_and_does_not_retry_elsewhere() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .args(["--machine", "remote"])
+        .args(RUN_TAB)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("tab was not confirmed"),
+        "{out:?}"
+    );
+    let _: Value = serde_json::from_str(&success(out)).unwrap();
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "run").count(), 1);
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "exec").count(), 1);
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn run_tab_warns_if_the_owner_never_lists_the_new_pane() {
+    let f = Fixture::new();
+    fs::write(f.root().join("app-ls.json"), r#"{"spaces":[]}"#).unwrap();
+    let out = f
+        .cmd()
+        .env("TEST_NO_ADOPTION", "1")
+        .args(RUN_TAB)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("tab was not confirmed"),
+        "{out:?}"
+    );
+    let _: Value = serde_json::from_str(&success(out)).unwrap();
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "run").count(), 1);
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "label").count(), 1);
+    assert!(!f
+        .calls()
+        .iter()
+        .any(|c| c[0] == "kill" || c[0] == "rm" || c[0] == "exec"));
+}
+
+#[test]
+fn run_tab_routes_to_vegad_only_when_requested() {
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let server = fake_ui_api(&f, false);
+    f.run(&["run", "--name", "plain", "--cwd", "/tmp", "--", "sh"]);
+    f.run(RUN_TAB);
+    let request = server.join().unwrap();
+    assert_eq!(request["method"], "ui.owner_tab");
+    assert_eq!(request["params"]["terminal"], "t9");
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn run_tab_on_an_older_vegad_never_retries_as_generic_placement() {
+    let f = Fixture::new();
+    api_switch(&f, true);
+    let server = fake_ui_api(&f, true);
+    let out = f.cmd().args(RUN_TAB).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("unknown_method"), "{stderr}");
+    let _: Value = serde_json::from_str(&success(out)).unwrap();
+    assert_eq!(server.join().unwrap()["method"], "ui.owner_tab");
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "run").count(), 1);
+    assert!(!f.calls().iter().any(|c| c[0] == "label"));
+    assert!(!f.root().join("app-calls").exists());
+}
+
+#[test]
+fn run_tab_refuses_a_disallowed_target_before_starting_a_program() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .env("VEGA_POST_HOST", "puck")
+        .env("VEGA_POST_INBOX_ONLY", "puck")
+        .args(["--machine", "remote"])
+        .args(RUN_TAB)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("machine_direction"),
+        "{out:?}"
+    );
+    // The global caller probe can look up the caller on the local core.
+    // No program or machine operation may have reached the remote host.
+    let calls = f.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|c| { c[0] == "connect" || (c[0] == "get" && c[1] == "t7") }),
+        "{calls:?}"
+    );
+    assert!(!f.root().join("app-calls").exists());
 }
 
 #[test]

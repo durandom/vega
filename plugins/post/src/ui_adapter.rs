@@ -35,6 +35,18 @@ fn request_inner(method: &str, params: &Value) -> Result<Value, vega_api::ApiErr
         .as_str()
         .and_then(TerminalId::parse)
         .ok_or_else(|| crate::ui_registry::invalid("terminal must be a mux address"))?;
+    let api_error = |f: vega_herdr::Failure| vega_api::ApiError {
+        code: if f.is_unavailable() {
+            "ui_unavailable".into()
+        } else {
+            f.code
+        },
+        message: f.message,
+        hint: f.hint,
+    };
+    if method == "ui.owner_tab" {
+        return ui::herdr_app::owner_tab(&id).map_err(api_error);
+    }
     let ui = ui::detect(id.machine.as_deref());
     // An inherited caller space is useful on the old CLI path, but does not
     // make an offline app a registered UI.
@@ -59,13 +71,5 @@ fn request_inner(method: &str, params: &Value) -> Result<Value, vega_api::ApiErr
         let caller = hint["parent"].as_str().and_then(TerminalId::parse);
         ui::herdr_app::place_existing(&id, &place, caller.as_ref())
     };
-    run().map_err(|f| vega_api::ApiError {
-        code: if f.is_unavailable() {
-            "ui_unavailable".into()
-        } else {
-            f.code
-        },
-        message: f.message,
-        hint: f.hint,
-    })
+    run().map_err(api_error)
 }

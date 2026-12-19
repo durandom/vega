@@ -24,23 +24,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start a background program without agent policy or UI placement
-    #[command(after_help = "Examples:\n  vega mux run --json --keep --name console --\n  vega mux run --json -- sh -c 'echo ready; read line'")]
-    Run {
-        #[arg(long)]
-        json: bool,
-        #[arg(long)]
-        keep: bool,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        cwd: Option<String>,
-        /// Vega/UI metadata KEY=VALUE (repeatable)
-        #[arg(long)]
-        meta: Vec<String>,
-        #[arg(last = true)]
-        argv: Vec<String>,
-    },
+    /// Start a background program, optionally in a tab on its host
+    #[command(after_help = include_str!("../help/run.md"))]
+    Run(program::Run),
     /// End a program, retaining its finished terminal
     #[command(after_help = "Examples:\n  vega mux kill t7\n  vega mux kill io/t7")]
     Kill { target: String },
@@ -120,8 +106,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Some(Cmd::Live { json }) => vega_herdr::mux::live::print(None, json),
         Some(Cmd::Ls { json }) => vega_herdr::mux::inventory::print(json),
-        Some(Cmd::Run { json, keep, name, cwd, meta, argv }) =>
-            vega_herdr::mux::inventory::run(json, keep, name, cwd, meta, argv, None),
+        Some(Cmd::Run(run)) => run.start(None),
         Some(Cmd::Kill { target }) => vega_herdr::mux::inventory::kill(&target),
         Some(Cmd::Prepare {
             kind,

@@ -405,6 +405,15 @@ pub trait Mux {
     fn kill(&self, id: &TerminalId) -> Result<(), Failure>;
     fn remove(&self, id: &TerminalId) -> Result<(), Failure>;
     fn set_meta(&self, id: &TerminalId, changes: &[(&str, Option<&str>)]) -> Result<(), Failure>;
+    /// Bounded metadata write for an adapter with a single placement deadline.
+    fn set_meta_within(
+        &self,
+        id: &TerminalId,
+        changes: &[(&str, Option<&str>)],
+        _timeout: Duration,
+    ) -> Result<(), Failure> {
+        self.set_meta(id, changes)
+    }
     fn events(&self) -> Result<Box<dyn Events>, Failure>;
     fn exec(&self, machine: Option<&str>, cmd: &Exec) -> Result<ExecOutput, Failure>;
 }

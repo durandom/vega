@@ -28,6 +28,11 @@ launch. The worktree line names failed post-start hooks or warns when the
 wait expires and setup continues. Check setup before using dependencies.
 Reusing an existing worktree skips creation hooks.
 
+`vega mux run --machine <host> --tab --name dashboard -- <program>`
+starts a standalone program and asks the running herdr-app on that host to
+open a tab. Omit `--machine` for the local app. Ordinary `run` stays in the
+background. Placement failure warns without restarting the program.
+
 Target commands accept a name, `t7`, `hc:t7` or `hc:machine/t7`.
 `--machine` lookup uses `hc machine ls`. Remote spawn refuses corporate-to-private control.
 Run from the intended parent terminal so hc can forward the caller to the

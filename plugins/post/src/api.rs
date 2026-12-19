@@ -573,7 +573,7 @@ async fn serve(stream: UnixStream, state: &State) {
                             }
                         }
                     }
-                    "ui.toast" | "ui.focus" | "ui.place" => {
+                    "ui.toast" | "ui.focus" | "ui.place" | "ui.owner_tab" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, json!({"id":id,"error":ui_registry::unavailable()})).await { return; }
                         } else {
@@ -1521,6 +1521,8 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("config/herdr-app")).unwrap();
+        fs::create_dir_all(root.join("config/vega")).unwrap();
+        fs::write(root.join("config/vega/paused-machines"), "asleep\n").unwrap();
         let _app =
             std::os::unix::net::UnixListener::bind(root.join("config/herdr-app/herdr-app.sock"))
                 .unwrap();
@@ -1580,6 +1582,9 @@ mod tests {
             start_server(&path, Published::default(), "fixture".into(), healthy, true).unwrap();
         let mut client = vega_api::Client::connect(&path).unwrap();
         client.call("ui.focus", json!({"terminal":"t8"})).unwrap();
+        let placed = client.call("ui.owner_tab", json!({"terminal":"t8"})).unwrap();
+        assert_eq!(placed["where"]["herdr.space"], "vega:sp:t8");
+        assert_eq!(placed["where"]["herdr.tab"], "adopt:tb:t8");
         let result = client
             .call(
                 "ui.place",
@@ -1587,6 +1592,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result["where"]["herdr.space"], "s1");
+        for (terminal, code) in [("t8", "not_standalone"), ("asleep/t9", "machine_paused")] {
+            let error = client.call("ui.owner_tab", json!({"terminal":terminal})).unwrap_err();
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, code);
+        }
         let result = client
             .call(
                 "ui.place",
@@ -1718,6 +1727,12 @@ mod tests {
         let (_dir, path, _, _server) = fixture();
         let mut a = ui(&path, "first", 20_100);
         let mut b = ui(&path, "second", 10_100);
+        // This fixture has two registered UIs and no native adapter.
+        // Neither generic UI may receive an owner_tab request.
+        let error = vega_api::Client::connect(&path).unwrap()
+            .call("ui.owner_tab", json!({"terminal":"t7"}))
+            .unwrap_err();
+        assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, "ui_unavailable");
         // A stale event cannot move a UI's last input time backwards.
         a.call("ui.event", json!({"event":"human","at":1000})).unwrap();
         let target = path.clone();
