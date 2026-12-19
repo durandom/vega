@@ -106,8 +106,10 @@ At close, mux asks Git for the root, common directory, worktree Git directory an
 symbolic HEAD. Only a linked worktree on a named branch can be recreated. After
 checking the session and refusing a live pane or name, reopen verifies the local
 branch and uses `git worktree add --no-guess-remote` at the recorded path. A
-missing branch returns `branch_gone`. A conflicting checkout returns
-`worktree_mismatch`. Missing plain directories still return `cwd_gone`. The
+missing branch returns `branch_gone`. An existing linked worktree must still
+match the recorded root, repository and branch. Switching branches or detaching
+from the saved branch returns `worktree_mismatch` before launch. Reopen never
+changes that checkout. Missing plain directories still return `cwd_gone`. The
 saved parent and mode are restored. Supported resume arguments are
 `claude --resume <id>`, `codex resume <id>` and `pi --session <id>`.
 This first version is local only, stores no explicit `--env` values, and needs no

@@ -99,8 +99,9 @@ bar at any time.
 without a live terminal with `vega mux closed`. `vega mux reopen <name|pane>`
 resumes a closed Claude, Codex or Pi agent in a new hc tab using its saved cwd,
 parent, mode and session. It can recreate a removed linked worktree at the exact
-old path if the original repository and local branch still exist. Keep plain
-directories and any uncommitted changes you need.
+old path if the original repository and local branch still exist. A linked
+checkout that switched away from the saved branch must be switched back by
+its owner before reopening. Keep plain directories and uncommitted changes.
 Spawn saves a durable record; the child's harness session env is captured on an
 ancestry-verified vega call. A record of the removed herdr TUI backend is never reopened.
 Close preserves that ID before dropping supervision records. Missing session IDs,

@@ -13,9 +13,12 @@ list local records without a live terminal. Older records can lack Git details.
 
 If a linked worktree was removed, reopen uses the original repository and saved
 local branch to recreate it at the exact recorded path. It never creates a branch
-or replaces an unrelated directory. Restore a missing branch (branch_gone) or
-resolve a path conflict (worktree_mismatch) before retrying. Restore removed plain
-directories or detached checkouts yourself. Git restores committed files only.
+or replaces an unrelated directory. If the linked worktree still exists, its
+repository and branch must match the receipt. Switching branches or detaching
+a recorded branch leaves that checkout untouched and returns worktree_mismatch.
+Check for local work before switching it back. Restore a missing local branch
+(branch_gone), a removed plain directory or a removed detached checkout yourself.
+Git restores committed files only.
 To keep a branch for later, use `wt remove --no-delete-branch <branch>`.
 Run any needed Worktrunk setup separately after restoring.
 

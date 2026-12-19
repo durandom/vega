@@ -10,7 +10,8 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 - feature: `vega mux close` prints a recovery receipt for recorded local hc
   agents. Use `vega mux closed` to find their session IDs. Reopen can
   recreate a removed linked worktree at its original path when its saved
-  local branch still exists.
+  local branch still exists. Reopen refuses an existing linked checkout
+  that has switched away from the recorded branch.
 
 ## 337 · 2026-12-19
 

@@ -136,6 +136,30 @@ pub(crate) fn closed() -> Result<(), Failure> {
     Ok(())
 }
 
+/// Git reports a physical worktree root. The saved cwd may use a symlink
+/// above it (notably /var on macOS). Resolve the deepest existing ancestor
+/// and append any missing directories without following a dangling link.
+fn under_saved_root(cwd: &Path, root: &Path) -> bool {
+    if !cwd.is_absolute() {
+        return false;
+    }
+    for dir in cwd.ancestors() {
+        if matches!(dir.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        let Ok(rest) = cwd.strip_prefix(dir) else {
+            return false;
+        };
+        return !rest
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+            && dir
+                .canonicalize()
+                .is_ok_and(|base| base.join(rest).starts_with(root));
+    }
+    false
+}
+
 /// Only called for a closed spawn after the session, name and pane checks.
 /// No branch creation, checkout replacement, pruning or remote lookup.
 pub(crate) fn ensure_cwd(r: &SpawnRecord) -> Result<(), Failure> {
@@ -167,7 +191,10 @@ pub(crate) fn ensure_cwd(r: &SpawnRecord) -> Result<(), Failure> {
         }
     } else {
         let branch = tree.branch.as_deref().ok_or_else(missing)?;
-        if !root.is_absolute() || !cwd.starts_with(root) || !Path::new(&tree.common).is_absolute() {
+        if !root.is_absolute()
+            || !under_saved_root(cwd, root)
+            || !Path::new(&tree.common).is_absolute()
+        {
             return Err(conflict());
         }
         let repo = format!("--git-dir={}", tree.common);

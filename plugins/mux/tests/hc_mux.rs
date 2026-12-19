@@ -846,7 +846,13 @@ fn closing_a_plain_directory_prints_claude_fallback_without_recreating_it() {
 fn close_receipt_lists_and_restores_the_original_linked_worktree() {
     let f = Fixture::new();
     let repo = f.root().join("repo");
-    let tree = f.root().join("original path");
+    // macOS tempdirs can use /var while Git reports /private/var.
+    let parent = f.root().join("trees");
+    fs::create_dir(&parent).unwrap();
+    let alias = f.root().join("alias");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let tree = parent.join("original path");
+    let cwd = alias.join("original path");
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
         success(
@@ -883,7 +889,7 @@ fn close_receipt_lists_and_restores_the_original_linked_worktree() {
         "--kind",
         "codex",
         "--cwd",
-        root.to_str().unwrap(),
+        cwd.to_str().unwrap(),
         "--",
         "-m",
         "chosen",
@@ -910,6 +916,23 @@ fn close_receipt_lists_and_restores_the_original_linked_worktree() {
     ] {
         assert!(receipt.contains(part), "{part}: {receipt}");
     }
+    // The path can still exist while somebody else uses a different branch.
+    // Never switch it back or send the previous agent into that checkout.
+    git(&["-C", path, "switch", "-c", "another"]);
+    for branch in ["another", ""] {
+        if branch.is_empty() {
+            git(&["-C", path, "switch", "--detach"]);
+        }
+        let changed = f.cmd().args(["reopen", "t8"]).output().unwrap();
+        assert!(!changed.status.success(), "{changed:?}");
+        assert!(String::from_utf8_lossy(&changed.stdout).contains("worktree_mismatch"));
+        assert_eq!(
+            git(&["-C", path, "branch", "--show-current"]).trim(),
+            branch
+        );
+        assert_eq!(f.calls().iter().filter(|v| v[0] == "run").count(), 1);
+    }
+    git(&["-C", path, "switch", "fix/order"]);
     git(&["worktree", "remove", path]);
     let repeated = f.run(&["close", "t8"]);
     assert!(
@@ -936,6 +959,16 @@ fn close_receipt_lists_and_restores_the_original_linked_worktree() {
         assert!(list.contains(part), "{part}: {list}");
     }
     assert!(!tree.exists(), "listing must not recreate anything");
+
+    // A changed alias must not silently restore into the old physical path.
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&repo, &alias).unwrap();
+    let moved = f.cmd().args(["reopen", "t8"]).output().unwrap();
+    assert!(!moved.status.success(), "{moved:?}");
+    assert!(String::from_utf8_lossy(&moved.stdout).contains("worktree_mismatch"));
+    assert!(!tree.exists() && !cwd.exists());
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
 
     // Refuse to use a new occupant of the old path.
     fs::create_dir(&tree).unwrap();
@@ -971,7 +1004,7 @@ fn close_receipt_lists_and_restores_the_original_linked_worktree() {
     let calls = f.calls();
     let runs: Vec<_> = calls.iter().filter(|v| v[0] == "run").collect();
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[1][1]["cwd"], root.to_str().unwrap());
+    assert_eq!(runs[1][1]["cwd"], cwd.to_str().unwrap());
     let args = runs[1][1]["argv"].as_array().unwrap();
     assert!(args
         .windows(2)
