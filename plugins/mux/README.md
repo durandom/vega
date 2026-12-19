@@ -20,6 +20,13 @@ repository trust and hook approvals; matching vega versions are needed on both e
 worktrunk and `herdr-app do space.new`, then selects the space shown before, so the new space
 opens in the background (if `herdr-app ls` or the reselect fails, spawn warns on stderr and the new space
 stays shown); explicit `--at split|workspace` is refused.
+
+For a new `--worktree` with `post-start` hooks, mux checks mise trust on the
+target, then waits up to 90 seconds for setup. Worktrunk still checks hook
+approvals. Failed hooks are named on the worktree line. After a timeout the
+hooks can keep running. Check setup before using missing dependencies.
+Reusing an existing worktree skips creation hooks.
+
 Target commands accept a name, `t7`, `hc:t7` or `hc:machine/t7`.
 `--machine` lookup uses `hc machine ls`. Remote spawn refuses corporate-to-private control.
 

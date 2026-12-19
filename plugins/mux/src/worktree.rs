@@ -1,7 +1,11 @@
 //! `vega mux spawn --worktree`: get a git worktree for a branch.
 //!
 //! Worktrunk (`wt`) owns the layout and the lifecycle hooks (bootstrap):
-//! `wt switch`. vega reimplements neither; without `wt` the spawn fails.
+//! `wt switch` for the checkout and `wt hook` for synchronous setup.
+
+mod hooks;
+
+pub(super) const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 use std::process::{Command, Stdio};
 
@@ -38,6 +42,7 @@ fn wt_installed() -> bool {
 /// worktree path and how it came to be.
 fn wt_switch(repo: &str, branch: &str, base: Option<&str>) -> Result<(String, String), Failure> {
     let exists = branch_exists(repo, branch);
+    let setup = hooks::before(repo, branch, exists, base)?;
     let mut args = vec!["-C", repo, "switch"];
     if !exists {
         args.push("--create");
@@ -45,6 +50,11 @@ fn wt_switch(repo: &str, branch: &str, base: Option<&str>) -> Result<(String, St
     args.push(branch);
     if let (false, Some(b)) = (exists, base) {
         args.extend(["--base", b]);
+    }
+    if setup.is_some() {
+        // Run these phases explicitly, once. Worktrunk honors its normal
+        // approval rules on each invocation, with no background setup race.
+        args.push("--no-hooks");
     }
     // Never `--yes`: approving a project's hook commands is the user's call.
     args.extend(["--no-cd", "--format=json"]);
@@ -60,27 +70,33 @@ fn wt_switch(repo: &str, branch: &str, base: Option<&str>) -> Result<(String, St
         return Err(wt_failure(&stderr, repo));
     }
     let v = json.as_ref().unwrap();
-    let how = match (str_of(v, "action"), exists, base) {
+    let mut how = match (str_of(v, "action"), exists, base) {
         ("created", false, _) => format!("created from {} via wt", str_of(v, "base_branch")),
         ("created", true, _) => "created for the existing branch via wt".into(),
         (_, _, Some(_)) => "reused via wt; --base ignored, the branch exists".into(),
         _ => "reused via wt".into(),
     };
+    if let Some(setup) = setup {
+        if let Some(warning) = setup.after(path, v)? {
+            how.push_str(&format!(", {warning}"));
+        }
+    }
     Ok((path.to_string(), how))
+}
+
+fn approval(repo: &str) -> Failure {
+    Failure::new(
+        "approval_required",
+        format!("worktrunk hooks need approval in {}", collapse_home(repo)),
+        &format!("ask the user to approve them with `wt -C {} config approvals add`; vega never approves hooks", collapse_home(repo)),
+    )
 }
 
 /// Translates a failed `wt switch`: its error lines go into the message, the
 /// progress noise is dropped.
 fn wt_failure(stderr: &str, repo: &str) -> Failure {
     if stderr.contains("needs approval") {
-        return Failure::new(
-            "approval_required",
-            "the repo's worktrunk hooks are not approved yet; no worktree was created",
-            &format!(
-                "ask the user to approve them with `wt -C {} config approvals add`; vega never approves hooks",
-                collapse_home(repo)
-            ),
-        );
+        return approval(repo);
     }
     let lines: Vec<&str> = stderr
         .lines()

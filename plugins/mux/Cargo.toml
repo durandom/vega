@@ -15,12 +15,10 @@ base64 = "0.22"
 vega-herdr = { path = "../../crates/vega-herdr" }
 vega-registry = { path = "../../crates/vega-registry" }
 vega-plugin = { path = "../../crates/vega-plugin" }
+tempfile = "3"
 
 [build-dependencies]
 vega-build = { path = "../../crates/vega-build" }
-
-[dev-dependencies]
-tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 vega-lanista = { path = "../lanista" }
