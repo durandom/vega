@@ -225,9 +225,12 @@ enum Cmd {
         #[arg(long, value_delimiter = ',', default_value = "done", value_parser = clap::builder::PossibleValuesParser::new(next::STATUSES))]
         status: Vec<String>,
     },
+    /// List local hc spawn records whose terminals are no longer live
+    #[command(after_help = "Shows pane, name, kind, parent, branch, worktree, cwd and session. A dash means not recorded.\n\nExamples:\n  vega mux closed\n  vega mux reopen t7")]
+    Closed,
     /// Close an agent's terminal
     #[command(
-        after_help = "Kills and removes the agent's terminal. For a spawned --worktree agent, the\nplaceholder shell of its space goes too when nothing else runs in that space.\nYour own terminal is refused. Close before `wt remove <branch>`.\n\nExamples:\n  vega mux close fix-login\n  vega mux close t9"
+        after_help = "Kills and removes the agent's terminal. For a spawned --worktree agent, the\nplaceholder shell of its space goes too when nothing else runs in that space.\nYour own terminal is refused. Close before `wt remove <branch>`.\nA recorded local hc spawn prints a recovery receipt. List these with `vega mux closed`.\n\nExamples:\n  vega mux close fix-login\n  vega mux close t9"
     )]
     Close {
         /// Target agent: pane id (e.g. t9) or unique agent name
@@ -537,6 +540,7 @@ fn main() -> ExitCode {
             return transcript::run(&target, view, full, session.as_deref());
         }
         Some(Cmd::Close { target }) => backend::close(&target),
+        Some(Cmd::Closed) => reopen::receipt::closed(),
         Some(Cmd::Dismiss { target }) => dismiss(&target),
         Some(Cmd::Reopen { targets }) => reopen::run_all(&targets),
         Some(Cmd::Next { status }) => next::run(&status),

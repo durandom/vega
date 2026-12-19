@@ -203,9 +203,18 @@ fn quote(s: &str) -> String {
     }
 }
 
-/// `cd <cwd> && K=V ... <harness> <args> <resume>`, typed into the shell. The recorded argv is
-/// the harness argv; on a host with the toolbox launcher the line is wrapped here, as spawn does
-/// (`<launcher> env K=V ... <harness> ...`), so the resumed agent runs in the toolbox too.
+/// A shell-quoted manual fallback for a local close receipt.
+pub fn invocation(kind: &str, session: Option<&str>) -> Result<String, Failure> {
+    let args = resume_args(kind, session)?;
+    Ok(std::iter::once(kind)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Change to the recorded cwd and resume the harness with its launch environment.
+/// As on spawn, an approved `direnv exec .` wraps the harness inside any toolbox launcher.
 pub fn command_line(r: &SpawnRecord, session: &str) -> Result<String, Failure> {
     command_line_with(r, session, crate::launch::toolbox_launcher().as_deref())
 }

@@ -1055,6 +1055,16 @@ pub fn drop_kept_brief(pane: &str) {
     remove(&state_file("undelivered", pane));
 }
 
+/// Local checkout observed before closing an hc agent. Only a linked
+/// worktree on a named branch can be recreated.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpawnCheckout {
+    pub root: String,
+    pub common: String,
+    pub branch: Option<String>,
+    pub linked: bool,
+}
+
 /// Durable spawn identity, retained when supervision records are forgotten.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnRecord {
@@ -1085,6 +1095,8 @@ pub struct SpawnRecord {
     /// `K=V` variables vega set at launch, repeated on an in-place resume.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<SpawnCheckout>,
     /// Launch time (Unix ms): finds a pi session file started after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,

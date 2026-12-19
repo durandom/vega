@@ -50,7 +50,7 @@ that hc address directly and its reply footer names the sender's registry host.
 valid age, or `unknown` without metadata. Unknown does not prove an empty inbox;
 inspect `vega post log --pane <pane>` on the owning host for broker read status.
 
-Commands: `vega mux`, `show`, `transcript`, `send`, `dialog`, `answer`, `spawn`, `close`, `reopen`, and for the Slayer `next`
+Commands: `vega mux`, `show`, `transcript`, `send`, `dialog`, `answer`, `spawn`, `close`, `closed`, `reopen`, and for the Slayer `next`
 (the agent that has waited longest, on any host). There is no default vega key binding for `next`;
 targets focus through `herdr-app do agent.focus`.
 
@@ -80,8 +80,8 @@ the file with a warning. Restart the agent to refresh project exports.
 track it. `spawn --no-parent` records none and sends the brief with the origin line only, for an agent that reports
 by its own command (a `vega gate` reviewer gives its verdict with `vega gate verdict`).
 
-Spawn defaults to headed: the user answers questions in the pane. Add `--headless`
-for unattended children whose questions go to their parent. Every spawn records
+Spawn defaults to headless. Unattended children send questions to their parent.
+Add `--headed` when the user answers in the pane. Every spawn records
 the mode, including `--no-parent` and a startup stopped at a dialog (hc sets the
 mode label at launch and saves the durable record when run returns);
 `--resume` preserves it. Older children without a valid mode record stay headless.
@@ -95,13 +95,16 @@ bar for the user, and the parent gets a copy by mail with the reply command
 (the pane is `blocked` while the question is queued); the user can answer in the
 bar at any time.
 
-`vega mux reopen <name|pane>` respawns a closed Claude or Codex agent in a new
-hc tab using its recorded cwd, parent, mode and session. The cwd can be a
-worktree or a plain directory; keep it after closing if you want to reopen.
+`vega mux close` prints a receipt for a recorded local hc agent. List records
+without a live terminal with `vega mux closed`. `vega mux reopen <name|pane>`
+resumes a closed Claude, Codex or Pi agent in a new hc tab using its saved cwd,
+parent, mode and session. It can recreate a removed linked worktree at the exact
+old path if the original repository and local branch still exist. Keep plain
+directories and any uncommitted changes you need.
 Spawn saves a durable record; the child's harness session env is captured on an
 ancestry-verified vega call. A record of the removed herdr TUI backend is never reopened.
 Close preserves that ID before dropping supervision records. Missing session IDs,
-removed directories, running names and unsupported kinds return structured errors.
+unrecoverable directories, running names and unsupported kinds return structured errors.
 Reopen is local only and preserves extra harness args, but does not store or replay
 explicit `--env` values. `spawn --resume <pane>` still means deliver a saved brief
 to an existing pane after the user has answered its startup dialog.
