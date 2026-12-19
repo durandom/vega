@@ -76,9 +76,16 @@ impl Waiting {
                         return true;
                     };
                     let key = (project.clone(), machine.clone(), pane.to_owned());
-                    active.insert(key.clone());
                     let address = pane.strip_prefix("hc:").unwrap_or(pane);
                     let term = all.get(address);
+                    // The badge can arrive before labels. The strict inbox-only
+                    // relay carries only display fields, so also check the role.
+                    if w["uac"] == true
+                        || term.is_some_and(|t| t.meta.get("vega.role").is_some_and(|v| v == "uac"))
+                    {
+                        return true;
+                    }
+                    active.insert(key.clone());
                     let seen = term
                         .and_then(|t| t.meta.get("herdr.seen"))
                         .and_then(|s| {

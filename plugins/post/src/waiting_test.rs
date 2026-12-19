@@ -356,3 +356,24 @@ fn scratch_dismiss_fixture() {
     .run()
     .unwrap();
 }
+
+#[test]
+fn a_uac_question_is_never_a_child_dismissal() {
+    for label_only in [true, false] {
+        let mut w = Waiting::default();
+        let mut d = data("", "asking");
+        if !label_only {
+            d["attention"]["rows"][0]["waiting_panes"][0]["uac"] = true.into();
+        }
+        for turn in 4..=6 {
+            let mut t = terminal("t2", turn, Some("4"));
+            if label_only {
+                t.meta.insert("vega.role".into(), "uac".into());
+            }
+            focus(&mut w, "t2");
+            tick(&mut w, &mut d, t);
+        }
+        assert!(w.next().is_none());
+        assert_eq!(d["attention"]["rows"][0]["waiting"], 1);
+    }
+}

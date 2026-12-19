@@ -5,6 +5,11 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 345 · 2026-12-19
+
+- feature: Waiting on you now includes a headed UAC that asks a question
+  or shows a dialog. Focus the pane to answer. Its hand clears as it works.
+
 ## 344 · 2026-12-19
 
 - feature: On macOS with api.ui enabled, vegad can now include desktop

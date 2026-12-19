@@ -76,6 +76,7 @@ mod terminals;
 mod theme;
 #[cfg(test)]
 mod tool_mail_test;
+mod uac_waiting;
 mod uber;
 mod uber_ask;
 mod uber_brief;
@@ -1858,6 +1859,7 @@ async fn local(
     let notes_store = vega_herdr::notes::Store::local();
     let mut notes_at = None;
     let mut decisions = DecisionCache::default();
+    let mut uac_waiting = uac_waiting::Tracker::new();
     let mut hygiene = hygiene::Pass::new(service::state_dir().ok().as_deref());
     let mut meta_next: Option<Instant> = None;
     let mut park_failing: HashSet<String> = HashSet::new();
@@ -1882,7 +1884,7 @@ async fn local(
                 s.prune((vega_herdr::notes::now_ms() / 1000) as i64);
             }
             let t = Instant::now();
-            let due = report_metadata(&sup, &mut d, None, &mut decisions, &mut hygiene);
+            let due = report_metadata(&sup, &mut d, None, &mut decisions, &mut hygiene, &mut uac_waiting);
             if !due.is_empty() {
                 log("local: hygiene mail waits until its UAC is free");
                 mail.extend(due);
@@ -2127,6 +2129,7 @@ async fn serve(
         let notes_store = vega_herdr::notes::Store::local();
         let mut notes_at = None;
         let mut decisions = DecisionCache::default();
+        let mut uac_waiting = uac_waiting::Tracker::new();
         let mut hygiene = hygiene::Pass::new(service::state_dir().ok().as_deref());
         // Since when the client is disconnected; LOST_AFTER of it ends the
         // broker loop.
@@ -2263,6 +2266,7 @@ async fn serve(
                     registry.view.as_ref(),
                     &mut decisions,
                     &mut hygiene,
+                    &mut uac_waiting,
                 );
                 // Routed with the CI mail (locally on inbox-only hosts).
                 ci_unsent.extend(due);
@@ -3959,6 +3963,7 @@ fn report_metadata(
     view: Option<&vega_registry::View>,
     decisions: &mut DecisionCache,
     hygiene: &mut hygiene::Pass,
+    uac_waiting: &mut uac_waiting::Tracker,
 ) -> Vec<ToolMail> {
     // Every `hc label` command of this refresh, for sidebar.rs.
     let mut cmds: Vec<Vec<String>> = Vec::new();
@@ -3967,7 +3972,7 @@ fn report_metadata(
     // Local sentinels by pane, for `$label` and statusline lineage.
     let mut sentinels: HashMap<String, String> = HashMap::new();
     let mut sentinel_parents: HashMap<String, String> = HashMap::new();
-    // Headed sentinels that wait on the Slayer (`vega uac`: for the user).
+    // Headed agents that wait on the Slayer (`vega uac`: for the user).
     let mut for_user: Vec<vega_herdr::badges::Waiting> = Vec::new();
     let watching = vega_ci_watch::store::waiting(vega_ci_watch::unix_now());
     // ~/.config/vega/theme.toml, re-read here: a change shows on the next refresh.
@@ -4026,6 +4031,7 @@ fn report_metadata(
         {
             for_user.push(vega_herdr::badges::Waiting {
                 pane: c.pane.clone(),
+                uac: false,
                 name: c.name.clone(),
                 attention: a.as_str().to_string(),
                 title: title.chars().take(80).collect(),
@@ -4068,6 +4074,7 @@ fn report_metadata(
     }
     let live = d.panes();
     let layout = layout.apply_claims(&uacs);
+    uac_waiting.collect(&layout, &uacs, &sentinels, &mut for_user);
     let uber = local_uber_pane();
     // The Uber row says "engaged" while the claim's window is open (vega.engaged).
     let uber_engaged = view.is_some_and(|view| {
@@ -4097,7 +4104,8 @@ fn report_metadata(
         tidy.push(hygiene::Project {
             key: key.clone(),
             uac: live.contains(pane).then(|| pane.clone()),
-            waiting,
+            // A UAC has no parent. Its own hand needs no hygiene mail to itself.
+            waiting: waiting.into_iter().filter(|w| !w.uac).collect(),
             decisions: open.unwrap_or_default(),
             mail: live
                 .iter()

@@ -40,9 +40,10 @@ export default class VegaInbox extends View {
   }
 
   waiting(rows) {
-    const live = new Set(terminals().filter(t => t.state === "live").map(t => t.address));
+    const live = new Map(terminals().filter(t => t.state === "live").map(t => [t.address, t]));
     return rows.flatMap(row => (row.waiting_panes ?? []).map(w => ({...w, project: row.project, machine: row.machine ?? null, checkout: row.checkout ?? null})))
-      .filter(w => live.has(w.pane.replace(/^hc:/,"")));
+      .filter(w => live.has(w.pane.replace(/^hc:/,"")))
+      .map(w => ({...w, uac: w.uac || live.get(w.pane.replace(/^hc:/,""))?.meta?.["vega.role"] === "uac"}));
   }
 
   refresh(cx) {
@@ -158,8 +159,8 @@ export default class VegaInbox extends View {
         .children(waiting.map(w => h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).child(this.button(`waiting-${w.pane}`,`${w.name} · ${w.title || w.attention}`,
             () => run("agent.focus",{terminal:w.pane.replace(/^hc:/,"")}),t)))
-          // A dialog (input) is live and an open ask (unanswered) closes elsewhere: not dismissable.
-          .when(w.attention === "silent" || w.attention === "asking", el => el.child(this.button(`dismiss-wait-${w.pane}`,
+          // Live dialogs, open asks and a UAC’s own question clear elsewhere.
+          .when(!w.uac && (w.attention === "silent" || w.attention === "asking"), el => el.child(this.button(`dismiss-wait-${w.pane}`,
             this.busy.has(`wait:${w.pane}`) ? "…" : "Dismiss", cx => this.dismissWaiting(w, cx), t)))
           .when(this.results.has(`wait:${w.pane}`), el => el.child(div().text_size(12).text_color(t.muted).child(this.results.get(`wait:${w.pane}`)))))));
   }

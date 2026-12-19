@@ -261,10 +261,12 @@ const LABEL_VIEW = "label:";
 // A waiting pane from a badge row as `vega mux dismiss` on that row's machine knows it: the
 // vega mod qualifies remote panes as hc:<machine>/<pane>, the machine's records say hc:<pane>.
 const dismissArgs = (row, pane) => ["mux", "dismiss", row?.machine ? pane.replace(`hc:${row.machine}/`, "hc:") : pane];
+// Only a child has a dismissible silence record. A UAC clears its hand by working.
+const canDismissWait = (w, term) => !w.uac && ["silent", "asking"].includes(w.attention) && term?.meta?.["vega.role"] !== "uac";
 const waitingKey = (row, w) => JSON.stringify([row.project, row.machine || "", w.pane]);
 // Projected rows are already reconciled by vegad. Legacy UI flags can outlive
 // their old timer, so they must never hide a new projected episode.
-const waitingEpisode = (row, w, state = shared("vega.waiting-state")) => readModelEnabled() && row.read_model ? null : state?.[waitingKey(row, w)];
+const waitingEpisode = (row, w, state = shared("vega.waiting-state")) => w.uac || (readModelEnabled() && row.read_model) ? null : state?.[waitingKey(row, w)];
 // The active view lives in shared state: localStorage is per mod copy, so the filter popup
 // could not reach the sidebar through it. The sidebar copies it to its own localStorage to
 // keep it across restarts; shared state is empty after a restart, so that copy is the fallback.
@@ -982,11 +984,12 @@ export default class Agents extends View {
     for (const row of shared("vega.badges") ?? []) {
       if (!row.read_model && Date.now()/1000 - row.at > 60) continue;
       for (const w of row.waiting_panes ?? []) {
+        if (w.uac) continue;
         const key = waitingKey(row, w); active.add(key);
         const term = all.get(w.pane.replace(/^hc:/, ""));
         const seen = Number(term?.meta?.["herdr.seen"]);
         const e = state[key] ??= { since: Date.now(), initialSeen: Number.isFinite(seen) ? seen : null, initialTurn: term?.turn };
-        if (e.cleared || e.busy || !term || !["silent", "asking"].includes(w.attention)) continue;
+        if (e.cleared || e.busy || !term || !canDismissWait(w, term)) continue;
         e.initialTurn ??= term.turn;
         if (e.viewed == null && Number.isFinite(seen) && term.turn != null
           && seen >= e.initialTurn
@@ -1052,7 +1055,7 @@ export default class Agents extends View {
       return item(`attention-wait-${w.pane}`, `${w.name || w.pane} · waiting · ${since(term?.status_ms || episode?.since)}`,
         [w.title || w.attention, w.pane, this.dismissResults.get(w.pane)].filter(Boolean).join(" · "),
         () => run("pane.focus", { terminal: w.pane.replace(/^hc:/, "") }),
-        ["silent", "asking"].includes(w.attention) ? cx => cx.spawn(cx => this.dismissWaiting(row, w, cx)) : null,
+        canDismissWait(w, term) ? cx => cx.spawn(cx => this.dismissWaiting(row, w, cx)) : null,
         this.dismissBusy.has(w.pane) ? "…" : "Done");
     });
     const decisions = (row.decision_texts ?? []).map(d => item(`attention-decision-${d.id}`,
@@ -1241,7 +1244,7 @@ export default class Agents extends View {
           .when(Boolean(result), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(result)))
           .child(small(`ov-wait-go-${w.pane}`, "Go", "Focus the pane", () => run("pane.focus", { terminal: w.pane.replace(/^hc:/, "") })))
           // A dialog (input) is live and an open ask (unanswered) closes elsewhere: not dismissable.
-          .when(w.attention === "silent" || w.attention === "asking", el => el.child(small(`ov-wait-dismiss-${w.pane}`,
+          .when(canDismissWait(w, visibleTerminals().find(x => x.address === w.pane.replace(/^hc:/, ""))), el => el.child(small(`ov-wait-dismiss-${w.pane}`,
             this.dismissBusy?.has(w.pane) ? "…" : "Dismiss", "Handled: drop the hand until the parent briefs it again",
             cx => cx.spawn(cx => this.dismissWaiting(totals, w, cx)))));
       }))))
