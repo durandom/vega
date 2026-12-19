@@ -242,9 +242,20 @@ fn post_start(cmd: &mut Command, path: &str, deadline: Instant) -> Result<Option
 fn trusted(status: &str, path: &Path) -> bool {
     let full = path.to_string_lossy();
     let short = collapse_home(&full);
+    // mise prints `~/...` or a path that may pass through a symlink (macOS
+    // /var -> /private/var); `path` is canonical, so resolve the listed one.
+    let resolved = |p: &str| {
+        let expanded = match (p.strip_prefix('~'), std::env::var_os("HOME")) {
+            (Some(rest), Some(home)) => {
+                Path::new(&home).join(rest.trim_start_matches('/'))
+            }
+            _ => Path::new(p).to_path_buf(),
+        };
+        expanded.canonicalize().is_ok_and(|c| c == path)
+    };
     status.lines().any(|line| {
         line.strip_suffix(": trusted")
-            .is_some_and(|p| p == full || p == short)
+            .is_some_and(|p| p == full || p == short || resolved(p))
     })
 }
 

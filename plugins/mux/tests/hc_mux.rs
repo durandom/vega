@@ -1217,9 +1217,9 @@ if phase == "switch":
     assert "--no-hooks" in args
     print(json.dumps(dict(path=str(tree), action=os.environ.get("TEST_ACTION", "created"), base_branch="main")))
 elif phase == "pre-switch":
-    assert where == home and "--branch=worker" in args
+    assert where.resolve() == home.resolve() and "--branch=worker" in args
 else:
-    assert where == tree and "--base=main" in args
+    assert where.resolve() == tree.resolve() and "--base=main" in args
     if phase == "post-start":
         assert "--foreground" in args
         # Simulate the end of project bootstrap before terminal.run.
