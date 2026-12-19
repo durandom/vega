@@ -7,9 +7,8 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 
 ## 346 · 2026-12-19
 
-- feature: Services and remote loopback links pick up new private hosts from
-  the Vega registry. Inbox-only hosts stay excluded. Update the service CLI
-  and the Services mod together for forwarding.
+- migration: After upgrading vega, run `vega config apply herdr-app.vega-services`
+  on app hosts. The updated panel and CLI use the registry for private forwards and exclude inbox-only hosts.
 
 ## 345 · 2026-12-19
 

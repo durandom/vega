@@ -751,6 +751,12 @@ Readers validate the key against that ID. Old UAC keys and non-v2 payloads do
 not participate. vegad reconciles every 15 s. Ordinary reconcile preserves
 legacy UAC/pin keys until the backed-up owner cutover explicitly deletes them;
 see [project-registry-cutover.md](project-registry-cutover.md).
+
+After a successful full reconciliation, vegad writes the private host list for
+[Services](herdr-app-ui.md) to `$XDG_STATE_HOME/vega/service-hosts.json`
+when it changes. Offline registry owners stay eligible. Inbox-only hosts and
+puck are excluded. Publication errors are logged without stopping the relay.
+
 Registry removals publish a subject-rollup `KV-Operation: PURGE` marker with
 `Nats-TTL: 3600`, discarding prior revisions and expiring the subject after one
 hour. The bucket must have `allow_msg_ttl` enabled; a TTL-disabled rejection
