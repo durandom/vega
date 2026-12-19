@@ -44,17 +44,31 @@ select units on the command line; `hooks` and `instructions` are groups. Sources
 | `pi.statusline` | `~/.pi/agent/extensions/vega-statusline.ts` | whole file; in `statusline` group | `pi/extensions/vega-statusline.ts` |
 | `hc.config` | `$XDG_CONFIG_HOME/herdr-core/config.toml` | key-merge: `draft_wait = 0`. hc's key-count draft gate held sends on stale counts (Esc-cleared input, dialog answers; every arrow or scroll key restarts its 60 s); `vega post` and `vega mux send` check the visible input line instead. hc keeps its 3 s quiet pause | code |
 | `skills` | `~/.agents/skills/<n>`, `~/.claude/skills/<n>` | the skills library; `vega skills lib sync` | `~/.config/vega/skills-global`, the library clone |
-| `herdr-app.keys` | `~/.config/herdr-app/keys.json` | whole file; actions checked against `herdr-app commands` | `herdr-app/keys.json` |
-| `herdr-app.settings` | `~/.config/herdr-app/settings.json` | seeded keys (the app's Settings screen writes the file too) | `herdr-app/settings.json` |
-| `herdr-app.themes` | `~/.config/herdr-app/themes/<name>.json` | whole file each; other themes untouched | `herdr-app/themes/` |
-| `herdr-app.mods` | `~/.config/herdr-app/mods/vega/` | whole folder, staged `herdr-app check` required | `herdr-app/mods/vega/{main.js,mod.json,lock.svg}` and `herdr-app/mods/vega-sidebar/project-window.js` |
-| `herdr-app.layouts` | `~/.config/herdr-app/layouts/vega.json` | whole file; first apply selects it through the app | `herdr-app/layouts/vega.json` |
+| `herdr-app.keys` | `~/.config/herdr-app/keys.json` | whole file, actions checked against `herdr-app commands` | `herdr-app/keys.json` |
+| `herdr-app.themes` | `~/.config/herdr-app/themes/<name>.json` | whole file per theme, other themes untouched | `herdr-app/themes/` |
+| `herdr-app.vega-inbox` | `~/.config/herdr-app/mods/vega-inbox/` | checked mod folder | `herdr-app/mods/vega-inbox/` |
+| `herdr-app.vega-window-tabs` | `~/.config/herdr-app/mods/vega-window-tabs/` | checked mod folder | `herdr-app/mods/vega-window-tabs/` |
+| `herdr-app.vega-sidebar` | `~/.config/herdr-app/mods/vega-sidebar/` | checked mod folder | `herdr-app/mods/vega-sidebar/` |
+| `herdr-app.mods` | `~/.config/herdr-app/mods/vega/` | checked status mod folder | `herdr-app/mods/vega/` and shared modules |
+| `herdr-app.vega-tabs` | `~/.config/herdr-app/mods/vega-tabs/` | checked mod folder | `herdr-app/mods/vega-tabs/` |
+| `herdr-app.vega-pane` | `~/.config/herdr-app/mods/vega-pane/` | checked mod folder | `herdr-app/mods/vega-pane/` |
+| `herdr-app.vega-services` | `~/.config/herdr-app/mods/vega-services/` | checked mod folder including the service helper | `herdr-app/mods/vega-services/` |
+| `herdr-app.layouts` | `~/.config/herdr-app/layouts/vega.json` | whole file, first apply selects it through the app | `herdr-app/layouts/vega.json` |
+| `herdr-app.profiles` | `~/.config/herdr-app-<name>/` | whole files in named profile homes | `herdr-app/profiles/*.toml`, referenced layouts and mods, settings, themes and optional keys |
+| `herdr-app.settings` | `~/.config/herdr-app/settings.json` | seeded keys shared with the app's Settings screen | `herdr-app/settings.json` |
 | `agentsview` | `LOCAL-SETUP.md` in `~/.claude/skills/agentsview-finding-history/` and `~/.agents/skills/agentsview-finding-history/` | whole file each, only where agentsview generated the skill (`SKILL.md` exists) | `agentsview/LOCAL-SETUP.md` |
 
-Groups: `instructions` = `claude.md codex.md pi.md`; `hooks` = `claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg pi.hooks`;
-`statusline` = `claude.statusline agy.statusline pi.statusline codex.statusline`;
-`herdr-app` = `herdr-app.keys herdr-app.themes herdr-app.mods herdr-app.layouts herdr-app.settings`
-(in apply order; mods precede layouts, both precede settings).
+The following groups select units. The `herdr-app` entry lists its units in apply order.
+
+- `instructions` = `claude.md codex.md pi.md`
+- `hooks` = `claude.hooks claude.dcg codex.hooks pi.prefix pi.dcg pi.hooks`
+- `statusline` = `claude.statusline agy.statusline pi.statusline codex.statusline`
+- `herdr-app` = `herdr-app.keys herdr-app.themes herdr-app.vega-inbox herdr-app.vega-window-tabs herdr-app.vega-sidebar herdr-app.mods herdr-app.vega-tabs herdr-app.vega-pane herdr-app.vega-services herdr-app.layouts herdr-app.profiles herdr-app.settings`
+
+`vega config apply herdr-app` installs the inbox, window tabs and sidebar
+before the status mod can open them. All mods precede layouts and profiles.
+Settings come last so the themes they reference are available. The selector
+uses `Unit::ALL` order in `plugins/config/src/lib.rs`.
 
 ### herdr-app (vega-0h4c.1)
 
@@ -80,9 +94,14 @@ reloads live; `HERDR_APP_HOME` is not followed. Without that directory the units
 
 ### Vega layout and startup mod (vega-0h4c.13)
 
-`herdr-app.mods`, `herdr-app.vega-sidebar`, `herdr-app.vega-inbox`, `herdr-app.vega-tabs`,
-`herdr-app.vega-window-tabs` and `herdr-app.vega-pane` each replace their whole mod folder, including owned assets; local overrides
-resolve per file. It stages the files together and requires the installed `herdr-app check` to pass
+The seven checked mod units each replace their whole folder, including
+owned assets. Local overrides resolve per file. Each mod gets copies of the shared
+modules it imports. The `vega` folder supplies `terminals.js` and `read-model.js`,
+`vega-sidebar` supplies `project-window.js` and `vega-window-tabs` supplies `console.js`.
+The default `vega-services/helper.py`
+comes from `plugins/service/helper.py` in the repository. Its panel override
+still uses `herdr-app/mods/vega-services/helper.py`. Vega stages the files
+together and requires the installed `herdr-app check` to pass
 before touching the target. A missing checker or a failed check reports `rejected`. Replacement moves
 the old folder, including stale files, to `~/.config/herdr-app/.vega-mod.<name>-bak`; other mods stay
 untouched. `gpui-kit.d.ts` and `jsconfig.json` (editor typings the app writes into every mod folder) are app-owned:
