@@ -182,7 +182,11 @@ fn work_due(now: i64, p: &Project, s: &State, ops: &mut dyn Ops) -> bool {
 }
 
 fn pull_due(now: i64, s: &State) -> bool {
-    now - s.pull_tried >= PULL_EVERY || s.push_retry.is_some_and(|r| now >= r.at)
+    // Crossing a push deadline triggers one early pull. If that pull fails,
+    // keep the push delay for escalation and resume the normal pull interval.
+    now - s.pull_tried >= PULL_EVERY
+        || s.push_retry
+            .is_some_and(|r| s.pull_tried < r.at && now >= r.at)
 }
 
 /// Transfers can outlive a whole retry interval. Date new stops and retry
@@ -242,7 +246,6 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
             Err(e) => return count_failed(p, s, now, e, ev),
         }
     }
-    let previous = s.push_retry.take_if(|retry| now >= retry.at);
     s.pull_tried = now;
     let mut pulled = ops.pull(p);
     let mut retried = false;
@@ -279,9 +282,10 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
     };
     set_counts(s, &c);
     if c.ahead > 0 {
-        if s.push_retry.is_some() {
+        if s.push_retry.is_some_and(|retry| now < retry.at) {
             return;
         }
+        let previous = s.push_retry.take();
         match ops.push(p) {
             Outcome::Ok => {
                 s.pushed = now;
@@ -889,6 +893,51 @@ echo '{"rows":[{"status":"0","message":"ok"}]}'
         ops.push.push(Outcome::Retry("invalid connection".into()));
         step(now + 1, &p, &mut state, &mut ops, &mut Vec::new());
         assert_eq!(state.push_retry.unwrap().delay_secs, 60);
+    }
+
+    #[test]
+    fn a_failed_pull_preserves_the_expired_push_backoff_without_spinning() {
+        let p = project();
+        let retry = PushRetry {
+            at: 1200,
+            delay_secs: 120,
+        };
+        for failures in [
+            vec![Outcome::Unreachable("i/o timeout".into())],
+            vec![
+                Outcome::Retry("bad connection".into()),
+                Outcome::Retry("invalid connection".into()),
+            ],
+            vec![
+                Outcome::Failed("pull failed again".into()),
+                Outcome::Retry("invalid connection".into()),
+            ],
+        ] {
+            let mut s = State {
+                push_retry: Some(retry),
+                pull_tried: 1190,
+                ..State::default()
+            };
+            let mut ops = Fake {
+                ahead: 1,
+                pull: failures,
+                push: vec![Outcome::Unreachable("i/o timeout".into())],
+                ..Default::default()
+            };
+            assert!(work_due(1200, &p, &s, &mut ops));
+            step(1200, &p, &mut s, &mut ops, &mut Vec::new());
+            assert_eq!(s.push_retry, Some(retry));
+            assert!(s.error.as_deref().unwrap().starts_with("pull:"));
+            ops.calls.clear();
+            ops.write += 1;
+            assert!(!work_due(1205, &p, &s, &mut ops));
+            step(1205, &p, &mut s, &mut ops, &mut Vec::new());
+            assert!(ops.calls.is_empty());
+            assert!(work_due(1260, &p, &s, &mut ops));
+            step(1260, &p, &mut s, &mut ops, &mut Vec::new());
+            assert_eq!(ops.calls, ["pull", "count", "push"]);
+            assert_eq!(s.push_retry.unwrap().delay_secs, 240);
+        }
     }
 
     #[test]

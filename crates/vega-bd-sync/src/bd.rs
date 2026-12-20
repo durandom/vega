@@ -178,7 +178,8 @@ pub enum Outcome {
     Conflict(String),
     /// A push the remote rejected as non-fast-forward: pull first, retry.
     Behind(String),
-    /// The remote did not answer. Retry later, backing off on pushes.
+    /// The endpoint or transfer client is unavailable. Retry later, backing
+    /// off on pushes.
     Unreachable(String),
     /// No conflict, a transient failure (bd's auto-commit raced an agent's
     /// write, a peer pushed after bd's fetch, bd restarted its local server
@@ -388,10 +389,15 @@ fn transfer(command: &mut Command, limit: Duration) -> Result<Vec<u8>, Outcome> 
             )))
         }
         Err(e) => {
-            return Err(Outcome::Failed(format!(
-                "cannot run {}: {e}",
-                command.get_program().to_string_lossy()
-            )))
+            let program = command.get_program().to_string_lossy();
+            let msg = format!("cannot run {program}: {e}");
+            // A missing executable can return after an update. A transfer
+            // that never started needs no manual conflict resolution.
+            return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                Outcome::Unreachable(msg)
+            } else {
+                Outcome::Failed(msg)
+            });
         }
     };
     if !output.status.success() {
@@ -849,6 +855,17 @@ mod tests {
         ] {
             assert!(matches!(push_result(out.as_bytes()), Outcome::Failed(_)));
         }
+    }
+
+    #[test]
+    fn a_missing_dolt_client_is_a_transient_transfer_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut client = Command::new(tmp.path().join("dolt"));
+        let result = transfer(&mut client, Duration::from_secs(2));
+        assert!(
+            matches!(&result, Err(Outcome::Unreachable(m)) if m.contains("cannot run") && m.contains("dolt")),
+            "{result:?}"
+        );
     }
 
     #[test]

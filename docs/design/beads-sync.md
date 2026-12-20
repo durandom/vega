@@ -245,8 +245,10 @@ write. A busy clone is checked again on a later tick.
   after each failed push finishes. It records the delay and earliest retry
   in `sync.push_retry`, visible in `vega bd status --json`. Neither a journal
   change nor a restart bypasses that delay. Periodic pulls and counts
-  continue. A successful push or a count with nothing ahead clears the delay.
-  An unreachable remote on pull is retried on the next pull interval.
+  continue. If the pull or count at the deadline fails transiently, vegad
+  keeps the push delay and retries on the normal pull interval. The next
+  failed push still increases the delay up to the cap. A successful push or
+  a count with nothing ahead clears the delay.
 - **Transient pull failure**, no conflict: `cannot merge with uncommitted changes` (an agent's write
   landed between bd's `auto-commit before pull` and its merge), a remote's `http status: 400`,
   `invalid connection` (bd restarted its local server on a new port) or `pull merged nothing but the
@@ -261,8 +263,12 @@ write. A busy clone is checked again on a later tick.
   that it serves the registered database. It runs `dolt --host … --port …
   --user … --use-db … sql -r json -q …` against that server, using the
   clone's passwordless local account and TLS setting. It looks for `dolt`
-  beside the registered `bd` binary, then on PATH. The server handles any
-  remote credentials. The [`DOLT_PUSH`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_push)
+  beside the registered `bd` binary, then on PATH. A missing executable is
+  a transient error. Restore it and vegad retries automatically. Passworded
+  local accounts are unsupported. The client sets `DOLT_CLI_PASSWORD` to
+  an empty string to avoid prompting. An access denial stops the clone.
+  The server handles any remote credentials.
+  The [`DOLT_PUSH`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_push)
   call pushes committed `main` and skips bd's CLI pre-push fsck. Success
   requires both exit 0 and procedure status 0. An ambiguous reply stops the
   clone without falling back to an embedded push.
