@@ -1,18 +1,26 @@
 ---
 name: vega-bd
-description: Provisions a project's beads (bd) database on the configured Dolt remote and shows its sync state; vegad pulls and pushes automatically. Use when setting up beads, investigating stale data or stopped sync, or removing a clone's sync registration.
+description: Manages Beads registrations and shows replication or central SQL health. Use when setting up a clone, investigating stale or unavailable data, or detaching a checkout.
 ---
 
 # vega bd: beads synced across machines
 
 Agents use `bd`. Human shells and scripts can use `vega bd run -- ready --json`.
-The staged central client needs UAC approval. On a central host, check attachment
-or connection failures with the UAC. Never fall back to a local database.
+Link bead IDs in prose as `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
+
+## Central SQL (staged, only after UAC cutover)
+
+- `vega bd init` attaches a provisioned database. The UAC arranges missing assignments.
+  Repeating init verifies the database, prefix and project ID. Worktrees share a client.
+- `vega bd status --json` reports schema 2 with endpoint and per-clone health.
+  Check any state other than `ok` with the UAC. Never fall back to a local database.
+- `vega bd deregister` detaches locally. Preserve local history for migration.
+  Central mode rejects `init --adopt` and `resume`.
+
+## Default replication
 
 By default each clone has a local Dolt server. vegad pulls every 60 s and pushes after writes.
 Never run `bd dolt pull` or `bd dolt push`.
-
-Link bead IDs in prose: `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
 
 ```
 vega bd init                     # provision this clone
@@ -29,21 +37,17 @@ vega bd deregister --database SPELLKAVE
 - `--database`: ASCII alphanumerics, underscores, hyphens; preserved locally/remotely.
 - Missing remote databases are created over SQL using the CREATE-only user and vega secret
   `titan-dolt`. Report `credential_missing` to the Slayer.
-- `init --adopt` backs up local beads, pushes their history, clones back in server mode and
-  registers. The UAC runs it without concurrent bead writes. Only an empty remote permits
-  force; foreign history yields `remote_diverged`. Output includes rollback instructions.
-- `deregister [path | --database NAME]` removes this host's registration and sync state after
-  any in-flight sync finishes. Repeats succeed as no-ops. Local `.beads`, remote data and other
-  clones stay intact; `status` stops listing it. Multiple clones require a path.
-- `stopped`: conflict or rejected push; its UAC gets mail. Append-only notes merge automatically;
-  other conflicts stop sync after the recovery merge is aborted.
-  Resolve and commit, then `vega bd resume --project <local path>`.
-  On `sync_busy`, retry after the running sync or registration finishes.
+- The UAC runs `init --adopt` with writers stopped. It backs up beads, pushes history
+  and registers a server clone. Foreign history yields `remote_diverged`.
+- `deregister [path | --database NAME]` waits for sync and removes only local registration
+  and sync state. Use a path for multiple clones.
+- `stopped` mails the UAC. Resolve and commit, then `vega bd resume --project <path>`.
+  On `sync_busy`, retry after sync or registration finishes.
 - `error` means vegad retries automatically. Pushes back off for 1–5 minutes.
   `status --json` shows the earliest retry in `sync.push_retry.at` (Unix seconds).
 
-vegad also fetches Git and fast-forwards clean default-branch checkouts; `status` shows
-problems and `worktrees_behind`. Migration/recovery: `vega post identity --help`.
+vegad fetches Git and fast-forwards clean default branches. See `status` for lags
+and `vega post identity --help` for migration.
 
 Endpoints: environment, then first-line files under `$XDG_CONFIG_HOME/vega`:
 `VEGA_BD_REMOTE` / `bd.remote`, and for creation `VEGA_BD_SQL` / `bd.sql` (`host:port`).

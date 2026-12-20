@@ -25,7 +25,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 | [`browser`](plugins/browser/) | Named agent-browser sessions: the global Chromium, fallbacks, owner records, list and cleanup |
 | [`gate`](plugins/gate/) | LLM review before agent pushes; records a pass for each change |
 | [`ci`](plugins/ci/) | GitHub CI watch; the verdict arrives by mail |
-| [`bd`](plugins/bd/) | Runs bd with host settings and manages Beads replication |
+| [`bd`](plugins/bd/) | Runs bd, manages replication and supports staged central SQL attachments |
 | [`deploy`](plugins/deploy/) | Build and install vega on saved SSH machines |
 | [`theme`](plugins/theme/) | OS dark/light mode to every terminal tool |
 | [`secrets`](plugins/secrets/) | Secrets for tools and agents: inventory, env injection, rekey |

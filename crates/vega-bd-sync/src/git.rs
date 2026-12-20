@@ -198,14 +198,23 @@ pub const COLUMNS: &str = "project,location,branch,behind,ahead,fetched,state";
 /// The cells of [`COLUMNS`] (unquoted), and the problem to show below the
 /// table: the error, or why the fast-forward was skipped.
 pub fn row(repo: &Repo, s: &GitState, now: i64) -> ([String; 7], Option<String>) {
+    let (mut cells, problem) = recorded_row(repo, s, now);
+    let failure = repo.validate_location().err();
+    if failure.is_some() {
+        cells[6] = "error".into();
+    }
+    (cells, store::location_problem(problem, failure.as_ref()))
+}
+
+/// Last recorded Git state without probing potentially offline checkouts.
+pub fn recorded_row(repo: &Repo, s: &GitState, now: i64) -> ([String; 7], Option<String>) {
     let n = |v: Option<u64>| v.map_or("-".to_string(), |v| v.to_string());
     let fetched = if s.fetched > 0 {
         crate::ago(now - s.fetched)
     } else {
         "never".into()
     };
-    let failure = repo.validate_location().err();
-    let problem = store::location_problem(s.problem(), failure.as_ref());
+    let problem = s.problem();
     (
         [
             repo.key.clone(),
@@ -214,12 +223,7 @@ pub fn row(repo: &Repo, s: &GitState, now: i64) -> ([String; 7], Option<String>)
             n(s.behind),
             n(s.ahead),
             fetched,
-            if failure.is_some() {
-                "error"
-            } else {
-                s.label()
-            }
-            .to_string(),
+            s.label().to_string(),
         ],
         problem,
     )

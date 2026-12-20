@@ -3,7 +3,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::Duration;
-use vega_bd_sync::{central::Config, store, Project};
+use vega_bd_sync::{
+    central::{Config, Database, IDENTITY_SQL},
+    store, Project,
+};
 use vega_herdr::Failure;
 use vega_secrets::{Secret, Store};
 
@@ -15,7 +18,7 @@ fn unavailable() -> Failure {
     )
 }
 
-fn credential() -> Result<Secret, Failure> {
+pub(super) fn credential() -> Result<Secret, Failure> {
     let denied = || {
         Failure::new(
             "central_credential",
@@ -211,14 +214,19 @@ fn redact(bytes: &mut Vec<u8>, secret: &Secret) {
     }
 }
 
-fn invoke(mut cmd: Command, secret: Secret, metrics: &Path) -> Result<Output, Failure> {
+fn invoke(
+    mut cmd: Command,
+    secret: Secret,
+    metrics: &Path,
+    limit: Duration,
+    stdin: Stdio,
+) -> Result<Output, Failure> {
     if secret.expose().is_empty() {
         return Err(unavailable());
     }
     cmd.env("BEADS_DOLT_PASSWORD", secret.expose());
     let result =
-        vega_herdr::output_with_stdin_within(&mut cmd, Duration::from_secs(30), Stdio::inherit())
-            .map_err(|_| unavailable())?;
+        vega_herdr::output_with_stdin_within(&mut cmd, limit, stdin).map_err(|_| unavailable())?;
     if record(metrics, result.as_ref().is_none_or(connection_error)).is_err() {
         eprintln!("vega bd: could not record client counters");
     }
@@ -227,6 +235,50 @@ fn invoke(mut cmd: Command, secret: Secret, metrics: &Path) -> Result<Output, Fa
         redact(bytes, &secret);
     }
     Ok(output)
+}
+
+/// Query the server, not the database name copied into client metadata.
+pub(super) fn probe(
+    config: &Config,
+    p: &Project,
+    db: &Database,
+    secret: Secret,
+    limit: Duration,
+) -> Result<(), Failure> {
+    let mut cmd = command(config, p, p.beads_dir().ok_or_else(unavailable)?);
+    cmd.env_remove("BD_JSON_ENVELOPE")
+        .args(["sql", "--readonly", "--json", IDENTITY_SQL]);
+    let out = invoke(
+        cmd,
+        secret,
+        &store::dir().ok_or_else(unavailable)?,
+        limit,
+        Stdio::null(),
+    )?;
+    let mismatch = || {
+        Failure::new(
+            "central_identity",
+            "Server identity differs from this host's assignment",
+            "stop and check the database, project ID and prefix with the UAC",
+        )
+    };
+    if !out.status.success() {
+        return Err(
+            if String::from_utf8_lossy(&out.stderr).contains("PROJECT IDENTITY MISMATCH") {
+                mismatch()
+            } else {
+                unavailable()
+            },
+        );
+    }
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&out.stdout).map_err(|_| unavailable())?;
+    if !matches!(rows.as_slice(), [row] if row["db"] == db.database
+        && row["project_id"] == db.project_id && row["prefix"] == db.prefix)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
 }
 
 pub fn run(args: &[String], require_central: bool) -> Result<ExitCode, Failure> {
@@ -258,7 +310,13 @@ pub fn run(args: &[String], require_central: bool) -> Result<ExitCode, Failure> 
     let project = config.attachment(&cwd)?;
     let mut cmd = command(&config, &project, &cwd);
     cmd.args(args);
-    let output = invoke(cmd, credential()?, &store::dir().ok_or_else(unavailable)?)?;
+    let output = invoke(
+        cmd,
+        credential()?,
+        &store::dir().ok_or_else(unavailable)?,
+        Duration::from_secs(30),
+        Stdio::inherit(),
+    )?;
     let _ = io::stdout().write_all(&output.stdout);
     let _ = io::stderr().write_all(&output.stderr);
     Ok(ExitCode::from(output.status.code().unwrap_or(1) as u8))

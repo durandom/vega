@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 355 · 2026-12-20
+
+- feature: After central SQL cutover, `vega bd init` attaches an assigned
+  database and `vega bd status --json` uses schema 2 with per-clone health.
+  Replication and schema 1 remain the defaults. No action is needed now.
+
 ## 354 · 2026-12-20
 
 - feature: Human shells and scripts can run `vega bd run -- ready --json`.

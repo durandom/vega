@@ -7,7 +7,30 @@ Agents use the [bd shim](../../shims/bd/README.md) directly.
 
 The [central client](../../docs/design/beads-central.md#staged-client) is off by default.
 Keep it off until cutover. In central mode the plugin requires a matching host attachment
-and explicit credential grant. Local provisioning and resume are disabled.
+and explicit credential grant.
+
+## Central SQL after cutover
+
+- `vega bd init` attaches a database already provisioned by the UAC and Orrery.
+  Each call checks the server's database, project ID and prefix against the host
+  assignment. Optional `--database` and `--prefix` must match. A previous replication
+  registration blocks attachment until the UAC has saved and detached it.
+- Linked worktrees share client metadata outside the checkout. `vega bd deregister`
+  removes that local metadata and registration. It never contacts SQL.
+- Keep old histories for coordinated migration. `init --adopt` and `resume` are
+  unavailable in central mode.
+- `vega bd status` shows the endpoint, registrations, expected identities, health
+  and recorded Git state. It runs up to four read-only probes concurrently, with
+  three seconds per bd process and five seconds shared across all health checks.
+  `unknown` means no result within the budget. A failure code such as
+  `central_credential`, `central_identity` or `central_unavailable` identifies an
+  access, identity or service problem. Only `ok` confirms a matching read.
+
+`vega bd status --json [--project <project-id>]` returns schema 2 with `mode`
+set to `central`, `endpoint` and `projects`. Rows contain `project`, `common_dir`,
+`checkout`, `database`, expected `prefix` and `project_id` (null if unassigned),
+and `state`. The project filter retains all matching clones. A successful report
+can include unhealthy rows. JSON omits Git state.
 
 ## Default replication
 
@@ -45,14 +68,14 @@ also requires `VEGA_BD_SQL` or `vega/bd.sql` under that config directory
 (`host:port`); missing configuration returns `sql_unconfigured` before SQL or
 credential access. Environment overrides win; there is no automatic estate remote.
 
-## Local checks
+## Replication checks
 
 Plain `vega bd status` checks each clone's server configuration and PID file.
 If a file is unavailable, including an undownloaded iCloud file, or the check
 times out, the `doctor` table reports `unknown` for the project. Its sync
 state stays visible. Retry once the files are available locally.
 
-## Overview JSON (schema 1)
+## Replication JSON (schema 1)
 
 `vega bd status --json [--project <project-id>]` (or `vega bd --json`) emits
 `{schema: 1, projects: [...]}` without invoking bd, doctor, or git sync.

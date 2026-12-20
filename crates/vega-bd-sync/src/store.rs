@@ -42,11 +42,11 @@ pub struct Project {
     pub dir: PathBuf,
     /// The Dolt database, on the remote and locally.
     pub database: String,
-    /// The remote URL (`<remotesapi>/<database>`).
+    /// The remote URL (`<remotesapi>/<database>`), empty for a direct SQL client.
     pub remote: String,
     /// The bd binary vegad runs (vegad's PATH has no bd).
     pub bd: PathBuf,
-    /// bd's data dir (`bd info`: database_path), holding `<database>/.dolt`.
+    /// bd's data dir, or an absent `dolt` child of the central metadata directory.
     pub data: PathBuf,
     pub since: i64,
     /// `vega bd resume`: a stop older than this no longer holds.
@@ -233,6 +233,12 @@ pub fn try_lock_project(key: &str, common: &Path) -> std::io::Result<Option<fs::
 /// Returns false when already absent. Local beads and remote data are untouched.
 pub fn deregister(key: &str, common: &Path) -> std::io::Result<bool> {
     let _guard = lock_project(key, common)?;
+    let client = project(key, common)
+        .filter(|p| p.remote.is_empty())
+        .and_then(|p| {
+            let dir = crate::central::client_dir(key, common).ok()?;
+            (p.data == dir.join("dolt") && !dir.is_symlink()).then(|| dir.join("metadata.json"))
+        });
     let path =
         project_path(key, common).ok_or_else(|| std::io::Error::other("no bd state directory"))?;
     match fs::remove_file(path) {
@@ -240,7 +246,7 @@ pub fn deregister(key: &str, common: &Path) -> std::io::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     }
-    if let Some(path) = file("state", key, common) {
+    for path in [client, file("state", key, common)].into_iter().flatten() {
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use vega_herdr::{project, service_config, state, Failure};
 
+pub const IDENTITY_SQL: &str = include_str!("central-identity.sql");
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -37,16 +39,39 @@ fn detached() -> Failure {
     Failure::new(
         "central_attachment",
         "No matching central Beads attachment for this checkout",
-        "verify the project and host registration with the UAC",
+        "check this clone's host registration with the UAC before running vega bd init",
     )
 }
 
 pub fn client_dir(key: &str, common: &Path) -> Result<PathBuf, Failure> {
     let file = store::file("clients", key, common).ok_or_else(detached)?;
-    if !file.is_absolute() {
+    let synced = |path: &Path| {
+        path.ancestors().any(|dir| {
+            dir.ends_with("Library/Mobile Documents") || dir.ends_with("Library/CloudStorage")
+        })
+    };
+    if !file.is_absolute()
+        || synced(&file)
+        || file
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return Err(detached());
     }
-    Ok(file.with_extension("").join(".beads"))
+    // Resolve the existing part before creating anything. An XDG symlink
+    // must not put client metadata back inside a checkout or iCloud.
+    let parent = file.with_extension("");
+    for ancestor in parent.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(base) if !synced(&base) => {
+                let suffix = parent.strip_prefix(ancestor).map_err(|_| detached())?;
+                return Ok(base.join(suffix).join(".beads"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(detached()),
+        }
+    }
+    Err(detached())
 }
 
 impl Config {
@@ -112,9 +137,14 @@ impl Config {
                 })?
                 .ok_or_else(detached)?,
         };
+        self.validate(&p)?;
+        Ok(p)
+    }
+
+    pub fn validate(&self, p: &Project) -> Result<&Database, Failure> {
         let db = self.projects.get(&p.key).ok_or_else(detached)?;
         let dir = client_dir(&p.key, &p.common)?;
-        if p.database != db.database
+        if !p.remote.is_empty() || p.database != db.database
             || p.data != dir.join("dolt")
             || dir.is_symlink()
             || dir.join("metadata.json").is_symlink()
@@ -126,6 +156,105 @@ impl Config {
         {
             return Err(detached());
         }
-        Ok(p)
+        Ok(db)
+    }
+
+    /// Only publish a registration after reading the provisioner's identity
+    /// through bd. The metadata alone is never sufficient for client access.
+    pub fn attach(
+        &self,
+        cwd: &Path,
+        database: Option<&str>,
+        prefix: Option<&str>,
+        probe: impl FnOnce(&Project, &Database) -> Result<(), Failure>,
+    ) -> Result<Project, Failure> {
+        let host = state::post_host();
+        let here = project::resolve(cwd, &host)?;
+        let key = here.id.to_string();
+        let common = here.location.common_dir;
+        let db = self.projects.get(&key).ok_or_else(|| {
+            Failure::new(
+                "central_unprovisioned",
+                "No central database assigned to this project",
+                "ask the UAC to arrange one-time provisioning and a host grant",
+            )
+        })?;
+        if database.is_some_and(|s| s != db.database) || prefix.is_some_and(|s| s != db.prefix) {
+            return Err(Failure::new(
+                "central_identity",
+                "Database or prefix differs from the host assignment",
+                "omit --database and --prefix or check the assignment with the UAC",
+            ));
+        }
+        let dir = client_dir(&key, &common)?;
+        let primary = project::resolve(&common, &host)?;
+        if primary.id != here.id
+            || primary.location.common_dir != common
+            || dir.starts_with(&here.location.checkout)
+            || dir.starts_with(&primary.location.checkout)
+        {
+            return Err(detached());
+        }
+        let _lock = store::try_lock_project(&key, &common)
+            .map_err(|_| detached())?
+            .ok_or_else(|| {
+                Failure::new(
+                    "sync_busy",
+                    "This clone is busy",
+                    "retry vega bd init when registration or sync finishes",
+                )
+            })?;
+        if store::projects()
+            .iter()
+            .any(|p| p.common == common && p.key != key)
+        {
+            return Err(detached());
+        }
+        let existing = store::project(&key, &common);
+        if let Some(p) = existing {
+            let db = self.validate(&p)?;
+            probe(&p, db)?;
+            return Ok(p);
+        }
+        let record = store::project_path(&key, &common).ok_or_else(detached)?;
+        let metadata = dir.join("metadata.json");
+        if record.try_exists().unwrap_or(true) || dir.is_symlink() || metadata.is_symlink() {
+            return Err(detached());
+        }
+        let p = Project {
+            key,
+            common,
+            dir: if primary.location.checkout == primary.location.common_dir {
+                here.location.checkout
+            } else {
+                primary.location.checkout
+            },
+            database: db.database.clone(),
+            remote: String::new(),
+            bd: self.bd.clone(),
+            data: dir.join("dolt"),
+            since: crate::unix_now(),
+            resumed: 0,
+        };
+        // A crash between writing metadata and publishing the record is
+        // recoverable only when the complete pinned metadata still matches.
+        let fresh = !metadata.try_exists().map_err(|_| detached())?;
+        if fresh && !store::write(&metadata, &self.metadata(db)) {
+            return Err(detached());
+        }
+        let result = (|| {
+            self.validate(&p)?;
+            probe(&p, db)?;
+            p.validate_location()?;
+            self.validate(&p)?;
+            if !store::save_project(&p) {
+                return Err(detached());
+            }
+            Ok(p)
+        })();
+        if fresh && result.is_err() {
+            let _ = fs::remove_file(metadata);
+        }
+        result
     }
 }

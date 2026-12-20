@@ -138,6 +138,20 @@ the metadata and the explicit host grant for `beads-sql-<short-hostname>`, then 
 the credential to bd. Missing attachment, invalid TLS settings or denied access stop
 the call. See [shim exceptions](agent-tooling-principles.md#p2-extend-known-clis-do-not-replace-them).
 
+For each registered clone, `vega bd init` uses the Git common directory to share one
+client across worktrees. It rejects a remaining replication registration. Only publish
+the new registration after a [read-only identity query](../../crates/vega-bd-sync/src/central-identity.sql)
+matches all three assigned values. Repeat the query on every init. The direct access
+probe verifies that fresh, repeated and mismatched checks leave HEAD and the working
+set unchanged. Checkout PRIME files stay in place. `deregister` removes the host
+registration and client metadata without SQL. During migration, save the old registry
+and deregister each replicated location under the write fence before attaching.
+
+`vega bd status` checks up to four clones at a time with a shared five-second budget
+and a three-second cap per bd probe. The [schema 2 report](../../plugins/bd/README.md#central-sql-after-cutover)
+distinguishes confirmed reads from unavailable or unchecked registrations. Replication
+keeps schema 1 until the host opts in.
+
 The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
 plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
 tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
