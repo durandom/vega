@@ -19,7 +19,8 @@ skip-hooks, skip-agents and non-interactive flags. Omit `--remote`. `--shared-se
 bd's local shared layout. `--server-tls` lasts only through init. Password lookup prefers
 `BEADS_DOLT_PASSWORD` over a host:port credentials file.
 
-In temporary Git repos on rhea against disposable loopback Dolt 2.7.2, two inits shared
+The [epic notes](vega-bead:vega-w60ws.4.4) record the rhea trials and Orrery's reply.
+In temporary Git repos against disposable loopback Dolt 2.7.2, two inits shared
 a project ID and saw the same issue, but the second committed metadata changes including
 `clone_id`. A third checkout with only matching server metadata and explicit endpoint
 environment could read and create without init. With SELECT, INSERT, UPDATE and DELETE,
@@ -39,8 +40,9 @@ a dedicated service OS account isolated from build users, persistent local data 
 and DNS name. Allow approved clients TCP 3306 only, no published host port or remotesapi.
 Use tailnet encryption and test verified SQL TLS (`BEADS_DOLT_SERVER_TLS=1`) before rollout.
 
-Use one revocable SQL account per host with the five candidate grants above only on assigned
-databases. Test denied cross-project access and dangerous procedures before accepting grants.
+Use one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
+only on assigned databases. Test denial of cross-project access, administrative procedures
+and anonymous or root connections through the sidecar before accepting grants.
 Orrery retains administration, database creation and schema upgrades. Pin bd across clients.
 Keep `BEADS_ACTOR` for attribution. Deliver Pulumi secrets via [Vega secrets](secrets.md)
 to the child environment only. Pin host, port and user from trusted host configuration
