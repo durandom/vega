@@ -73,6 +73,9 @@ enum Cmd {
         project: Option<String>,
     },
     /// Sync a stopped project again (after resolving its conflict)
+    #[command(
+        after_help = "If a sync or registration holds the lock, resume returns sync_busy. Retry when it finishes."
+    )]
     Resume {
         /// A unique project ID/database, or a local location from `vega bd status`; `~` expanded, a trailing `/`, the dir without `.git`/`.bare` or a checkout dir work too [default: this checkout's]
         #[arg(long)]
@@ -798,13 +801,10 @@ fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Fa
             ))
         };
     }
-    // Same as vegad's sync push: `bd dolt push` in server mode authenticates as `root`, so a
-    // named-user remote (DOLT_REMOTE_USER) needs the explicit `--user` SQL push (gh #7).
-    let r = match bd::push_sql(bd::remote_user().as_deref()) {
-        Some(sql) => run_bd(bd_bin, dir, &["sql", &sql], 600),
-        None => run_bd(bd_bin, dir, &["dolt", "push"], 600),
-    };
-    match bd::classify(&r) {
+    // The local server already owns the new clone, just as on a sync push.
+    let mut command = Command::new(bd_bin);
+    command.current_dir(dir);
+    match bd::push(command, bd::remote_user().as_deref(), Duration::from_secs(600)) {
         bd::Outcome::Ok => Ok(c.ahead),
         bd::Outcome::Behind(m) => Err(Failure::new(
             "seed_race",
@@ -817,8 +817,8 @@ fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Fa
         | bd::Outcome::Failed(m) => {
             Err(Failure::new(
                 "seed_failed",
-                format!("bd dolt push of the new schema failed: {m}"),
-                "fix the cause, then bd dolt push here before any other clone runs vega bd init",
+                format!("DOLT_PUSH of the new schema failed: {m}"),
+                "fix the cause and finish seeding this clone before any other clone runs vega bd init",
             ))
         }
     }
@@ -1062,16 +1062,28 @@ fn resume(project: Option<String>) -> Result<(), Failure> {
             .to_string(),
     };
     let selected = find_project(&arg, &projects)?;
-    let _guard = store::lock_project(&selected.key, &selected.common).map_err(registry_failure)?;
+    let _guard = store::try_lock_project(&selected.key, &selected.common)
+        .map_err(registry_failure)?
+        .ok_or_else(|| {
+            Failure::new(
+                "sync_busy",
+                format!(
+                    "{} at {} is busy with sync or registration",
+                    selected.database,
+                    selected.common.display()
+                ),
+                "retry vega bd resume when it finishes, or inspect vega bd status --json",
+            )
+        })?;
     let mut p = store::project(&selected.key, &selected.common).ok_or_else(|| {
         Failure::new(
             "not_provisioned",
-            "the clone was deregistered while waiting for sync",
+            "the clone was deregistered before resume acquired the lock",
             "vega bd status",
         )
     })?;
     let s = store::state(&p.key, &p.common);
-    p.resumed = unix_now();
+    p.resume_after(&s, unix_now());
     if !store::save_project(&p) {
         return Err(Failure::new(
             "write_failed",
@@ -1309,6 +1321,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn initialized_clone_seeds_only_a_new_database() {
         use std::os::unix::fs::PermissionsExt;
@@ -1325,7 +1338,9 @@ mod tests {
                 format!(
                     r#"#!/bin/sh
 printf '%s\n' "$*" >> calls
-if [ "$2" = --json ]; then
+if [ "$2" = --json ] && printf '%s' "$3" | grep -q '^CALL DOLT_PUSH'; then
+    echo '[{{"status":0}}]'
+elif [ "$2" = --json ]; then
     echo '[{{"ahead":{ahead},"behind":0,"head":"local"}}]'
 elif [ "$2" = "CALL DOLT_RESET('--hard', 'origin/main')" ]; then
     exit {}
@@ -1349,7 +1364,7 @@ fi
             } else if created {
                 assert_eq!(actions.len(), 1, "{calls}");
                 assert!(
-                    actions[0].contains("push") || actions[0].contains("DOLT_PUSH"),
+                    actions[0].starts_with("sql --json CALL DOLT_PUSH("),
                     "{calls}"
                 );
             } else {

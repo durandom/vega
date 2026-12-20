@@ -23,9 +23,6 @@ pub const PULL_EVERY: i64 = 60;
 
 /// pull over the tailnet; a large first pull may take a while.
 const NET_LIMIT: Duration = Duration::from_secs(420);
-/// push: bd's pre-push fsck gets up to [`bd::FSCK_TIMEOUT`] (15 min) before
-/// the transfer itself.
-const PUSH_LIMIT: Duration = Duration::from_secs(1200);
 const SQL_LIMIT: Duration = Duration::from_secs(30);
 
 /// The operations a cycle needs; [`Bd`] is the real one.
@@ -51,7 +48,7 @@ impl Ops for Bd {
             Some(sql) => c.args(["sql", &sql]),
             None => c.args(["dolt", "pull"]),
         };
-        let outcome = bd::classify(&bd::run(c, NET_LIMIT));
+        let outcome = bd::pull(c, NET_LIMIT);
         if let Outcome::Conflict(reason) = outcome {
             match crate::notes::recover(|sql| {
                 let mut c = bd::bd(p, &self.actor);
@@ -72,18 +69,17 @@ impl Ops for Bd {
     }
 
     fn push(&mut self, p: &Project) -> Outcome {
-        let mut c = bd::bd(p, &self.actor);
-        match bd::push_sql(bd::remote_user().as_deref()) {
-            Some(sql) => c.args(["sql", &sql]),
-            None => c.args(["dolt", "push"]),
-        };
-        bd::classify(&bd::run(c, PUSH_LIMIT))
+        bd::push(
+            bd::bd(p, &self.actor),
+            bd::remote_user().as_deref(),
+            bd::PUSH_LIMIT,
+        )
     }
 
     fn fast_forward(&mut self, p: &Project) -> Outcome {
         let mut c = bd::bd(p, &self.actor);
         c.args(["sql", &bd::fast_forward_sql(bd::remote_user().as_deref())]);
-        bd::classify(&bd::run(c, NET_LIMIT))
+        bd::pull(c, NET_LIMIT)
     }
 
     fn counts(&mut self, p: &Project) -> Result<Counts, String> {
@@ -123,44 +119,52 @@ pub enum Event {
     },
 }
 
-/// One pass over the projects; reads and writes their state files.
+/// Synchronous pass for the standalone example and tests.
 pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
+    store::projects()
+        .iter()
+        .flat_map(|p| project_cycle(now, p, ops))
+        .collect()
+}
+
+/// One clone per worker. Skip a busy lock until the next tick, and hold
+/// it from the fresh registration read through the state write.
+pub fn project_cycle(now: i64, p: &Project, ops: &mut dyn Ops) -> Vec<Event> {
     let mut events = Vec::new();
-    for p in store::projects() {
-        let _guard = match store::lock_project(&p.key, &p.common) {
-            Ok(guard) => guard,
-            Err(e) => {
-                events.push(Event::Log(format!("bd sync: {} lock failed: {e}", p.key)));
-                continue;
-            }
-        };
-        // A deregister may have completed after the directory listing. Reload
-        // under the lock, also picking up the latest resume request.
-        let Some(p) = store::project(&p.key, &p.common) else {
-            continue;
-        };
-        let mut s = store::state(&p.key, &p.common);
-        // Identity resolution spawns several git processes. An idle or stopped
-        // project needs no Git or bd probes. Validate again before any work,
-        // so a changed identity can never reach a sync operation.
-        if !work_due(now, &p, &s, ops) {
-            continue;
+    let _guard = match store::try_lock_project(&p.key, &p.common) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return events,
+        Err(e) => {
+            events.push(Event::Log(format!("bd sync: {} lock failed: {e}", p.key)));
+            return events;
         }
-        if let Err(e) = p.validate_location() {
-            if let Some(message) =
-                vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, Some(&e))
-            {
-                events.push(Event::Log(format!("bd sync: {message}")));
-            }
-            continue;
+    };
+    // A deregister may have completed after the directory listing. Reload
+    // under the lock, also picking up the latest resume request.
+    let Some(p) = store::project(&p.key, &p.common) else {
+        return events;
+    };
+    let mut s = store::state(&p.key, &p.common);
+    // Identity resolution spawns several git processes. An idle or stopped
+    // project needs no Git or bd probes. Validate again before any work,
+    // so a changed identity can never reach a sync operation.
+    if !work_due(now, &p, &s, ops) {
+        return events;
+    }
+    if let Err(e) = p.validate_location() {
+        if let Some(message) =
+            vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, Some(&e))
+        {
+            events.push(Event::Log(format!("bd sync: {message}")));
         }
-        vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, None);
-        let before = s.clone();
-        step(now, &p, &mut s, ops, &mut events);
-        stamp_stop(&before, &mut s, crate::unix_now().max(now));
-        if s != before {
-            store::save_state(&p.key, &p.common, &s);
-        }
+        return events;
+    }
+    vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, None);
+    let before = s.clone();
+    step(now, &p, &mut s, ops, &mut events);
+    stamp_stop(&before, &mut s, crate::unix_now().max(now));
+    if s != before {
+        store::save_state(&p.key, &p.common, &s);
     }
     events
 }
@@ -175,8 +179,8 @@ fn work_due(now: i64, p: &Project, s: &State, ops: &mut dyn Ops) -> bool {
 /// Network operations can run for minutes. A resume written during a slow
 /// push must not hide a failure that happened after that resume.
 fn stamp_stop(before: &State, after: &mut State, completed: i64) {
-    if after.stopped.is_some() && after.stopped != before.stopped {
-        after.stopped = Some(completed);
+    if after.stopped != before.stopped {
+        after.stopped = after.stopped.map(|t| t.max(completed));
     }
 }
 
@@ -311,7 +315,8 @@ fn set_counts(s: &mut State, c: &Counts) {
 }
 
 fn stop(p: &Project, s: &mut State, now: i64, reason: String, ev: &mut Vec<Event>) {
-    s.stopped = Some(now);
+    // A resume in this same second may have advanced past the clock.
+    s.stopped = Some(now.max(p.resumed));
     s.stop_reason = Some(reason.clone());
     s.error = None;
     ev.push(Event::Log(format!("bd sync: {} stopped: {reason}", p.key)));
@@ -380,6 +385,70 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sync_push_uses_the_server_and_honors_transfer_overrides() {
+        const MODE: &str = "VEGA_BD_PUSH_SELECTION_TEST";
+        if let Ok(mode) = std::env::var(MODE) {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = Project {
+                dir: tmp.path().to_owned(),
+                bd: bd::testsrv::fake_dolt(
+                    tmp.path(),
+                    r#"
+printf '%s\n' "$@" "$BEADS_ACTOR" "$BEADS_CLI_TRANSFER_TIMEOUT" "$BEADS_DOLT_POOL_READ_TIMEOUT" > calls
+echo '[{"status":0,"message":"ok"}]'
+"#,
+                ),
+                ..project()
+            };
+            let mut ops = Bd {
+                actor: "test/vegad".into(),
+            };
+            assert_eq!(ops.push(&p), Outcome::Ok);
+            let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+            let (query, cli, read) = if mode == "user" {
+                (
+                    "CALL DOLT_PUSH('--user', 'o''x', 'origin', 'main')",
+                    "73s",
+                    "84s",
+                )
+            } else {
+                ("CALL DOLT_PUSH('origin', 'main')", "1200s", "1200s")
+            };
+            assert_eq!(
+                calls.lines().collect::<Vec<_>>(),
+                ["sql", "--json", query, "test/vegad", cli, read]
+            );
+            return;
+        }
+        for mode in ["default", "empty", "user"] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "sync::tests::sync_push_uses_the_server_and_honors_transfer_overrides",
+                "--nocapture",
+            ])
+            .env(MODE, mode)
+            .env_remove("DOLT_REMOTE_USER")
+            .env_remove("BEADS_CLI_TRANSFER_TIMEOUT")
+            .env_remove("BEADS_DOLT_POOL_READ_TIMEOUT");
+            if mode == "empty" {
+                cmd.env("DOLT_REMOTE_USER", "");
+            } else if mode == "user" {
+                cmd.env("DOLT_REMOTE_USER", "o'x")
+                    .env("BEADS_CLI_TRANSFER_TIMEOUT", "73s")
+                    .env("BEADS_DOLT_POOL_READ_TIMEOUT", "84s");
+            }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{mode}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{out:?}"
+            );
+        }
+    }
+
     #[test]
     fn idle_cycle_does_not_spawn_identity_probes() {
         const FIXTURE: &str = "VEGA_BD_IDLE_CYCLE_FIXTURE";
@@ -434,6 +503,35 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn immediate_resume_and_rejection_follow_the_lock_order_in_one_second() {
+        let mut p = project();
+        let before = State {
+            stopped: Some(1000),
+            stop_reason: Some("first rejection".into()),
+            ..Default::default()
+        };
+        p.resume_after(&before, 1000);
+        assert!(
+            !before.is_stopped(&p),
+            "the unlocked retry must take effect"
+        );
+
+        let mut s = before.clone();
+        let mut ops = Fake {
+            ahead: 1,
+            push: vec![Outcome::Failed("second rejection".into())],
+            ..Default::default()
+        };
+        step(1000, &p, &mut s, &mut ops, &mut Vec::new());
+        stamp_stop(&before, &mut s, 1000);
+        assert!(
+            s.is_stopped(&p),
+            "a new rejection must still stop the clone"
+        );
+        assert!(s.stop_reason.unwrap().contains("second rejection"));
     }
 
     #[test]

@@ -142,6 +142,15 @@ pub fn last_line(out: &str) -> String {
 /// loaded rhea (2026-12-11). A `BEADS_FSCK_TIMEOUT` in vegad's env wins.
 pub const FSCK_TIMEOUT: &str = "15m";
 
+/// Outer deadline for a sync push and default for bd's CLI transfer budget.
+pub const PUSH_LIMIT: Duration = Duration::from_secs(20 * 60);
+
+fn default_timeout(command: &mut Command, name: &str, limit: Duration) {
+    if std::env::var_os(name).is_none() {
+        command.env(name, format!("{}s", limit.as_secs()));
+    }
+}
+
 /// A bd command for project `p`, with vegad's actor. It runs in the checkout
 /// `vega bd init` ran in; once that worktree is removed, in the dir that
 /// holds `.beads` (bd puts it next to the git common dir).
@@ -156,6 +165,8 @@ pub fn bd(p: &Project, actor: &str) -> Command {
     if std::env::var_os("BEADS_FSCK_TIMEOUT").is_none() {
         c.env("BEADS_FSCK_TIMEOUT", FSCK_TIMEOUT);
     }
+    // bd can still delegate transfers (e.g. pulls) to the dolt CLI.
+    default_timeout(&mut c, "BEADS_CLI_TRANSFER_TIMEOUT", PUSH_LIMIT);
     c
 }
 
@@ -255,14 +266,74 @@ fn user_pull_sql(user: &str, ff_only: bool) -> Option<String> {
     ))
 }
 
-/// `DOLT_PUSH` for the sync push, like [`pull_sql`]: `bd dolt push` leaves the remote user at
-/// `root`. `None`: no user, `bd dolt push` as before. The SQL push skips bd's pre-push fsck.
-pub fn push_sql(user: Option<&str>) -> Option<String> {
-    let user = user.filter(|u| !u.is_empty())?;
-    Some(format!(
-        "CALL DOLT_PUSH('--user', '{}', 'origin', 'main')",
-        user.replace('\'', "''")
-    ))
+/// Always push through the server that owns the database directory. The
+/// standalone dolt CLI can stall on that directory while the server is live.
+pub fn push_sql(user: Option<&str>) -> String {
+    match user.filter(|u| !u.is_empty()) {
+        Some(u) => format!(
+            "CALL DOLT_PUSH('--user', '{}', 'origin', 'main')",
+            u.replace('\'', "''")
+        ),
+        None => "CALL DOLT_PUSH('origin', 'main')".into(),
+    }
+}
+
+/// Run either the normal pull or its fast-forward retry.
+pub(crate) fn pull(command: Command, limit: Duration) -> Outcome {
+    transfer(command, limit, |_| Outcome::Ok)
+}
+
+/// Push only committed main, without forcing, through a server-mode bd.
+/// A raw `bd sql` query uses the ordinary connection pool (10 s read
+/// timeout in bd 1.3.4), independently of the CLI transfer timeout.
+pub fn push(mut command: Command, user: Option<&str>, limit: Duration) -> Outcome {
+    default_timeout(&mut command, "BEADS_DOLT_POOL_READ_TIMEOUT", limit);
+    command.args(["sql", "--json", &push_sql(user)]);
+    transfer(command, limit, push_result)
+}
+
+/// Include descendants and pipe drains in the outer deadline. In particular,
+/// a CLI transfer underneath a pull can outlive vegad's seven-minute pull limit.
+fn transfer(mut command: Command, limit: Duration, success: fn(&[u8]) -> Outcome) -> Outcome {
+    let output = match vega_herdr::output_within(&mut command, limit) {
+        Ok(Some(output)) => output,
+        Ok(None) => return Outcome::Unreachable(format!("transfer timed out after {limit:?}")),
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    if !output.status.success() {
+        return classify(&Run {
+            ok: false,
+            out: clean(&format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            timed_out: false,
+        });
+    }
+    success(&output.stdout)
+}
+
+/// A successful SQL query can still report a nonzero procedure status.
+fn push_result(out: &[u8]) -> Outcome {
+    let Ok([row]) = serde_json::from_slice::<[serde_json::Value; 1]>(out) else {
+        return Outcome::Failed("expected one DOLT_PUSH result row".into());
+    };
+    match row["status"]
+        .as_u64()
+        .or_else(|| row["status"].as_str()?.parse().ok())
+    {
+        Some(0) => Outcome::Ok,
+        Some(_) => classify(&Run {
+            ok: false,
+            out: row["message"]
+                .as_str()
+                .unwrap_or("DOLT_PUSH failed")
+                .to_string(),
+            timed_out: false,
+        }),
+        None => Outcome::Failed("missing DOLT_PUSH status".into()),
+    }
 }
 
 /// Ahead, behind (against the remote-tracking `origin/main`, as of the last
@@ -648,16 +719,57 @@ mod tests {
 
     #[test]
     fn push_sql_adds_the_user_only_when_set() {
-        assert_eq!(push_sql(None), None);
-        assert_eq!(push_sql(Some("")), None);
+        assert_eq!(push_sql(None), "CALL DOLT_PUSH('origin', 'main')");
+        assert_eq!(push_sql(Some("")), push_sql(None));
         assert_eq!(
-            push_sql(Some("goern")).as_deref(),
-            Some("CALL DOLT_PUSH('--user', 'goern', 'origin', 'main')")
+            push_sql(Some("goern")),
+            "CALL DOLT_PUSH('--user', 'goern', 'origin', 'main')"
         );
         assert_eq!(
-            push_sql(Some("o'x")).as_deref(),
-            Some("CALL DOLT_PUSH('--user', 'o''x', 'origin', 'main')")
+            push_sql(Some("o'x")),
+            "CALL DOLT_PUSH('--user', 'o''x', 'origin', 'main')"
         );
+    }
+
+    #[test]
+    fn push_checks_the_procedure_status_even_when_bd_succeeds() {
+        assert_eq!(push_result(br#"[{"status":"0"}]"#), Outcome::Ok);
+        assert!(matches!(
+            push_result(br#"[{"status":1,"message":"non-fast-forward"}]"#),
+            Outcome::Behind(_)
+        ));
+        assert!(matches!(
+            push_result(br#"[{"status":1,"message":"denied"}]"#),
+            Outcome::Failed(reason) if reason == "denied"
+        ));
+        for out in ["", "[]", "[{}]", r#"[{"status":0},{"status":1}]"#] {
+            assert!(matches!(push_result(out.as_bytes()), Outcome::Failed(_)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_deadline_includes_descendants_holding_the_pipes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = testsrv::fake_dolt(tmp.path(), "sleep 5 & wait");
+        let started = Instant::now();
+        let outcome = pull(Command::new(script), Duration::from_millis(200));
+        assert!(matches!(outcome, Outcome::Unreachable(_)), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_sql_push_times_out_without_stopping_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = testsrv::fake_dolt(tmp.path(), "exec sleep 30");
+        let started = Instant::now();
+        let outcome = push(Command::new(script), None, Duration::from_millis(100));
+        assert!(
+            matches!(outcome, Outcome::Unreachable(ref m) if m.contains("timed out")),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// [`FAST_FORWARD_SQL`] in a clone behind its remote: at the remote's
@@ -740,7 +852,7 @@ mod tests {
         };
 
         commit("create table t (id int primary key)", "one");
-        let push = push_sql(user).unwrap();
+        let push = push_sql(user);
         let denied = dolt_as(&a, "wrong", &["sql".into(), "-q".into(), push.clone()]);
         assert!(
             !denied.ok && denied.out.contains("Access denied for user 'vega'"),

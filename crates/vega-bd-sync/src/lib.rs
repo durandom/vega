@@ -6,7 +6,7 @@
 //! Existing projects retain their recorded remote.
 //!
 //! `vega bd init` provisions a project and registers it here; vegad runs
-//! [`sync::cycle`] every few seconds; `vega bd status` and `vega uac status`
+//! [`sync::project_cycle`] independently per clone; `vega bd status` and `vega uac status`
 //! read what vegad recorded.
 //!
 //! [`git`]: vegad also fetches the same projects' git repos, fast-forwards

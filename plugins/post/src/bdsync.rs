@@ -1,9 +1,7 @@
-//! vegad's beads sync thread (docs/design/beads-sync.md): runs the sync
-//! cycle of crates/vega-bd-sync every few seconds over the projects `vega bd
-//! init` provisioned on this host. bd pull and push block for seconds, so
-//! they run here, never on the relay loop. A project that stops (conflict,
-//! rejected push) raises an attention: a note for the human,
-//! and mail to the project's UAC when one is registered on this host. The
+//! vegad's beads sync scheduler (docs/design/beads-sync.md). Each registered
+//! location runs independently in a bounded pool off the relay loop.
+//! A conflict or rejected push leaves a note for the human and mails the
+//! project's UAC when one is registered on this host. The
 //! notification's note counts on that project's UAC badge until a later
 //! sync succeeds, then it resolves (vega_herdr::notes).
 
@@ -15,8 +13,7 @@ use vega_bd_sync::store;
 use vega_bd_sync::sync::{self, Bd};
 use vega_herdr::notes::{Note, Store};
 
-/// How often the thread looks; each project pulls every `sync::PULL_EVERY`
-/// and pushes within one tick of a local write.
+/// How often to enqueue available locations for the next check.
 const EVERY: Duration = Duration::from_secs(5);
 
 /// The `Vega-From-Agent` of beads sync mail: a vega tool, no reply path.
@@ -29,40 +26,96 @@ pub enum Event {
 }
 
 pub fn spawn(tx: UnboundedSender<Event>) {
-    thread::spawn(move || {
-        // Claims use the registry host; bd actors retain their local host contract.
-        let host = vega_herdr::state::post_host();
-        let mut ops = Bd {
-            actor: format!("{}/vegad", vega_herdr::local_host()),
-        };
-        loop {
-            for e in sync::cycle(vega_bd_sync::unix_now(), &mut ops) {
-                let out = match e {
-                    sync::Event::Log(l) => vec![Event::Log(l)],
-                    sync::Event::Stopped {
-                        key,
-                        common,
-                        database,
-                        reason,
-                    } => stopped(&host, &key, &common, &database, &reason),
-                };
-                for ev in out {
-                    if tx.send(ev).is_err() {
-                        return;
+    let sender = tx.clone();
+    if let Err(e) = thread::Builder::new()
+        .name("vega-bd-sync".into())
+        .spawn(move || run(sender, EVERY))
+    {
+        let _ = tx.send(Event::Log(format!("bd sync: cannot start scheduler: {e}")));
+    }
+}
+
+/// Keep the blocking pool separate from the relay. At most four clones
+/// can perform expensive bd work at once, even on a host's first tick.
+fn run(tx: UnboundedSender<Event>, every: Duration) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .thread_name("vega-bd-worker")
+        .max_blocking_threads(4)
+        .enable_time()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            let _ = tx.send(Event::Log(format!("bd sync: cannot start workers: {e}")));
+            return;
+        }
+    };
+    runtime.block_on(schedule(tx, every));
+}
+
+async fn schedule(tx: UnboundedSender<Event>, every: Duration) {
+    // Claims use the registry host; bd actors retain their local host contract.
+    let host = vega_herdr::state::post_host();
+    let actor = format!("{}/vegad", vega_herdr::local_host());
+    let mut tick = tokio::time::interval(every);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut locations = std::collections::HashMap::new();
+    loop {
+        let result = tokio::select! {
+            _ = tx.closed() => return,
+            _ = tick.tick() => {
+                let projects = store::projects();
+                let n = resolve_synced(vega_bd_sync::unix_now(), &projects);
+                if n > 0 {
+                    let _ = tx.send(Event::Log(format!("bd sync: resolved {n} stop note(s)")));
+                }
+                for p in projects {
+                    // One queued or running job per location. Never join a
+                    // whole batch: a healthy clone must get its next tick
+                    // even while another is still pushing.
+                    let location = (p.key.clone(), p.common.clone());
+                    if locations.values().any(|other| other == &location) {
+                        continue;
                     }
+                    let mut ops = Bd { actor: actor.clone() };
+                    let task = tasks.spawn_blocking(move || {
+                        sync::project_cycle(vega_bd_sync::unix_now(), &p, &mut ops)
+                    });
+                    locations.insert(task.id(), location);
+                }
+                continue;
+            }
+            Some(result) = tasks.join_next_with_id() => result,
+        };
+        let (id, events) = match result {
+            Ok(done) => done,
+            Err(e) => {
+                let location = locations.remove(&e.id());
+                let _ = tx.send(Event::Log(format!(
+                    "bd sync: worker for {location:?} failed: {e}"
+                )));
+                continue;
+            }
+        };
+        locations.remove(&id);
+        for event in events {
+            let out = match event {
+                sync::Event::Log(l) => vec![Event::Log(l)],
+                sync::Event::Stopped {
+                    key,
+                    common,
+                    database,
+                    reason,
+                } => stopped(&host, &key, &common, &database, &reason),
+            };
+            for ev in out {
+                if tx.send(ev).is_err() {
+                    return;
                 }
             }
-            let n = resolve_synced(vega_bd_sync::unix_now());
-            if n > 0
-                && tx
-                    .send(Event::Log(format!("bd sync: resolved {n} stop note(s)")))
-                    .is_err()
-            {
-                return;
-            }
-            thread::sleep(EVERY);
         }
-    });
+    }
 }
 
 /// The `cause` of a stop note for `database`.
@@ -72,16 +125,16 @@ fn cause(database: &str) -> String {
 
 /// Resolves the stop notes of projects that synced after the note: sync is
 /// back to ok. How many.
-fn resolve_synced(now: i64) -> usize {
+fn resolve_synced(now: i64, projects: &[store::Project]) -> usize {
     let Some(notes) = Store::local() else {
         return 0;
     };
-    let synced: Vec<(String, String, i64)> = store::projects()
-        .into_iter()
+    let synced: Vec<(String, String, i64)> = projects
+        .iter()
         .map(|p| {
             let s = store::state(&p.key, &p.common);
-            let at = if s.is_stopped(&p) { 0 } else { s.synced };
-            (p.key, cause(&p.database), at)
+            let at = if s.is_stopped(p) { 0 } else { s.synced };
+            (p.key.clone(), cause(&p.database), at)
         })
         .collect();
     notes.resolve(now, |n| cleared(n, &synced))
@@ -140,6 +193,10 @@ fn mail(key: &str, database: &str, reason: &str) -> String {
          Then: vega bd resume --project {key}   (vega bd status shows the state)"
     )
 }
+
+#[cfg(all(test, unix))]
+#[path = "bdsync_test.rs"]
+mod worker_tests;
 
 #[cfg(test)]
 mod tests {

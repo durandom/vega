@@ -48,6 +48,57 @@ fn resume(home: &Path, project: &str) -> Output {
 }
 
 #[test]
+fn resume_reports_a_busy_clone_without_waiting_or_changing_the_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let key = "github.com/team/repo";
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/team/repo.git",
+        ],
+    );
+    register(&home, key, &repo, "DEMO");
+    let encode = vega_herdr::project::encode_component;
+    let relative = Path::new(&encode(key)).join(format!(
+        "{}.json",
+        encode(repo.join(".git").to_str().unwrap())
+    ));
+    let root = home.join("state/vega/bd");
+    let record = root.join("projects/v2").join(&relative);
+    let before = std::fs::read(&record).unwrap();
+    let lock = root.join("locks/v2").join(relative);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let guard = std::fs::File::create(&lock).unwrap();
+    vega_herdr::platform::lock(&guard).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_home = home.clone();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(resume(&worker_home, repo.join(".git").to_str().unwrap()));
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+    drop(guard);
+    worker.join().unwrap();
+    let output = result.expect("resume must return while the sync lock is still held");
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("sync_busy") && out.contains("DEMO") && out.contains("retry"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert!(lock.exists(), "waiters must continue using the same inode");
+    assert!(resume(&home, "DEMO").status.success());
+    assert_ne!(std::fs::read(&record).unwrap(), before);
+}
+
+#[test]
 fn resume_accepts_every_key_form() {
     let tmp = tempfile::tempdir().unwrap();
     // Canonical: macOS temp dirs sit behind the /var symlink.
