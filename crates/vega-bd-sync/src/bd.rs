@@ -4,6 +4,8 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{RwLock, RwLockWriteGuard, TryLockError, TryLockResult};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -375,18 +377,94 @@ pub fn push(mut command: Command, database: &str, user: Option<&str>, limit: Dur
     }
 }
 
+// Only this process's Beads transfers participate. Readers run concurrently
+// and own their client from before spawn through cancellation and wait.
+struct Transfers {
+    active: RwLock<()>,
+    upgrading: AtomicBool,
+}
+
+static TRANSFERS: Transfers = Transfers::new();
+
+// The lock protects no mutable payload. A poisoned guard can be reused.
+fn available<T>(result: TryLockResult<T>) -> Option<T> {
+    match result {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Hold across exec to exclude a new transfer after the last worker exits.
+/// A failed handoff drops the guard and restores admission in the old image.
+pub struct PausedTransfers<'a> {
+    _guard: RwLockWriteGuard<'a, ()>,
+    upgrading: &'a AtomicBool,
+}
+
+impl Drop for PausedTransfers<'_> {
+    fn drop(&mut self) {
+        self.upgrading.store(false, Ordering::Release);
+    }
+}
+
+/// Cancel in-flight transfers before vegad replaces its deadline threads.
+/// A stalled spawn or wait must not block the relay. Retry on a later tick.
+pub fn pause_for_exec(timeout: Duration) -> Option<PausedTransfers<'static>> {
+    TRANSFERS.pause(timeout)
+}
+
+impl Transfers {
+    const fn new() -> Self {
+        Self {
+            active: RwLock::new(()),
+            upgrading: AtomicBool::new(false),
+        }
+    }
+
+    fn pause(&self, timeout: Duration) -> Option<PausedTransfers<'_>> {
+        if self.upgrading.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let start = Instant::now();
+        loop {
+            if let Some(guard) = available(self.active.try_write()) {
+                return Some(PausedTransfers {
+                    _guard: guard,
+                    upgrading: &self.upgrading,
+                });
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                self.upgrading.store(false, Ordering::Release);
+                return None;
+            }
+            thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+}
+
 /// Include descendants and pipe drains in the outer deadline. In particular,
 /// a CLI transfer underneath a pull can outlive vegad's seven-minute pull limit.
 fn transfer(command: &mut Command, limit: Duration) -> Result<Vec<u8>, Outcome> {
     if limit.is_zero() {
         return Err(Outcome::Unreachable("transfer deadline elapsed".into()));
     }
-    let output = match vega_herdr::output_within(command, limit) {
+    let interrupted = || Outcome::Unreachable("transfer cancelled for vegad upgrade".into());
+    let _active = available(TRANSFERS.active.try_read()).ok_or_else(interrupted)?;
+    let output = match vega_herdr::output_within_cancellable(command, limit, &TRANSFERS.upgrading) {
         Ok(Some(output)) => output,
         Ok(None) => {
             return Err(Outcome::Unreachable(format!(
                 "transfer timed out after {limit:?}"
             )))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+            return Err(if TRANSFERS.upgrading.load(Ordering::Acquire) {
+                interrupted()
+            } else {
+                Outcome::Unreachable(format!("transfer interrupted: {e}"))
+            });
         }
         Err(e) => {
             let program = command.get_program().to_string_lossy();
@@ -902,6 +980,21 @@ mod tests {
             LocalServer::parse(b"{}", "X"),
             Err(Outcome::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_stalled_transfer_defers_self_exec_without_latching_cancellation() {
+        let transfers = Transfers::new();
+        let active = transfers.active.read().unwrap();
+        assert!(transfers.pause(Duration::from_millis(10)).is_none());
+        assert!(!transfers.upgrading.load(Ordering::Acquire));
+        drop(active);
+        let paused = transfers.pause(Duration::ZERO).unwrap();
+        assert!(transfers.upgrading.load(Ordering::Acquire));
+        assert!(available(transfers.active.try_read()).is_none());
+        drop(paused);
+        assert!(!transfers.upgrading.load(Ordering::Acquire));
+        assert!(available(transfers.active.try_read()).is_some());
     }
 
     #[cfg(unix)]

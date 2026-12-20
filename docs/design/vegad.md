@@ -302,14 +302,17 @@ JetStream. The start rescans it.
 **Upgrade in place.** vegad records the identity of its executable (device, inode, size, mtime of
 `current_exe`) at start and checks it every tick (1 s). When the file changed and is the same on
 two ticks in a row (the install finished), and no draft is stashed and no command is in flight,
-vegad:
+vegad starts the handoff.
 
-1. writes `post-relay-<host>.handoff.json` (its pid, the time, the delivery state: pending,
+1. Pause new [Beads transfers](beads-sync.md#sync-rules-vegad) and ask each active worker
+   to cancel its own client. If cancellation takes longer than one second, defer the
+   upgrade until another quiet tick. A failed handoff allows transfers again.
+2. Write `post-relay-<host>.handoff.json` with its pid, the time, the delivery state (pending,
    urgent and parent mail, pointer floors, arrival times, pending bounces with sender history,
-   already notified senders and close timestamps; the supervision state: last status,
-   busy, silent suspects);
-2. clears close-on-exec on the lock's fd and names it in `VEGA_RELAY_LOCK_FD`;
-3. execs the same path with the same arguments.
+   already notified senders and close timestamps) and the supervision state (last status,
+   busy, silent suspects).
+3. Clear close-on-exec on the lock's fd and name it in `VEGA_RELAY_LOCK_FD`.
+4. Exec the same path with the same arguments.
 
 The flock belongs to the open file description, which exec keeps: the new image adopts the fd and
 never lets go of the lock, so no second vegad can slip in. The pid stays, so the lock file and a
@@ -326,7 +329,11 @@ exec removes waiter threads but preserves children, the new image snapshots its 
 before starting workers: it reaps exited children and waits on still-running inherited PIDs in
 background threads. It never uses a process-wide SIGCHLD ignore or competes with new workers for
 their child statuses. Regression tests cover repeated request cycles and live/exited children
-across self-exec (`plugins/post/src/child.rs`).
+across self-exec (`plugins/post/src/child.rs`). The Beads deadline belongs to the old
+worker thread. The old image must cancel its clients before exec. The replacement cannot
+recover deadlines lost during a handoff from an older release. The self-exec test in
+`plugins/post/src/bdsync_test.rs` checks the clients and their descendants before the
+replacement starts its inherited-child waiters.
 
 **Migration.** `relay install` now configures login startup without touching a running
 vegad. `relay uninstall` removes that startup and preserves the daemon and pins.
