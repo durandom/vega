@@ -35,7 +35,8 @@ vega bd deregister --database SPELLKAVE
   other conflicts stop sync after the recovery merge is aborted.
   Resolve and commit, then `vega bd resume --project <local path>`.
   On `sync_busy`, retry after the running sync or registration finishes.
-- `error`: transient failure; vegad retries automatically.
+- `error` means vegad retries automatically. Pushes back off for 1–5 minutes.
+  `status --json` shows the earliest retry in `sync.push_retry.at` (Unix seconds).
 
 vegad also fetches Git and fast-forwards clean default-branch checkouts; `status` shows
 problems and `worktrees_behind`. Migration/recovery: `vega post identity --help`.

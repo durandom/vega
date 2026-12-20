@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 351 · 2026-12-20
+
+- feature: Beads pushes can now use the full 20-minute deadline. Keep
+  `dolt` beside the registered `bd` binary or on vegad's PATH. After a
+  transient push failure vegad waits one to five minutes before retrying.
+  `vega bd status --json` shows the next retry in `sync.push_retry.at`.
+
 ## 350 · 2026-12-20
 
 - feature: vegad now pushes Beads through each clone's Dolt server. A slow

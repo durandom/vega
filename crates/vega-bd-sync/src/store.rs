@@ -87,6 +87,14 @@ impl Project {
     }
 }
 
+/// A transient push failure delays the next push for this clone only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushRetry {
+    /// Earliest retry in Unix seconds, relative to transfer completion.
+    pub at: i64,
+    pub delay_secs: i64,
+}
+
 /// vegad's sync state of a project.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -105,8 +113,10 @@ pub struct State {
     /// The newest journal mtime (ns) vegad acted on.
     #[serde(default)]
     pub seen_write: u128,
-    /// A transient error (remote unreachable): retried on the next interval.
+    /// A transient error. A push may have its own retry deadline.
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_retry: Option<PushRetry>,
     /// Stopped (conflict, rejected push): no sync until `vega bd resume`.
     pub stopped: Option<i64>,
     pub stop_reason: Option<String>,

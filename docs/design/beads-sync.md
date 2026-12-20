@@ -231,16 +231,24 @@ without waiting, reloads the registration and holds the lock through the state
 write. A busy clone is checked again on a later tick.
 
 - **Pull** every 60 s (`bd dolt pull`), then count ahead/behind with
-  `bd sql` (`dolt_log('remotes/origin/main..main')` and the reverse) and **push** if ahead.
+  `bd sql` (`dolt_log('remotes/origin/main..main')` and the reverse) and **push** if ahead
+  and the push retry delay has expired.
 - **Local writes**: bd auto-commits every write; Dolt's chunk journal (`noms/vvvv…`) changes on
   each commit, the manifest does not. vegad stats the newest mtime in
   `.beads/dolt/<DB>/.dolt/noms`; a change triggers a count, and when ahead a pull then a push, so
-  a write reaches the remote within about 5 s. The mtime is recorded before vegad's own pull or
+  a write normally starts a sync within about 5 s. The mtime is recorded before vegad's own pull or
   push, so a write in between is never missed; vegad's own journal writes cost one extra count.
 - **Never force.** A push rejected as non-fast-forward (another machine pushed between our pull
   and push) retries with a pull on the next tick.
-- **Unreachable remote** (gRPC `Unavailable`, `DeadlineExceeded`, a timeout): an `error`, retried
-  on the next interval; work continues locally.
+- **Transient push errors** (including an unreachable remote or a timeout)
+  put the clone in `error`. Vegad waits 60, 120, 240, then at most 300 s
+  after each failed push finishes. It records the delay and earliest retry
+  in `sync.push_retry`, visible in `vega bd status --json`. Neither a journal
+  change nor a restart bypasses that delay. Periodic pulls and counts
+  continue. If the pull or count at the deadline fails transiently, vegad
+  keeps the push delay and retries on the normal pull interval. The next
+  failed push still increases the delay up to the cap. A successful push or
+  a count with nothing ahead clears the delay.
 - **Transient pull failure**, no conflict: `cannot merge with uncommitted changes` (an agent's write
   landed between bd's `auto-commit before pull` and its merge), a remote's `http status: 400`,
   `invalid connection` (bd restarted its local server on a new port) or `pull merged nothing but the
@@ -250,19 +258,31 @@ write. A busy clone is checked again on a later tick.
   without a server restart); if that fails too, an `error` retried on the next interval, never a
   stop. A stop an older vegad recorded for one of these lifts itself (vega-lhc.111, vega-lhc.130).
 - **Push through the server.** A separate `dolt push` process can stall while
-  the local sql-server holds the database directory. Vegad runs `bd sql --json`
-  with [`DOLT_PUSH`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_push)
-  for committed `main`. This skips bd's CLI pre-push fsck, including for anonymous
-  remotes. Success requires both exit 0 and procedure status 0. There is no
-  CLI fallback on an ambiguous reply.
-- bd runs as `BEADS_ACTOR=<host>/vegad`. Pull gets 7 minutes and push gets 20.
-  Vegad defaults `BEADS_CLI_TRANSFER_TIMEOUT` to 1200 s for CLI transfers and
-  `BEADS_FSCK_TIMEOUT` to 15 minutes. A SQL push also defaults
-  `BEADS_DOLT_POOL_READ_TIMEOUT` to the push deadline. The
-  [bd 1.3.4 pool](https://github.com/steveyegge/beads/blob/v1.3.4/internal/storage/dolt/store.go#L519-L539)
-  otherwise has a 10 s read timeout independent of the CLI transfer timer.
-  Explicit environment overrides win within vegad's outer deadlines. These
-  deadlines include waiting for child processes to close the output pipes.
+  the local sql-server holds the database directory. On each attempt vegad
+  asks `bd dolt show --json` for the current loopback endpoint and checks
+  that it serves the registered database. It runs `dolt --host … --port …
+  --user … --use-db … sql -r json -q …` against that server, using the
+  clone's passwordless local account and TLS setting. It looks for `dolt`
+  beside the registered `bd` binary, then on PATH. A missing executable is
+  a transient error. Restore it and vegad retries automatically. Passworded
+  local accounts are unsupported. The client sets `DOLT_CLI_PASSWORD` to
+  an empty string to avoid prompting. An access denial stops the clone.
+  The server handles any remote credentials.
+  The [`DOLT_PUSH`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_push)
+  call pushes committed `main` and skips bd's CLI pre-push fsck. Success
+  requires both exit 0 and procedure status 0. An ambiguous reply stops the
+  clone without falling back to an embedded push.
+- **Deadlines.** Pull gets 7 minutes and push gets 20 (10 for a new
+  database's seed). Discovery may use up to 30 s of the push budget.
+  The remaining time covers the SQL client and its output pipes. Timing
+  out the client does not guarantee cancellation of work on the server.
+  On rhea, `bd sql` 1.3.4 timed out reading a 12 s query after 10 s even
+  with `BEADS_DOLT_POOL_READ_TIMEOUT=20m`. A sync push through `dolt sql`
+  2.7.2 completed after a 12 s pause on a temporary remote.
+  Vegad runs bd as `BEADS_ACTOR=<host>/vegad` and defaults
+  `BEADS_CLI_TRANSFER_TIMEOUT` to 1200 s for bd's CLI transfers and
+  `BEADS_FSCK_TIMEOUT` to 15 minutes. Explicit environment overrides win
+  within vegad's outer deadlines.
 
 ## Conflicts
 

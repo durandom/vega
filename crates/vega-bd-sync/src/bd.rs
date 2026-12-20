@@ -178,13 +178,13 @@ pub enum Outcome {
     Conflict(String),
     /// A push the remote rejected as non-fast-forward: pull first, retry.
     Behind(String),
-    /// The remote did not answer: retry on the next interval.
+    /// The endpoint or transfer client is unavailable. Retry later, backing
+    /// off on pushes.
     Unreachable(String),
     /// No conflict, a transient failure (bd's auto-commit raced an agent's
     /// write, a peer pushed after bd's fetch, bd restarted its local server
-    /// on a new port, a remote's HTTP 400): try once more now (a
-    /// [`fast_forwardable`] one by [`FAST_FORWARD_SQL`]), then on the next
-    /// interval; never a stop.
+    /// on a new port, a remote's HTTP 400). Retry a pull once immediately
+    /// (using [`FAST_FORWARD_SQL`] if [`fast_forwardable`]). Back off on pushes.
     Retry(String),
     /// Anything else (a missing database, a rejected push): stop.
     Failed(String),
@@ -279,29 +279,129 @@ pub fn push_sql(user: Option<&str>) -> String {
 }
 
 /// Run either the normal pull or its fast-forward retry.
-pub(crate) fn pull(command: Command, limit: Duration) -> Outcome {
-    transfer(command, limit, |_| Outcome::Ok)
+pub(crate) fn pull(mut command: Command, limit: Duration) -> Outcome {
+    match transfer(&mut command, limit) {
+        Ok(_) => Outcome::Ok,
+        Err(e) => e,
+    }
 }
 
-/// Push only committed main, without forcing, through a server-mode bd.
-/// A raw `bd sql` query uses the ordinary connection pool (10 s read
-/// timeout in bd 1.3.4), independently of the CLI transfer timeout.
-pub fn push(mut command: Command, user: Option<&str>, limit: Duration) -> Outcome {
-    default_timeout(&mut command, "BEADS_DOLT_POOL_READ_TIMEOUT", limit);
-    command.args(["sql", "--json", &push_sql(user)]);
-    transfer(command, limit, push_result)
+/// The current clone's server, resolved by bd on every attempt since the
+/// port can change on restart. Never fall back to an embedded CLI push.
+#[derive(serde::Deserialize)]
+struct LocalServer {
+    backend: String,
+    embedded: bool,
+    host: String,
+    port: u16,
+    database: String,
+    user: String,
+    tls: bool,
+    connection_ok: Option<bool>,
+}
+
+impl LocalServer {
+    fn parse(raw: &[u8], database: &str) -> Result<Self, Outcome> {
+        let server: Self = serde_json::from_slice(raw)
+            .map_err(|_| Outcome::Failed("bd dolt show returned no server configuration".into()))?;
+        if server.backend != "dolt"
+            || server.embedded
+            || !matches!(server.host.as_str(), "127.0.0.1" | "localhost" | "::1")
+            || server.port == 0
+            || server.database != database
+            || !valid_database(database)
+            || server.user.is_empty()
+        {
+            return Err(Outcome::Failed(format!(
+                "bd dolt show did not identify a local Dolt server for {database}"
+            )));
+        }
+        if server.connection_ok == Some(false) {
+            return Err(Outcome::Unreachable("local Dolt server unavailable".into()));
+        }
+        Ok(server)
+    }
+
+    fn client(&self, bd: &Command) -> Command {
+        // vegad may have a shorter PATH than the shell that registered bd.
+        let sibling = Path::new(bd.get_program())
+            .with_file_name(format!("dolt{}", std::env::consts::EXE_SUFFIX));
+        let mut sql = if sibling.is_absolute() && sibling.is_file() {
+            Command::new(sibling)
+        } else {
+            Command::new("dolt")
+        };
+        if let Some(dir) = bd.get_current_dir() {
+            sql.current_dir(dir);
+        }
+        // dolt 2.7.2 formats the address as "<host>:<port>".
+        let host = match self.host.as_str() {
+            "::1" => "[::1]",
+            host => host,
+        };
+        // This is the local server account. Only the server uses the remote
+        // credentials. An explicit empty password keeps dolt noninteractive.
+        sql.env("DOLT_CLI_PASSWORD", "")
+            .args(["--host", host, "--port", &self.port.to_string()])
+            .args(["--user", &self.user, "--use-db", &self.database]);
+        if !self.tls {
+            sql.arg("--no-tls");
+        }
+        sql.args(["sql", "-r", "json", "-q"]);
+        sql
+    }
+}
+
+/// Push committed main via the clone's sql-server. bd 1.3.4's raw SQL path
+/// still cuts off a long query after 10 s with BEADS_DOLT_POOL_READ_TIMEOUT
+/// set. Use its endpoint discovery, then give dolt sql the remaining budget.
+pub fn push(mut command: Command, database: &str, user: Option<&str>, limit: Duration) -> Outcome {
+    let start = Instant::now();
+    command.args(["dolt", "show", "--json"]);
+    let discovery = limit.min(Duration::from_secs(30));
+    let out = match transfer(&mut command, discovery) {
+        Ok(out) => out,
+        Err(e) => return e,
+    };
+    let server = match LocalServer::parse(&out, database) {
+        Ok(server) => server,
+        Err(e) => return e,
+    };
+    let mut sql = server.client(&command);
+    sql.arg(push_sql(user));
+    match transfer(&mut sql, limit.saturating_sub(start.elapsed())) {
+        Ok(out) => push_result(&out),
+        Err(e) => e,
+    }
 }
 
 /// Include descendants and pipe drains in the outer deadline. In particular,
 /// a CLI transfer underneath a pull can outlive vegad's seven-minute pull limit.
-fn transfer(mut command: Command, limit: Duration, success: fn(&[u8]) -> Outcome) -> Outcome {
-    let output = match vega_herdr::output_within(&mut command, limit) {
+fn transfer(command: &mut Command, limit: Duration) -> Result<Vec<u8>, Outcome> {
+    if limit.is_zero() {
+        return Err(Outcome::Unreachable("transfer deadline elapsed".into()));
+    }
+    let output = match vega_herdr::output_within(command, limit) {
         Ok(Some(output)) => output,
-        Ok(None) => return Outcome::Unreachable(format!("transfer timed out after {limit:?}")),
-        Err(e) => return Outcome::Failed(e.to_string()),
+        Ok(None) => {
+            return Err(Outcome::Unreachable(format!(
+                "transfer timed out after {limit:?}"
+            )))
+        }
+        Err(e) => {
+            let program = command.get_program().to_string_lossy();
+            let msg = format!("cannot run {program}: {e}");
+            // A missing executable can return after an update. A transfer
+            // that never started needs no manual conflict resolution.
+            return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                Outcome::Unreachable(msg)
+            } else {
+                Outcome::Failed(msg)
+            });
+        }
     };
     if !output.status.success() {
-        return classify(&Run {
+        return Err(classify(&Run {
             ok: false,
             out: clean(&format!(
                 "{}\n{}",
@@ -309,14 +409,18 @@ fn transfer(mut command: Command, limit: Duration, success: fn(&[u8]) -> Outcome
                 String::from_utf8_lossy(&output.stderr)
             )),
             timed_out: false,
-        });
+        }));
     }
-    success(&output.stdout)
+    Ok(output.stdout)
 }
 
 /// A successful SQL query can still report a nonzero procedure status.
 fn push_result(out: &[u8]) -> Outcome {
-    let Ok([row]) = serde_json::from_slice::<[serde_json::Value; 1]>(out) else {
+    #[derive(serde::Deserialize)]
+    struct ResultSet {
+        rows: [serde_json::Value; 1],
+    }
+    let Ok(ResultSet { rows: [row] }) = serde_json::from_slice(out) else {
         return Outcome::Failed("expected one DOLT_PUSH result row".into());
     };
     match row["status"]
@@ -732,19 +836,72 @@ mod tests {
     }
 
     #[test]
-    fn push_checks_the_procedure_status_even_when_bd_succeeds() {
-        assert_eq!(push_result(br#"[{"status":"0"}]"#), Outcome::Ok);
+    fn push_checks_the_procedure_status_even_when_dolt_sql_succeeds() {
+        assert_eq!(push_result(br#"{"rows":[{"status":"0"}]}"#), Outcome::Ok);
+        assert_eq!(push_result(br#"{"rows":[{"status":0}]}"#), Outcome::Ok);
         assert!(matches!(
-            push_result(br#"[{"status":1,"message":"non-fast-forward"}]"#),
+            push_result(br#"{"rows":[{"status":1,"message":"non-fast-forward"}]}"#),
             Outcome::Behind(_)
         ));
         assert!(matches!(
-            push_result(br#"[{"status":1,"message":"denied"}]"#),
+            push_result(br#"{"rows":[{"status":1,"message":"denied"}]}"#),
             Outcome::Failed(reason) if reason == "denied"
         ));
-        for out in ["", "[]", "[{}]", r#"[{"status":0},{"status":1}]"#] {
+        for out in [
+            "",
+            "[]",
+            r#"{"rows":[{}]}"#,
+            r#"{"rows":[{"status":0},{"status":1}]}"#,
+        ] {
             assert!(matches!(push_result(out.as_bytes()), Outcome::Failed(_)));
         }
+    }
+
+    #[test]
+    fn a_missing_dolt_client_is_a_transient_transfer_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut client = Command::new(tmp.path().join("dolt"));
+        let result = transfer(&mut client, Duration::from_secs(2));
+        assert!(
+            matches!(&result, Err(Outcome::Unreachable(m)) if m.contains("cannot run") && m.contains("dolt")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn push_requires_the_registered_database_on_a_local_server() {
+        let info = serde_json::json!({
+            "backend":"dolt","embedded":false,"host":"127.0.0.1","port":4242,
+            "database":"demo-one","user":"root","tls":false,"connection_ok":true
+        });
+        let parse =
+            |v: &serde_json::Value| LocalServer::parse(&serde_json::to_vec(v).unwrap(), "demo-one");
+        assert!(parse(&info).is_ok());
+        let mut tls = info.clone();
+        tls["host"] = "::1".into();
+        tls["tls"] = true.into();
+        let client = parse(&tls).unwrap().client(&Command::new("bd"));
+        assert_eq!(client.get_args().nth(1).unwrap(), "[::1]");
+        assert!(!client.get_args().any(|arg| arg == "--no-tls"));
+        for (key, wrong) in [
+            ("host", "other.example".into()),
+            ("port", 0.into()),
+            ("port", 65536.into()),
+            ("database", "other".into()),
+            ("embedded", true.into()),
+            ("user", "".into()),
+        ] {
+            let mut bad = info.clone();
+            bad[key] = wrong;
+            assert!(matches!(parse(&bad), Err(Outcome::Failed(_))), "{bad}");
+        }
+        let mut offline = info;
+        offline["connection_ok"] = false.into();
+        assert!(matches!(parse(&offline), Err(Outcome::Unreachable(_))));
+        assert!(matches!(
+            LocalServer::parse(b"{}", "X"),
+            Err(Outcome::Failed(_))
+        ));
     }
 
     #[cfg(unix)]
@@ -760,11 +917,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn server_discovery_shares_the_push_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = testsrv::fake_dolt(
+            tmp.path(),
+            r#"
+echo "$*" >> calls
+exec sleep 5
+"#,
+        );
+        let mut cmd = Command::new(script);
+        cmd.current_dir(tmp.path());
+        let started = Instant::now();
+        let outcome = push(cmd, "X", None, Duration::from_millis(300));
+        assert!(matches!(outcome, Outcome::Unreachable(_)), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("calls")).unwrap(),
+            "dolt show --json\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_stalled_sql_push_times_out_without_stopping_the_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let script = testsrv::fake_dolt(tmp.path(), "exec sleep 30");
+        let script = testsrv::fake_dolt(
+            tmp.path(),
+            r#"
+if [ "$*" = "dolt show --json" ]; then
+    echo '{"backend":"dolt","database":"X","embedded":false,"host":"127.0.0.1","port":4242,"user":"root","tls":false}'
+    exit 0
+fi
+touch started
+exec sleep 30
+"#,
+        );
         let started = Instant::now();
-        let outcome = push(Command::new(script), None, Duration::from_millis(100));
+        let mut cmd = Command::new(script);
+        cmd.current_dir(tmp.path());
+        let outcome = push(cmd, "X", None, Duration::from_millis(500));
+        assert!(tmp.path().join("started").exists());
         assert!(
             matches!(outcome, Outcome::Unreachable(ref m) if m.contains("timed out")),
             "{outcome:?}"

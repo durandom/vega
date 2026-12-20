@@ -1,15 +1,16 @@
-//! The sync cycle vegad runs every few seconds (docs/design/beads-sync.md,
-//! Sync rules):
+//! Vegad schedules [`project_cycle`] independently for each clone every
+//! few seconds (docs/design/beads-sync.md, Sync rules):
 //!
-//! - Every [`PULL_EVERY`]: pull, then push if ahead.
-//! - When the chunk journal changed since the last look (a local write):
-//!   count; if ahead, pull first, then push. Never force.
-//! - Conflict, or a push rejected for another reason than being behind:
-//!   the project stops until `vega bd resume`, and the caller raises an
-//!   attention. Unreachable remote: an error, retried on the next interval.
+//! - Pull every [`PULL_EVERY`] seconds and push if ahead. A journal change
+//!   can trigger an earlier count, pull and push. Never force.
+//! - Transient push failures delay further pushes for one to five minutes.
+//!   Periodic pulls continue. A non-fast-forward races another writer and
+//!   calls for a fresh pull on the next tick.
+//! - A conflict or hard rejection stops the project until `vega bd resume`,
+//!   and the caller raises an attention.
 //! - A transient pull failure ([`Outcome::Retry`]): pulled again at once
 //!   (fast-forwarded when bd says the remote tip is fast-forwardable), then
-//!   an error retried on the next interval; never a stop. A stop recorded
+//!   an error retried on the next interval. A stop recorded
 //!   for one (by an older vegad) lifts itself.
 
 use std::fs;
@@ -17,9 +18,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::bd::{self, Counts, Outcome};
-use crate::store::{self, Project, State};
+use crate::store::{self, Project, PushRetry, State};
 
 pub const PULL_EVERY: i64 = 60;
+const MAX_PUSH_DELAY: i64 = 5 * 60;
 
 /// pull over the tailnet; a large first pull may take a while.
 const NET_LIMIT: Duration = Duration::from_secs(420);
@@ -71,6 +73,7 @@ impl Ops for Bd {
     fn push(&mut self, p: &Project) -> Outcome {
         bd::push(
             bd::bd(p, &self.actor),
+            &p.database,
             bd::remote_user().as_deref(),
             bd::PUSH_LIMIT,
         )
@@ -162,7 +165,7 @@ pub fn project_cycle(now: i64, p: &Project, ops: &mut dyn Ops) -> Vec<Event> {
     vega_herdr::project::registered_diagnostic("bd sync", &p.key, &p.common, None);
     let before = s.clone();
     step(now, &p, &mut s, ops, &mut events);
-    stamp_stop(&before, &mut s, crate::unix_now().max(now));
+    stamp_completion(&before, &mut s, crate::unix_now().max(now));
     if s != before {
         store::save_state(&p.key, &p.common, &s);
     }
@@ -173,14 +176,29 @@ fn work_due(now: i64, p: &Project, s: &State, ops: &mut dyn Ops) -> bool {
     if s.is_stopped(p) && !s.stop_reason.as_deref().is_some_and(heals_itself) {
         return false;
     }
-    s.stopped.is_some() || now - s.pull_tried >= PULL_EVERY || ops.last_write(p) != s.seen_write
+    s.stopped.is_some()
+        || pull_due(now, s)
+        || (s.push_retry.is_none() && ops.last_write(p) != s.seen_write)
 }
 
-/// Network operations can run for minutes. A resume written during a slow
-/// push must not hide a failure that happened after that resume.
-fn stamp_stop(before: &State, after: &mut State, completed: i64) {
+fn pull_due(now: i64, s: &State) -> bool {
+    // Crossing a push deadline triggers one early pull. If that pull fails,
+    // keep the push delay for escalation and resume the normal pull interval.
+    now - s.pull_tried >= PULL_EVERY
+        || s.push_retry
+            .is_some_and(|r| s.pull_tried < r.at && now >= r.at)
+}
+
+/// Transfers can outlive a whole retry interval. Date new stops and retry
+/// delays from completion. Ordinary pulls must not move an existing deadline.
+fn stamp_completion(before: &State, after: &mut State, completed: i64) {
     if after.stopped != before.stopped {
         after.stopped = after.stopped.map(|t| t.max(completed));
+    }
+    if after.push_retry != before.push_retry {
+        if let Some(retry) = &mut after.push_retry {
+            retry.at = completed.saturating_add(retry.delay_secs);
+        }
     }
 }
 
@@ -200,12 +218,18 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
         };
         s.stopped = None;
         s.stop_reason = None;
+        s.push_retry = None;
         s.pull_tried = 0;
         ev.push(Event::Log(format!("bd sync: {} {how}", p.key)));
     }
+    // Our own transfer can touch the journal. During backoff keep periodic
+    // pulls, but never let journal churn trigger an early push.
+    let due = pull_due(now, s);
+    if !due && s.push_retry.is_some() {
+        return;
+    }
     let write = ops.last_write(p);
     let wrote = write != s.seen_write;
-    let due = now - s.pull_tried >= PULL_EVERY;
     if !due && !wrote {
         return;
     }
@@ -258,6 +282,10 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
     };
     set_counts(s, &c);
     if c.ahead > 0 {
+        if s.push_retry.is_some_and(|retry| now < retry.at) {
+            return;
+        }
+        let previous = s.push_retry.take();
         match ops.push(p) {
             Outcome::Ok => {
                 s.pushed = now;
@@ -275,6 +303,15 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
                 return;
             }
             Outcome::Unreachable(m) | Outcome::Retry(m) => {
+                let delay_secs = previous.map_or(PULL_EVERY, |r| {
+                    r.delay_secs
+                        .saturating_mul(2)
+                        .clamp(PULL_EVERY, MAX_PUSH_DELAY)
+                });
+                s.push_retry = Some(PushRetry {
+                    at: now.saturating_add(delay_secs),
+                    delay_secs,
+                });
                 s.error = Some(format!("push: {m}"));
                 return;
             }
@@ -283,6 +320,7 @@ pub fn step(now: i64, p: &Project, s: &mut State, ops: &mut dyn Ops, ev: &mut Ve
             }
         }
     }
+    s.push_retry = None;
     s.error = None;
     s.synced = now;
 }
@@ -317,6 +355,7 @@ fn set_counts(s: &mut State, c: &Counts) {
 fn stop(p: &Project, s: &mut State, now: i64, reason: String, ev: &mut Vec<Event>) {
     // A resume in this same second may have advanced past the clock.
     s.stopped = Some(now.max(p.resumed));
+    s.push_retry = None;
     s.stop_reason = Some(reason.clone());
     s.error = None;
     ev.push(Event::Log(format!("bd sync: {} stopped: {reason}", p.key)));
@@ -391,15 +430,28 @@ mod tests {
         const MODE: &str = "VEGA_BD_PUSH_SELECTION_TEST";
         if let Ok(mode) = std::env::var(MODE) {
             let tmp = tempfile::tempdir().unwrap();
+            let script = bd::testsrv::fake_dolt(
+                tmp.path(),
+                r#"
+printf '%s\n' "$@" "$BEADS_ACTOR" "$BEADS_CLI_TRANSFER_TIMEOUT" > calls
+[ "$*" = "dolt show --json" ] || exit 9
+echo '{"backend":"dolt","embedded":false,"host":"127.0.0.1","port":4242,"database":"X","user":"local","tls":false,"connection_ok":true}'
+"#,
+            );
+            let bin = tmp.path().join("bd");
+            std::fs::rename(script, &bin).unwrap();
+            bd::testsrv::fake_dolt(
+                tmp.path(),
+                r#"
+set -u
+printf '%s\n' "$@" >> calls
+[ "$DOLT_CLI_PASSWORD" = "" ] || exit 8
+echo '{"rows":[{"status":"0","message":"ok"}]}'
+"#,
+            );
             let p = Project {
                 dir: tmp.path().to_owned(),
-                bd: bd::testsrv::fake_dolt(
-                    tmp.path(),
-                    r#"
-printf '%s\n' "$@" "$BEADS_ACTOR" "$BEADS_CLI_TRANSFER_TIMEOUT" "$BEADS_DOLT_POOL_READ_TIMEOUT" > calls
-echo '[{"status":0,"message":"ok"}]'
-"#,
-                ),
+                bd: bin,
                 ..project()
             };
             let mut ops = Bd {
@@ -407,18 +459,34 @@ echo '[{"status":0,"message":"ok"}]'
             };
             assert_eq!(ops.push(&p), Outcome::Ok);
             let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
-            let (query, cli, read) = if mode == "user" {
-                (
-                    "CALL DOLT_PUSH('--user', 'o''x', 'origin', 'main')",
-                    "73s",
-                    "84s",
-                )
+            let (query, cli) = if mode == "user" {
+                ("CALL DOLT_PUSH('--user', 'o''x', 'origin', 'main')", "73s")
             } else {
-                ("CALL DOLT_PUSH('origin', 'main')", "1200s", "1200s")
+                ("CALL DOLT_PUSH('origin', 'main')", "1200s")
             };
             assert_eq!(
                 calls.lines().collect::<Vec<_>>(),
-                ["sql", "--json", query, "test/vegad", cli, read]
+                [
+                    "dolt",
+                    "show",
+                    "--json",
+                    "test/vegad",
+                    cli,
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "4242",
+                    "--user",
+                    "local",
+                    "--use-db",
+                    "X",
+                    "--no-tls",
+                    "sql",
+                    "-r",
+                    "json",
+                    "-q",
+                    query,
+                ]
             );
             return;
         }
@@ -526,7 +594,7 @@ echo '[{"status":0,"message":"ok"}]'
             ..Default::default()
         };
         step(1000, &p, &mut s, &mut ops, &mut Vec::new());
-        stamp_stop(&before, &mut s, 1000);
+        stamp_completion(&before, &mut s, 1000);
         assert!(
             s.is_stopped(&p),
             "a new rejection must still stop the clone"
@@ -551,7 +619,7 @@ echo '[{"status":0,"message":"ok"}]'
         };
         step(1000, &p, &mut s, &mut f, &mut Vec::new());
         p.resumed = 1100; // operator resumed while fsck was still running
-        stamp_stop(&before, &mut s, 1200);
+        stamp_completion(&before, &mut s, 1200);
         assert_eq!(s.label(&p), "stopped");
         assert!(s.stop_reason.as_deref().unwrap().contains("fsck"));
         f.calls.clear();
@@ -753,6 +821,147 @@ echo '[{"status":0,"message":"ok"}]'
         let mut f = Fake::default();
         step(1000, &p, &mut s, &mut f, &mut Vec::new());
         assert!(f.calls.is_empty() && s.is_stopped(&p));
+    }
+
+    #[test]
+    fn a_failed_push_cannot_retry_on_each_journal_change() {
+        let p = project();
+        let mut s = State::default();
+        let mut ops = Fake {
+            ahead: 1,
+            write: 1,
+            push: vec![Outcome::Retry("invalid connection".into())],
+            ..Default::default()
+        };
+        step(1000, &p, &mut s, &mut ops, &mut Vec::new());
+        assert_eq!(ops.calls, ["pull", "count", "push"]);
+        assert!(s.error.is_some() && !s.is_stopped(&p));
+        ops.calls.clear();
+        ops.write = 2;
+        // A restart reloads the same delay from the per-clone state.
+        let mut s: State = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(!work_due(1015, &p, &s, &mut ops));
+        step(1015, &p, &mut s, &mut ops, &mut Vec::new());
+        assert!(ops.calls.is_empty());
+        assert_eq!(s.seen_write, 1);
+        step(1060, &p, &mut s, &mut ops, &mut Vec::new());
+        assert_eq!(ops.calls, ["pull", "count", "push"]);
+        assert_eq!(s.seen_write, 2);
+        assert!(s.error.is_none());
+    }
+
+    #[test]
+    fn push_backoff_starts_at_completion_keeps_pulling_and_resets_after_success() {
+        let p = project();
+        let mut state = State::default();
+        let mut ops = Fake {
+            ahead: 1,
+            ..Fake::default()
+        };
+        let mut now = 1000;
+        for delay in [60, 120, 240, 300, 300] {
+            let before = state.clone();
+            ops.calls.clear();
+            ops.push.push(Outcome::Unreachable("i/o timeout".into()));
+            step(now, &p, &mut state, &mut ops, &mut Vec::new());
+            assert_eq!(ops.calls, ["pull", "count", "push"]);
+            // Even a transfer that took 20 minutes gets a full delay.
+            let completed = now + 1200;
+            stamp_completion(&before, &mut state, completed);
+            let retry = PushRetry {
+                at: completed + delay,
+                delay_secs: delay,
+            };
+            assert_eq!(state.push_retry, Some(retry));
+            let before = state.clone();
+            ops.calls.clear();
+            ops.write += 1;
+            step(completed + 5, &p, &mut state, &mut ops, &mut Vec::new());
+            stamp_completion(&before, &mut state, completed + 6);
+            assert_eq!(ops.calls, ["pull", "count"]);
+            assert_eq!(state.push_retry, Some(retry));
+            assert!(state.error.is_some() && !state.is_stopped(&p));
+            now = retry.at;
+        }
+        ops.calls.clear();
+        step(now, &p, &mut state, &mut ops, &mut Vec::new());
+        assert_eq!(ops.calls, ["pull", "count", "push"]);
+        assert!(state.push_retry.is_none() && state.error.is_none());
+        assert_eq!(state.pushed, now);
+        ops.write += 1;
+        ops.ahead = 1;
+        ops.push.push(Outcome::Retry("invalid connection".into()));
+        step(now + 1, &p, &mut state, &mut ops, &mut Vec::new());
+        assert_eq!(state.push_retry.unwrap().delay_secs, 60);
+    }
+
+    #[test]
+    fn a_failed_pull_preserves_the_expired_push_backoff_without_spinning() {
+        let p = project();
+        let retry = PushRetry {
+            at: 1200,
+            delay_secs: 120,
+        };
+        for failures in [
+            vec![Outcome::Unreachable("i/o timeout".into())],
+            vec![
+                Outcome::Retry("bad connection".into()),
+                Outcome::Retry("invalid connection".into()),
+            ],
+            vec![
+                Outcome::Failed("pull failed again".into()),
+                Outcome::Retry("invalid connection".into()),
+            ],
+        ] {
+            let mut s = State {
+                push_retry: Some(retry),
+                pull_tried: 1190,
+                ..State::default()
+            };
+            let mut ops = Fake {
+                ahead: 1,
+                pull: failures,
+                push: vec![Outcome::Unreachable("i/o timeout".into())],
+                ..Default::default()
+            };
+            assert!(work_due(1200, &p, &s, &mut ops));
+            step(1200, &p, &mut s, &mut ops, &mut Vec::new());
+            assert_eq!(s.push_retry, Some(retry));
+            assert!(s.error.as_deref().unwrap().starts_with("pull:"));
+            ops.calls.clear();
+            ops.write += 1;
+            assert!(!work_due(1205, &p, &s, &mut ops));
+            step(1205, &p, &mut s, &mut ops, &mut Vec::new());
+            assert!(ops.calls.is_empty());
+            assert!(work_due(1260, &p, &s, &mut ops));
+            step(1260, &p, &mut s, &mut ops, &mut Vec::new());
+            assert_eq!(ops.calls, ["pull", "count", "push"]);
+            assert_eq!(s.push_retry.unwrap().delay_secs, 240);
+        }
+    }
+
+    #[test]
+    fn a_pull_that_finds_no_local_commits_clears_the_push_delay() {
+        let p = project();
+        let mut state = State {
+            error: Some("push: i/o timeout".into()),
+            push_retry: Some(PushRetry {
+                at: 1200,
+                delay_secs: 240,
+            }),
+            pull_tried: 960,
+            ..State::default()
+        };
+        let mut ops = Fake::default();
+        step(1020, &p, &mut state, &mut ops, &mut Vec::new());
+        assert_eq!(ops.calls, ["pull", "count"]);
+        assert!(state.push_retry.is_none() && state.error.is_none());
+        assert_eq!(state.synced, 1020);
+        ops.calls.clear();
+        ops.ahead = 1;
+        ops.write = 1;
+        step(1025, &p, &mut state, &mut ops, &mut Vec::new());
+        assert_eq!(ops.calls, ["count", "pull", "count", "push"]);
     }
 
     #[test]

@@ -3,7 +3,9 @@ set -eu
 case "$*" in
     "dolt pull") exit 0 ;;
     "sql --json select "*) echo '[{"ahead":1,"behind":0,"head":"local"}]' ;;
-    "sql --json CALL DOLT_PUSH("*)
+    "dolt show --json")
+        echo '{"backend":"dolt","database":"DEMO","host":"127.0.0.1","port":4242,"embedded":false,"user":"root","tls":false}' ;;
+    "--host 127.0.0.1 --port 4242 --user root --use-db DEMO --no-tls sql -r json -q CALL DOLT_PUSH("*)
         echo pushing >> pushes
         if [ -f slow ]; then
             remaining=300
@@ -13,6 +15,6 @@ case "$*" in
                 sleep 0.1
             done
         fi
-        echo '[{"status":0}]' ;;
+        echo '{"rows":[{"status":"0"}]}' ;;
     *) exit 2 ;;
 esac

@@ -67,6 +67,7 @@ fn a_stalled_push_cannot_hold_up_another_clones_next_tick() {
     let bd = home.join("bd");
     fs::write(&bd, include_str!("../tests/fixtures/bd-hold-push.sh")).unwrap();
     fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::copy(&bd, home.join("dolt")).unwrap();
     // Same project ID, separate locations. The slow one sorts first.
     let slow = register(&home, "a", &bd);
     let fast = register(&home, "b", &bd);
