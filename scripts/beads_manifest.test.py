@@ -97,6 +97,8 @@ class ManifestTests(unittest.TestCase):
             command = [sys.executable, "-I", str(Path(__file__).with_name("beads_manifest.py")),
                        str(plan), str(receipt)]
             plan.write_text(json.dumps(self.plan))
+            self.assertEqual(subprocess.run(command[:-1], capture_output=True).returncode, 2)
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
             receipt.write_text(json.dumps(self.receipt))
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
             receipt.write_text('{"generation":"old",' + json.dumps(self.receipt)[1:])

@@ -25,10 +25,33 @@ def digest(value):
 
 def dolt(repo, *args):
     require(repo.resolve().is_relative_to(root), "outside rehearsal")
-    result = subprocess.run(["dolt", *args], cwd=repo, env=env, stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=30, text=True)
-    require(result.returncode == 0, f"dolt {args[0]} failed: {result.stderr.strip()}")
-    return result.stdout
+    with subprocess.Popen(["dolt", *args], cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True) as process:
+        groups.add(process.pid)
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        require(process.returncode == 0, f"dolt {args[0]} failed: {stderr.strip()}")
+        return stdout
+
+
+def wait_for_helpers():
+    # A Dolt SQL helper can outlive the CLI and still write in the scratch
+    # home. Probe only our own process groups with signal zero before cleanup.
+    deadline = time.monotonic() + 10
+    while groups:
+        for group in list(groups):
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                groups.remove(group)
+        if groups:
+            require(time.monotonic() < deadline, "Dolt helpers still running")
+            time.sleep(0.05)
 
 
 def sql(repo, query):
@@ -331,13 +354,14 @@ def rehearse():
     gate.open.set()
     accept("ALPHA", 4)
     # BETA changes after the pre-sync. Only the fenced resync can include it.
-    periodic, _ = backup("hourly", sources, proofs, oracle, gate, lambda: accept("BETA", 4))
+    _, hourly = backup("hourly", sources, proofs, oracle, gate, lambda: accept("BETA", 4))
     accept("ALPHA", 5)
     gate.freeze([])
-    reject(lambda: require(target(root / "central" / "data" / "ALPHA")
-                           == periodic["databases"]["ALPHA"]["target"], "stale tip"),
-           "stale hourly backup after a new write")
     plan, _ = backup("after", sources, proofs, oracle, gate)
+    reject(lambda: check(plan, hourly), "stale hourly restore after a new write")
+    # Also prove the changed target blocks an old receipt mislabeled as current.
+    reject(lambda: check(plan, dict(hourly, generation=plan["generation"])),
+           "relabeled hourly restore missing an accepted write")
     require(not gate.open.is_set(), "rollback freeze lost")
     for db in DATABASES:
         current = root / "central" / "data" / db
@@ -358,4 +382,8 @@ if __name__ == "__main__":
         root = Path(tmp).resolve()
         env = dict(PATH=os.environ["PATH"], HOME=str(root), USER="trial", DOLT_ROOT_PATH=str(root),
                    DOLT_DISABLE_VERSION_CHECK="true", DO_NOT_TRACK="1")
-        rehearse()
+        groups = set()
+        try:
+            rehearse()
+        finally:
+            wait_for_helpers()

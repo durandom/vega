@@ -16,7 +16,8 @@ cargo test -p vega-bd-sync --test external cutover_rehearsal -- --ignored --noca
 The first command also runs in `mise run check`. The second requires Unix, Python
 3.9+ and Dolt 2.7.2. It runs [beads_rehearsal.py](../../scripts/beads_rehearsal.py)
 in a temporary home. It accepts no paths and uses only new repositories and
-`file://` backups. It starts no SQL server. A nonzero exit blocks acceptance.
+`file://` backups. It starts no SQL server. Allow several minutes on a busy
+host. A nonzero exit blocks acceptance.
 
 On rhea, two synthetic databases each had a remote and a divergent clone with
 staged and unstaged work. Dolt preserved both histories, a branch and a tag.
