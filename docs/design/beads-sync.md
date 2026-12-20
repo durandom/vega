@@ -4,6 +4,8 @@ Status: built, 2026-10-11. Beads: vega-lhc.75, vega-lhc.76 (creating databases),
 (project store, bd runner, sync cycle, doctor), `plugins/bd` (`vega bd`), `plugins/post/src/bdsync.rs`
 (vegad's thread), `shims/bd` (per-worktree actor). Reference setup: spellkave `docs/beads.md`.
 
+The [proposed central server on triton](beads-central.md) would replace this replication scheme.
+
 ## Problem
 
 Beads must sync across machines (proteus, ganymede, Io) without a single-writer rule. spellkave
