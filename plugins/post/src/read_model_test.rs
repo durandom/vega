@@ -569,3 +569,77 @@ fn partial_start_stops_and_joins_the_first_worker() {
     }
     assert!(joined, "partial startup returned before the first worker exited");
 }
+
+#[test]
+#[cfg(unix)]
+fn central_overview_discards_stale_health_and_counts_on_failure() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    const CHILD: &str = "VEGA_CENTRAL_OVERVIEW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "read_model::tests::central_overview_discards_stale_health_and_counts_on_failure",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env("HOME", &home)
+            .env("VEGA_POST_HOST", "fixture")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(home.join("done").exists());
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    fs::create_dir_all(home.join(".config/vega")).unwrap();
+    fs::write(home.join(".config/vega/bd-central.toml"), "").unwrap();
+    let dir = home.join("project");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&dir)
+        .status()
+        .unwrap()
+        .success());
+    let resolved = vega_herdr::project::resolve(&dir, "fixture").unwrap();
+    let key = resolved.id.to_string();
+    let common = resolved.location.common_dir;
+    let project = vega_bd_sync::Project {
+        key: key.clone(),
+        common: common.clone(),
+        dir: dir.clone(),
+        database: "TEST".into(),
+        remote: String::new(),
+        bd: "unused".into(),
+        data: home.join("client/.beads/dolt"),
+        since: 0,
+        resumed: 0,
+    };
+    assert!(vega_bd_sync::store::save_project(&project));
+    let bin = home.join("vega-bd");
+    fs::write(&bin,r#"#!/bin/sh
+if [ "$*" = "status --json" ]; then cat "$HOME/health"
+elif [ "$*" = "run --require-central -- status --json --readonly" ]; then echo '{"summary":{"open_issues":7}}'
+else exit 1
+fi
+"#).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(home.join("health"),json!({"schema":2,"mode":"central","endpoint":"sql.example:3306",
+        "projects":[{"project":key,"common_dir":common,"checkout":dir,"database":"TEST","state":"ok","project_id":"assigned"}]}).to_string()).unwrap();
+    let mut cache = Cache::default();
+    let due = [Source::Sync, Source::Beads(key.clone())];
+    cache.refresh(&due, &mut LiveSources);
+    assert_eq!(cache.sync[0]["state"], "ok");
+    assert_eq!(cache.sync[0]["endpoint"], "sql.example:3306");
+    assert_eq!(cache.beads[&key]["open_issues"], 7);
+    fs::write(bin, "#!/bin/sh\nexit 1\n").unwrap();
+    cache.refresh(&due, &mut LiveSources);
+    assert!(cache.sync.is_null());
+    assert!(!cache.beads.contains_key(&key));
+    assert!(cache.sources["beads_sync"]["error"].is_string());
+    fs::write(home.join("done"), "").unwrap();
+}

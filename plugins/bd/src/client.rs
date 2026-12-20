@@ -297,6 +297,7 @@ pub fn run(args: &[String], require_central: bool) -> Result<ExitCode, Failure> 
             .map(|s| ExitCode::from(s.code().unwrap_or(1) as u8))
             .map_err(|_| unavailable());
     }
+    let started = std::time::Instant::now();
     let config = Config::load()?;
     if matches!(args, [arg] if matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h" | "version" | "help"))
     {
@@ -310,11 +311,21 @@ pub fn run(args: &[String], require_central: bool) -> Result<ExitCode, Failure> 
     let project = config.attachment(&cwd)?;
     let mut cmd = command(&config, &project, &cwd);
     cmd.args(args);
+    let secret = credential()?;
+    // vegad bounds the wrapper at five seconds. Reap the separately
+    // isolated bd process before that, including time spent on setup.
+    let limit = if require_central && std::env::var_os("VEGA_BD_BACKGROUND_READ").is_some() {
+        Duration::from_secs(3)
+            .checked_sub(started.elapsed())
+            .ok_or_else(unavailable)?
+    } else {
+        Duration::from_secs(30)
+    };
     let output = invoke(
         cmd,
-        credential()?,
+        secret,
         &store::dir().ok_or_else(unavailable)?,
-        Duration::from_secs(30),
+        limit,
         Stdio::inherit(),
     )?;
     let _ = io::stdout().write_all(&output.stdout);

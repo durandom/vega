@@ -53,7 +53,11 @@ After a successful full registry reconciliation, vegad publishes private
 hosts and puck are excluded. This list has no effect on broker permissions or
 the separately configured backup streams.
 
-[Beads sync](../../docs/design/beads-sync.md#sync-rules-vegad) runs on up to
+The [central SQL client](../../docs/design/vegad.md#beads-sync) disables the
+Beads scheduler at startup and self-exec. Git sync continues. Read-only
+checks for parked panes, asks and decision badges run off the relay thread.
+
+By default [Beads sync](../../docs/design/beads-sync.md#sync-rules-vegad) runs on up to
 four workers. Each clone has at most one sync queued or running. Vegad
 pushes through the clone's Dolt server using `dolt sql` and reports each
 completion independently, so a stalled push leaves other workers free.

@@ -240,6 +240,27 @@ fn inventory(repo: &Path) -> Result<String, Failure> {
     let common = Path::new(common.trim())
         .canonicalize()
         .map_err(|_| failure())?;
+    if vega_herdr::service_config::central_bd_path().is_some() {
+        let records = vega_bd_sync::store::projects()
+            .into_iter()
+            .filter(|p| p.common == common)
+            .map(|p| {
+                vec![
+                    p.key,
+                    p.database,
+                    if p.remote.is_empty() {
+                        "central"
+                    } else {
+                        "replication"
+                    }
+                    .into(),
+                ]
+            })
+            .collect();
+        table(&mut out, "beads", "project,database,registration", records);
+        out.push_str("help: Local registration only. Check vega bd status for SQL health. Preserve any old local history for UAC migration.\n");
+        return Ok(out);
+    }
     let beads: Vec<_> = vega_bd_sync::store::projects()
         .into_iter()
         .filter(|p| p.common == common)
@@ -493,6 +514,7 @@ mod tests {
                     "audit::tests::beads_cached_ahead_is_scoped_to_common_dir",
                 ])
                 .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", state.path())
                 .env("XDG_STATE_HOME", state.path())
                 .output()
                 .unwrap();
@@ -533,5 +555,14 @@ mod tests {
         assert!(!out.contains("SECRET"));
         assert!(!out.contains("existing .beads not provisioned"));
         assert!(inventory(setup().path()).unwrap().contains("beads[0]"));
+        let config = vega_herdr::platform::config_home()
+            .unwrap()
+            .join("vega/bd-central.toml");
+        std::fs::write(config, "").unwrap();
+        let out = inventory(d.path()).unwrap().replace('"', "");
+        assert!(out.contains("example/project,db,replication"));
+        assert!(
+            !out.contains("last_sync_unix") && !out.contains("--adopt") && !out.contains("SECRET")
+        );
     }
 }

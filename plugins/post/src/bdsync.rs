@@ -19,6 +19,15 @@ const EVERY: Duration = Duration::from_secs(5);
 /// The `Vega-From-Agent` of beads sync mail: a vega tool, no reply path.
 pub const AGENT: &str = "tool vega-bd";
 
+pub fn enabled() -> bool {
+    vega_herdr::service_config::central_bd_path().is_none()
+}
+
+/// Discard obsolete replication notices, including pending handoff mail.
+pub fn current(agent: &str) -> bool {
+    agent != AGENT || enabled()
+}
+
 pub enum Event {
     /// (pane, text) for the relay loop to publish.
     Mail(String, String),
@@ -26,6 +35,10 @@ pub enum Event {
 }
 
 pub fn spawn(tx: UnboundedSender<Event>) {
+    if !enabled() {
+        let _ = tx.send(Event::Log("bd sync: central client selected, replication off".into()));
+        return;
+    }
     let sender = tx.clone();
     if let Err(e) = thread::Builder::new()
         .name("vega-bd-sync".into())
@@ -65,6 +78,10 @@ async fn schedule(tx: UnboundedSender<Event>, every: Duration) {
         let result = tokio::select! {
             _ = tx.closed() => return,
             _ = tick.tick() => {
+                if !enabled() {
+                    let _ = tx.send(Event::Log("bd sync: central client selected, stopping scheduler".into()));
+                    return;
+                }
                 let projects = store::projects();
                 let n = resolve_synced(vega_bd_sync::unix_now(), &projects);
                 if n > 0 {
@@ -163,6 +180,9 @@ fn stopped(
     database: &str,
     reason: &str,
 ) -> Vec<Event> {
+    if !enabled() {
+        return Vec::new();
+    }
     let title = format!("vegad: beads sync of {database} stopped");
     vega_herdr::notes::notify_project(
         "bd-sync",

@@ -999,9 +999,10 @@ Colours and herdr sidebar tokens).
 | waiting | fa hand_paper_o U+F256 | ✋ U+270B | headed children with asking, silent or input attention and a headed UAC with a question or open dialog |
 
 - Decisions: vegad runs `bd list --label-any uac-tracker,slayer-decision --json` in the UAC checkout.
-  It uses the registered bd for that clone, or bd on its PATH when an unprovisioned checkout has
-  a `.beads` directory. Successful lookups are cached for 60 s and a provisioned project's Dolt
-  journal change triggers an earlier refresh. Without decision data, vegad still saves notes and
+  In replication mode it uses the registered bd or bd on PATH for an unprovisioned checkout with
+  a `.beads` directory. Successful lookups are cached for 60 s. Local journal changes trigger
+  earlier refreshes only in replication mode. Central clients use the background readers below.
+  Without decision data, vegad still saves notes and
   waiting, with the last saved decision count and texts if available or zero decisions on a cold start.
 - Waiting: local panes only (vegad knows remote panes' mode and attention only through their host).
   A live local UAC claim supplies the role, including before its label is published. A parentless
@@ -1049,7 +1050,19 @@ once without stopping vegad; state survives restarts and delivery is at-least-on
 
 ## Beads sync
 
-vegad also keeps the beads of every project `vega bd init` provisioned on this host in sync with the
+With the [central client](beads-central.md#staged-client), vegad logs that replication is
+off at startup and self-exec. Even an invalid central file prevents the scheduler from
+starting. vegad discards queued sync alerts, including handoff mail. Historical stop
+notes remain in the note store. Git sync and other tool mail continue independently.
+
+For decisions, parked panes and asks, the relay queues read-only requests without waiting.
+Four workers share 64 queue slots. A later pass consumes a result for the same caller,
+checkout and query within 60 s. Each client invocation has a five-second deadline.
+A failed check cannot confirm closure. The overview's separate worker allows seven seconds
+for the schema 2 report and five for a project summary. A failed read clears the affected
+health rows or summary and records the source error.
+
+By default vegad keeps the beads of every project `vega bd init` provisioned on this host in sync with the
 configured Dolt remote. Each clone is due for a pull every 60 s and a sync after local writes.
 Up to four workers run independently, with one job per clone. Pushes go through the local Dolt
 server using `dolt sql`. After transient push errors, the clone keeps pulling

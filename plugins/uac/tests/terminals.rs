@@ -175,6 +175,25 @@ esac"#,
             "{status}"
         );
         assert!(!status.contains("parents and attention from this machine only"));
+        let central = root.join("config/vega/bd-central.toml");
+        fs::create_dir_all(central.parent().unwrap()).unwrap();
+        fs::write(&central, "").unwrap();
+        script(
+            &bin,
+            "vega-bd",
+            r#"
+if [ "$1" = status ]; then
+    echo '{"schema":2,"mode":"central","endpoint":"sql.example:3306","projects":[{"project":"github.com/example/project","common_dir":"repo/.git","checkout":"repo","database":"DEMO","project_id":"assigned","prefix":"demo","state":"central_unavailable"}]}'
+else
+    exit 1
+fi
+"#,
+        );
+        let central_status = call(&["status"]);
+        assert!(central_status.contains("sql.example:3306"));
+        assert!(central_status.contains("DEMO,assigned,central_unavailable"));
+        assert!(!central_status.contains("beads_sync"));
+        fs::remove_file(central).unwrap();
         assert!(call(&["adopt", child, "--headless"]).contains("told: yes"));
         assert!(call(&["adopt", "hc:t2", "--headless"]).contains("told: yes"));
         // A target of the removed herdr TUI is refused, never sent to hc.

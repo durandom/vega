@@ -5,7 +5,8 @@ Read-only inventory before moving a checkout and its linked worktrees.
 
 TOON tables include branches with no upstream or ahead/unknown upstream,
 stash refs, worktree state, uncommitted paths, untracked paths, ignored paths,
-and recorded Beads ahead counts from the same store as vega bd status.
+and local Beads registration data. After central cutover use vega bd status
+for SQL health. Audit shows the registration type without contacting SQL.
 Only names and metadata are printed: no file contents, stash messages,
 commit messages, remote URLs or Beads error text.
 
@@ -19,7 +20,7 @@ Unique patches may already be present through squash merges. Counts are evidence
 Missing/unreadable upstreams and worktrees are explicitly unknown/unavailable.
 Ignored files include build output as well as local configuration; .beads/
 internals collapse to one row per worktree and must not be copied.
-Beads counts are cached, with last sync time; unregistered is not zero.
+In replication mode Beads ahead counts and last sync times are cached.
 Existing .beads without provisioning warns to run vega bd init --adopt on
 the old host first; plain init on the new host would strand its history.
 No files are copied, no credential values read, no bd command invoked.

@@ -19,6 +19,11 @@ UAC (add `--headless` for unattended lanes). This changes vega lineage, separate
 from hc's native parent. Fresh remote hc agents appear through the project registry.
 For pre-upgrade spawns without durable records, see `vega mux reopen --help`.
 
+After [central cutover](../../docs/design/beads-central.md#staged-client),
+`vega uac status` shows the endpoint, clone, database, expected project ID and
+SQL health, plus recorded Git state. `vega uac audit` stays offline and shows
+local registrations only for Beads. Replication remains the default.
+
 `vega uac hold <pane>` pauses attention without a decision bead. Resume with
 `vega uac unpark <pane>`; new work from the parent also clears a hold.
 

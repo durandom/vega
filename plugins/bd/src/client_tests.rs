@@ -187,6 +187,21 @@ project_id = "expected"
         fs::read_to_string(metrics.join("client.prom")).unwrap(),
         "vega_bd_client_attempts_total 3\nvega_bd_client_connection_failures_total 1\n"
     );
+    let mut slow = Command::new("sleep");
+    slow.arg("10");
+    let err = invoke(
+        slow,
+        Secret::new(root.display().to_string()),
+        &metrics,
+        Duration::from_millis(50),
+        Stdio::null(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "central_unavailable");
+    assert_eq!(
+        fs::read_to_string(metrics.join("client.prom")).unwrap(),
+        "vega_bd_client_attempts_total 4\nvega_bd_client_connection_failures_total 2\n"
+    );
     let mut daemon = vega_bd_sync::bd::bd(&p, "daemon");
     assert_eq!(daemon.get_program(), "vega-bd");
     assert_eq!(

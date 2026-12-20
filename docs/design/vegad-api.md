@@ -458,7 +458,11 @@ runtime probe, terminal input or live app operation was used.
   records and bead counts. CI and sync use their existing Rust stores. Asks and
   UAC records use vegad's cached registry view and note history. Capacity uses
   the existing source adapter and resets ledger. Counts use background
-  `bd status --json` per provisioned local checkout, with a 3 s deadline.
+  `bd status --json` per provisioned local checkout, with a 3 s deadline in replication mode.
+  After [central cutover](vegad.md#beads-sync), `sync` carries schema 2 clone health
+  rows with `mode` and `endpoint` on each row. Failed reads clear affected rows or
+  counts. Check `sources` for errors. The health report has a 7 s deadline and each
+  requested summary has 5 s.
 - `notes.list` / `notes.watch` return note rows with unread state and source
   errors. Optional project/host filters match exact values. `notes.read` and
   `notes.clear` accept `upto: {host: id}`; omission uses the cached list's newest

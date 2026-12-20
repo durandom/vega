@@ -56,6 +56,16 @@ pub fn plan(
 
 /// Whether bd shows the ask's bead closed; `None` when bd cannot tell.
 fn bead_closed(a: &OpenAsk) -> Option<bool> {
+    if !crate::bdsync::enabled() {
+        return crate::central_reads::closed(
+            format!("uber:{}", a.ask.id),
+            &a.cwd,
+            &a.ask.bead,
+            None,
+        )
+        .ok()
+        .flatten();
+    }
     let out = vega_herdr::output_within(
         vega_herdr::service_config::bd_command(&a.bd)
             .args(["show", &a.ask.bead, "--json"])
