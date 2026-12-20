@@ -7,7 +7,10 @@ replicates to one database per project on the configured Dolt remote; vegad pull
 Commands: `vega bd init`, `vega bd status`, `vega bd resume`.
 
 Vegad schedules up to four clones at once. It pushes committed changes
-through each clone's server with `CALL DOLT_PUSH`. After resolving a stop,
+through each clone's server with `dolt sql` and `CALL DOLT_PUSH`. Keep
+`dolt` beside the registered `bd` binary or on vegad's PATH. Transient
+push failures delay further pushes for one to five minutes while periodic
+pulls continue. After resolving a stop,
 run `vega bd resume --project <location>`. A busy clone returns `sync_busy`
 (exit 1) immediately and keeps its current state. Retry after the sync or
 registration finishes.
@@ -37,6 +40,9 @@ multiple clones. Rows have `project`, `common_dir`, `checkout`, `database`,
 (recorded `head`, `ahead`, `behind`, `pull_tried`, `pulled`, `pushed`, `synced`,
 `seen_write`, `error`, `stopped`, `stop_reason`). A stop may be a rejected push:
 show its reason rather than assume a merge conflict.
+During a push retry delay, `sync.push_retry` also records `at` (the earliest
+retry in Unix seconds) and `delay_secs` (60, 120, 240 or 300). The field is
+absent when no retry is scheduled.
 
 JSON is supported for status only. Errors use `{error: {code, message, hint}}`
 (exit 2 usage, 1 runtime). Empty lists are arrays; TOON remains the default.

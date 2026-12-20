@@ -1045,7 +1045,9 @@ once without stopping vegad; state survives restarts and delivery is at-least-on
 vegad also keeps the beads of every project `vega bd init` provisioned on this host in sync with the
 configured Dolt remote. Each clone is due for a pull every 60 s and a sync after local writes.
 Up to four workers run independently, with one job per clone. Pushes go through the local Dolt
-server. A conflict stops that clone and alerts its UAC. See [beads-sync.md](beads-sync.md).
+server using `dolt sql`. After transient push errors, the clone keeps pulling
+and retries its push after one to five minutes. A conflict stops that clone
+and alerts its UAC. See [beads-sync.md](beads-sync.md).
 
 ## Git sync
 

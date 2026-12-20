@@ -551,7 +551,7 @@ fn finish(p: &Target, created: bool) -> Result<(PathBuf, u64), Failure> {
             "run bd info here and report it",
         )
     })?;
-    let seeded = align_initialized(&p.bd_bin, &p.top, created)?;
+    let seeded = align_initialized(&p.bd_bin, &p.top, &p.database, created)?;
     register(p, &data)?;
     Ok((data, seeded))
 }
@@ -769,7 +769,12 @@ fn create(dolt: &Path, database: &str, dir: &Path) -> Result<(), Failure> {
 
 /// Only a database created by this init may be seeded. On an existing remote,
 /// discard bd init's metadata commit so its new repo_id never reaches peers.
-fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Failure> {
+fn align_initialized(
+    bd_bin: &Path,
+    dir: &Path,
+    database: &str,
+    created: bool,
+) -> Result<u64, Failure> {
     let r = run_bd(bd_bin, dir, &["sql", "--json", bd::COUNTS_SQL], 60);
     let c = bd::parse_counts(&r.out).ok_or_else(|| {
         Failure::new(
@@ -804,7 +809,7 @@ fn align_initialized(bd_bin: &Path, dir: &Path, created: bool) -> Result<u64, Fa
     // The local server already owns the new clone, just as on a sync push.
     let mut command = Command::new(bd_bin);
     command.current_dir(dir);
-    match bd::push(command, bd::remote_user().as_deref(), Duration::from_secs(600)) {
+    match bd::push(command, database, bd::remote_user().as_deref(), Duration::from_secs(600)) {
         bd::Outcome::Ok => Ok(c.ahead),
         bd::Outcome::Behind(m) => Err(Failure::new(
             "seed_race",
@@ -1338,8 +1343,10 @@ mod tests {
                 format!(
                     r#"#!/bin/sh
 printf '%s\n' "$*" >> calls
-if [ "$2" = --json ] && printf '%s' "$3" | grep -q '^CALL DOLT_PUSH'; then
-    echo '[{{"status":0}}]'
+if [ "$*" = "dolt show --json" ]; then
+    echo '{{"backend":"dolt","database":"DEMO","host":"127.0.0.1","port":4242,"embedded":false,"user":"root","tls":false}}'
+elif [ "$1" = --host ]; then
+    echo '{{"rows":[{{"status":"0"}}]}}'
 elif [ "$2" = --json ]; then
     echo '[{{"ahead":{ahead},"behind":0,"head":"local"}}]'
 elif [ "$2" = "CALL DOLT_RESET('--hard', 'origin/main')" ]; then
@@ -1351,7 +1358,8 @@ fi
             )
             .unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let result = align_initialized(&bin, tmp.path(), created);
+            std::fs::copy(&bin, tmp.path().join("dolt")).unwrap();
+            let result = align_initialized(&bin, tmp.path(), "DEMO", created);
             let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
             let actions: Vec<_> = calls.lines().skip(1).collect();
             if fail_reset {
@@ -1362,9 +1370,10 @@ fi
             if ahead == 0 {
                 assert!(actions.is_empty(), "{calls}");
             } else if created {
-                assert_eq!(actions.len(), 1, "{calls}");
+                assert_eq!(actions.len(), 2, "{calls}");
+                assert_eq!(actions[0], "dolt show --json");
                 assert!(
-                    actions[0].starts_with("sql --json CALL DOLT_PUSH("),
+                    actions[1].starts_with("--host 127.0.0.1 --port 4242 --user root --use-db DEMO --no-tls sql -r json -q CALL DOLT_PUSH("),
                     "{calls}"
                 );
             } else {
