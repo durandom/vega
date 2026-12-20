@@ -166,7 +166,14 @@ project_id = "expected"
     let call = |arg: &str| {
         let mut cmd = command(&cfg, &p, &member);
         cmd.arg(arg);
-        invoke(cmd, Secret::new(root.display().to_string()), &metrics).unwrap()
+        invoke(
+            cmd,
+            Secret::new(root.display().to_string()),
+            &metrics,
+            Duration::from_secs(5),
+            Stdio::null(),
+        )
+        .unwrap()
     };
     let ok = call("ready");
     assert_eq!(ok.stdout, b"verified\n");

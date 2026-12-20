@@ -139,6 +139,32 @@ def attach(user, **overrides):
     return path
 
 
+def attachment_probe():
+    # Match the staged client's metadata and read-only identity query.
+    data = root / "state" / ".beads"
+    data.mkdir(parents=True)
+    file = data / "metadata.json"
+    expected = dict(metadata, dolt_server_user="alice")
+    query = (Path(__file__).resolve().parents[1] / "src/central-identity.sql").read_text()
+    previous = head()
+
+    def probe():
+        return bd(data, "sql", "--readonly", "--json", query, BEADS_DIR=str(data),
+                  BEADS_DOLT_SERVER_USER="alice")
+
+    file.write_text(json.dumps(expected))
+    for _ in range(2):
+        assert json.loads(checked(probe())) == [
+            dict(db="PROBE", project_id=metadata["project_id"], prefix="prb")]
+        assert json.loads(file.read_text()) == expected
+        assert head() == previous and not rows("SELECT * FROM dolt_status")
+    file.write_text(json.dumps(dict(expected, project_id="a" * 36)))
+    denied(probe(), "PROJECT IDENTITY MISMATCH")
+    assert head() == previous and not rows("SELECT * FROM dolt_status")
+    assert not (data / "dolt").exists()
+    print("fresh, repeated and mismatched identity probes preserved HEAD and the working set")
+
+
 def rows(query):
     return json.loads(sql("USE PROBE; " + query)).get("rows", [])
 
@@ -276,6 +302,7 @@ with tempfile.TemporaryDirectory() as tmp:
             clients[user] = attach(user)
             checked(bd(clients[user], "ready"))
         alice = clients["alice"]
+        attachment_probe()
         reject_transport(alice, "untrusted", "unknown authority", SSL_CERT_FILE="/dev/null")
         reject_transport(alice, "wrong-password", "1045", BEADS_DOLT_PASSWORD=secrets.token_hex(24))
         denied(bd(attach("wrong-id", project_id="a" * 36), "list",

@@ -1,6 +1,7 @@
 //! `vega bd`: beads sync (docs/design/beads-sync.md).
 //!
-//! `vega bd init` provisions the current project: bd in server mode, stealth,
+//! Central mode attaches assigned clients (docs/design/beads-central.md).
+//! By default `vega bd init` provisions the current project: bd in server mode, stealth,
 //! cloned from its database on the configured Dolt remote, and registered for
 //! vegad, which pulls on an interval and pushes after local writes.
 //! `vega bd status` shows the sync state vegad recorded; `vega bd resume`
@@ -9,6 +10,7 @@
 //! Endpoints: `VEGA_BD_REMOTE` or `~/.config/vega/bd.remote`; SQL creation uses
 //! `VEGA_BD_SQL` or `~/.config/vega/bd.sql`. Environment wins; no compiled endpoint.
 
+mod central;
 mod client;
 
 use std::env;
@@ -31,8 +33,8 @@ const SKILL: &str = include_str!("../SKILL.md");
     name = "vega bd",
     bin_name = "vega bd",
     disable_version_flag = true,
-    about = "Beads sync: provision a project's bd database on the Dolt remote; vegad keeps it synced",
-    after_help = "Without a command: the same as `vega bd status`.\n\nExamples:\n  vega bd init                 # provision this project\n  vega bd status               # sync state of every provisioned project\n  vega bd resume               # after resolving a conflict\n  vega bd resume --project VEGA   # by unique database or project ID; use a local path for multiple clones"
+    about = "Manage Beads on this host. Replication is the default. Central SQL requires host configuration",
+    after_help = "Without a command: the same as `vega bd status`.\n\nExamples:\n  vega bd init                 # provision or attach this project\n  vega bd status               # replication state or central health\n  vega bd resume               # replication only, after resolving a conflict\n  vega bd resume --project VEGA   # by unique database or project ID; use a local path for multiple clones"
 )]
 struct Cli {
     /// Emit one schema-versioned JSON object (status only)
@@ -59,38 +61,36 @@ enum Cmd {
         #[arg(last = true, required = true)]
         args: Vec<String>,
     },
-    /// Provision this project: bd server mode, stealth, cloned from the remote, synced by vegad
-    #[command(
-        after_help = "Defaults come from the repo name (the git common dir): database REPO (upper case), prefix repo.\nThe remote is VEGA_BD_REMOTE or ~/.config/vega/bd.remote (required); the URL is <remote>/<database>.\nA missing database is created over SQL (VEGA_BD_SQL or ~/.config/vega/bd.sql (required for creation)) with the vega secret titan-dolt.\nIdempotent: a project already provisioned with the same remote is only registered again.\n--adopt: move this project's existing local database (embedded or server mode) to the remote; it keeps its prefix and history, .beads is backed up under $XDG_STATE_HOME/vega/bd/backup.\n\nExamples:\n  vega bd init\n  vega bd init --database SPELLKAVE --prefix sk\n  vega bd init --adopt              # existing beads → the remote, server mode"
-    )]
+    /// Provision a replicated clone or attach an assigned central database
+    #[command(after_help = include_str!("../help/init.md"))]
     Init {
-        /// Issue prefix [default: the repo name]
+        /// Issue prefix (defaults to the repo name for replication, fixed in central mode)
         #[arg(long)]
         prefix: Option<String>,
-        /// Dolt database (ASCII letters, digits, underscores, hyphens) [default: repo name upper case, other characters become underscores]
+        /// Dolt database (letters, digits, underscores, hyphens). Fixed in central mode
         #[arg(long)]
         database: Option<String>,
-        /// Move this project's existing local beads database (embedded or server mode) to the remote
+        /// Move existing local beads to the remote (replication only)
         #[arg(long)]
         adopt: bool,
     },
-    /// Sync state of every provisioned project on this host, local checks, and git sync
+    /// Report replication state or central SQL health and Git status
     #[command(after_help = include_str!("../help/status.md"))]
     Status {
         /// Filter by normalized project ID
         #[arg(long)]
         project: Option<String>,
     },
-    /// Sync a stopped project again (after resolving its conflict)
+    /// Resume a stopped replication project after resolving its conflict
     #[command(
-        after_help = "If a sync or registration holds the lock, resume returns sync_busy. Retry when it finishes."
+        after_help = "Replication only. A busy clone returns sync_busy. Retry after sync or registration finishes.\nIn central mode check vega bd status and contact the UAC about outages."
     )]
     Resume {
         /// A unique project ID/database, or a local location from `vega bd status`; `~` expanded, a trailing `/`, the dir without `.git`/`.bare` or a checkout dir work too [default: this checkout's]
         #[arg(long)]
         project: Option<String>,
     },
-    /// Stop syncing a clone; keep its local beads and remote database
+    /// Remove a clone's local registration and any central client metadata
     #[command(after_help = include_str!("../help/deregister.md"))]
     Deregister {
         /// Local clone or linked worktree [default: this checkout]
@@ -139,7 +139,12 @@ fn main() -> ExitCode {
         print!("{SKILL}");
         return ExitCode::SUCCESS;
     }
+    let central = vega_herdr::service_config::central_bd_path().is_some();
     let result = match cli.cmd {
+        None if central => central::status(cli.json, None),
+        Some(Cmd::Status { project }) if central && (project.is_none() || cli.json) => {
+            central::status(cli.json, project.as_deref())
+        }
         None if cli.json => status_json(None),
         None => status(),
         Some(Cmd::Status { project }) if cli.json => status_json(project.as_deref()),
@@ -161,15 +166,11 @@ fn main() -> ExitCode {
             Ok(code) => return code,
             Err(error) => Err(error),
         },
-        Some(Cmd::Init { .. } | Cmd::Resume { .. })
-            if vega_herdr::service_config::central_bd_path().is_some() =>
-        {
-            Err(Failure::new(
-                "central_client",
-                "Local provisioning and resume are disabled in central mode",
-                "check the host attachment with the UAC",
-            ))
-        }
+        Some(Cmd::Init { adopt: true, .. }) if central => Err(central::retired(true)),
+        Some(Cmd::Resume { .. }) if central => Err(central::retired(false)),
+        Some(Cmd::Init {
+            prefix, database, ..
+        }) if central => central::init(database.as_deref(), prefix.as_deref()),
         Some(Cmd::Init {
             prefix,
             database,
@@ -1008,7 +1009,7 @@ fn status() -> Result<(), Failure> {
             println!("  {},{}", cell(k), cell(f));
         }
     }
-    git_status(now);
+    git_status(now, false);
     let mut help = Vec::new();
     match &here {
         Some(k)
@@ -1041,19 +1042,27 @@ fn status() -> Result<(), Failure> {
 /// vegad's git sync of the same projects plus the UAC claims
 /// (docs/design/git-sync.md): one row per repo, its problems, and the
 /// worktrees behind the upstream.
-fn git_status(now: i64) {
+fn git_status(now: i64, recorded: bool) {
     let claimed = git::claimed();
     let repos = git::known_repos(claimed);
     if repos.is_empty() {
         return;
     }
-    println!("git_sync: Git repositories (branches and worktrees; not Beads databases)");
+    if recorded {
+        println!("git_sync: Last recorded Git state");
+    } else {
+        println!("git_sync: Git repositories (branches and worktrees; not Beads databases)");
+    }
     println!("git[{}]{{{}}}:", repos.len(), git::COLUMNS);
     let mut problems = Vec::new();
     let mut lags = Vec::new();
     for r in &repos {
         let s = git::state(&r.key, &r.common);
-        let (cells, problem) = git::row(r, &s, now);
+        let (cells, problem) = if recorded {
+            git::recorded_row(r, &s, now)
+        } else {
+            git::row(r, &s, now)
+        };
         println!(
             "  {}",
             cells.iter().map(|c| cell(c)).collect::<Vec<_>>().join(",")
