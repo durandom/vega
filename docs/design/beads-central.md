@@ -1,8 +1,8 @@
 # One Beads SQL server on triton
 
-Status: proposed, 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
-The Slayer chose the topology. Keep [replication](beads-sync.md) running until design approval,
-the Vega UAC's go and a rehearsed cutover. Orrery owns the service. Vega owns the clients.
+Status: [design approved](vega-bead:vega-w60ws.4.4.1), 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
+Orrery owns the service. Vega owns the clients.
 
 Every provisioned clone uses the same tailnet SQL endpoint directly, one database per project.
 This removes 17 local servers on ganymede, transfer jobs that can outlive a vegad upgrade,
@@ -31,8 +31,8 @@ concurrency, real tailnet latency, container and fleet recovery remain unverifie
 
 ## Service and access
 
-Orrery agrees in principle. **Slayer decision required** on how hosting every project's data
-fits triton's key-poor build role. First record a new Orrery decision amending D25.
+Orrery agrees to the design. Hosting every project's data on a key-poor build machine
+requires isolating the service from its build users. First record a new Orrery decision amending D25.
 Preview each targeted Pulumi apply for Slayer approval, one stack and state at a time.
 Finish with a clean untargeted preview per touched stack. Never prune all images on triton.
 
@@ -44,10 +44,11 @@ a dedicated service OS account isolated from build users, persistent local data 
 `.doltcfg` including grants and branch control. Give the service its own Tailscale sidecar
 and DNS name. Set a dedicated tag and grant in Orrery's `cloud/tailscale` for approved
 clients on TCP 3306 only, no published host port or remotesapi.
-Require SQL TLS over the tailnet. Orrery issues a certificate for that DNS name from a
-private CA following Garage's model and distributes the CA to client trust stores.
+**TLS choice pending Slayer decision.** Propose SQL TLS over the tailnet. Orrery would
+issue a certificate for that DNS name from a private CA and distribute the CA to client trust stores.
 Require `BEADS_DOLT_SERVER_TLS=1` for init and runtime. Block rollout until bd verifies
 the chain and hostname and rejects an unknown CA, wrong name, expiry and plaintext.
+Tailnet-only transport requires an explicit decision. Never downgrade automatically.
 
 On triton's 32 threads and 124 GiB, start with two logical CPUs reserved for Dolt
 (exclude competing CI and AI workloads from those CPUs), `CPUWeight=500`,
