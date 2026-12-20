@@ -55,6 +55,12 @@ pub struct Project {
 }
 
 impl Project {
+    /// Called under the clone lock. Ties count as stopped, so a resume
+    /// immediately after a stop must advance past its one-second timestamp.
+    pub fn resume_after(&mut self, state: &State, now: i64) {
+        self.resumed = state.stopped.map_or(now, |t| now.max(t.saturating_add(1)));
+    }
+
     /// A changed remote requires the explicit journaled rekey. Daemon workers
     /// must skip this location on any identity/configuration failure.
     pub fn validate_location(&self) -> Result<(), vega_herdr::Failure> {
@@ -185,20 +191,32 @@ pub fn project_path(key: &str, common: &Path) -> Option<PathBuf> {
     file("projects", key, common)
 }
 
-/// Held for a complete sync cycle or registration mutation. Never unlink the
-/// lock file: an old waiter must share the same inode as a new caller.
-pub fn lock_project(key: &str, common: &Path) -> std::io::Result<fs::File> {
+/// Never unlink this file. Waiters and new callers must lock the same inode.
+fn project_lock_file(key: &str, common: &Path) -> std::io::Result<fs::File> {
     let path =
         file("locks", key, common).ok_or_else(|| std::io::Error::other("no bd state directory"))?;
-    fs::create_dir_all(path.parent().unwrap())?;
-    let f = fs::OpenOptions::new()
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(path)?;
+        .open(path)
+}
+
+/// Registration and deregistration must wait for an in-flight sync.
+pub fn lock_project(key: &str, common: &Path) -> std::io::Result<fs::File> {
+    let f = project_lock_file(key, common)?;
     vega_herdr::platform::lock(&f)?;
     Ok(f)
+}
+
+/// Skip a busy location on a sync tick, or report it to a resume caller.
+pub fn try_lock_project(key: &str, common: &Path) -> std::io::Result<Option<fs::File>> {
+    let f = project_lock_file(key, common)?;
+    Ok(vega_herdr::platform::try_lock(&f)?.then_some(f))
 }
 
 /// Remove only host-local registration/state, after an in-flight cycle finishes.

@@ -34,6 +34,7 @@ vega bd deregister --database SPELLKAVE
 - `stopped`: conflict or rejected push; its UAC gets mail. Append-only notes merge automatically;
   other conflicts stop sync after the recovery merge is aborted.
   Resolve and commit, then `vega bd resume --project <local path>`.
+  On `sync_busy`, retry after the running sync or registration finishes.
 - `error`: transient failure; vegad retries automatically.
 
 vegad also fetches Git and fast-forwards clean default-branch checkouts; `status` shows

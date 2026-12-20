@@ -6,6 +6,12 @@ replicates to one database per project on the configured Dolt remote; vegad pull
 
 Commands: `vega bd init`, `vega bd status`, `vega bd resume`.
 
+Vegad schedules up to four clones at once. It pushes committed changes
+through each clone's server with `CALL DOLT_PUSH`. After resolving a stop,
+run `vega bd resume --project <location>`. A busy clone returns `sync_busy`
+(exit 1) immediately and keeps its current state. Retry after the sync or
+registration finishes.
+
 `vega bd init --database oparl-lite-2` accepts ASCII letters, digits, underscores and hyphens.
 The explicit name is kept on the remote and locally, with backticks in SQL. The default still
 uppercases the repo name and replaces other characters (including hyphens) with underscores.

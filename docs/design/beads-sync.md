@@ -49,7 +49,8 @@ stop on a true conflict (below).
 4. `bd init` as above. It always clones fresh: never copy a `.beads` dir between machines (its
    server config and lock files travel along, rally-ng 2026-10-11); `vega bd status` flags a
    foreign `dolt-server-config.yaml` and a stale `dolt-server.pid`.
-5. Seed only when this init created the remote database: push its new schema at once. For an
+5. Seed only when this init created the remote database. Push its new schema through
+   the local server with `CALL DOLT_PUSH` (10 minute deadline). For an
    existing database, discard bd init's metadata commit with
    `CALL DOLT_RESET('--hard', 'origin/main')` when ahead, preserving the remote's repo_id.
 6. Register `$XDG_STATE_HOME/vega/bd/projects/v2/<hex(ProjectId)>/<hex(common_dir)>.json`
@@ -112,9 +113,9 @@ remotesapi, titan's version): a push to a missing one fails `database not found`
   user to `root`, so the probe fetch and the `--adopt` fetch and push add `--user
   $DOLT_REMOTE_USER` (`bd::remote_args`). When the variable is set, vegad's pull and
   fast-forward heal run `CALL DOLT_PULL('--user', ...)` and its push `CALL DOLT_PUSH('--user',
-  ...)` through bd's server (`bd::pull_sql`, `bd::push_sql`; `bd dolt pull`/`push` would use
-  `root`). That push skips bd's pre-push fsck. Without the variable, `bd dolt pull`/`push` run as
-  before. `relay install` pins it in `vegad.env`. The password never goes into argv: the server
+  ...)` through bd's server (`bd::pull_sql`, `bd::push_sql`). Without the variable, vegad
+  uses `bd dolt pull` and `CALL DOLT_PUSH('origin', 'main')`.
+  `relay install` pins the user in `vegad.env`. The password never goes into argv: the server
   reads `DOLT_REMOTE_PASSWORD` from its environment.
 - Precondition with `DOLT_REMOTE_USER`: those `CALL`s run inside bd's per-project dolt server,
   which bd starts from whichever process calls bd first (an agent shell or vegad). That process
@@ -221,7 +222,13 @@ missing database without the secret (`credential_missing`), rerun (only register
 
 ## Sync rules (vegad)
 
-A thread in vegad (`bdsync.rs`, like the CI watch) runs `vega_bd_sync::sync::cycle` every 5 s:
+Every 5 s vegad's scheduler (`bdsync.rs`) queues one `sync::project_cycle` per
+registered clone unless it already has a queued or running job. A separate pool
+runs up to four jobs concurrently. A slow transfer occupies one worker. Other
+workers keep taking jobs and reporting results across ticks. If all four are
+busy, additional clones wait for a free worker. Each job takes the clone lock
+without waiting, reloads the registration and holds the lock through the state
+write. A busy clone is checked again on a later tick.
 
 - **Pull** every 60 s (`bd dolt pull`), then count ahead/behind with
   `bd sql` (`dolt_log('remotes/origin/main..main')` and the reverse) and **push** if ahead.
@@ -242,10 +249,20 @@ A thread in vegad (`bdsync.rs`, like the CI watch) runs `vega_bd_sync::sync::cyc
   (`bd sql "CALL DOLT_PULL('origin', 'main', '--ff-only')"`, the manual `dolt pull origin main`
   without a server restart); if that fails too, an `error` retried on the next interval, never a
   stop. A stop an older vegad recorded for one of these lifts itself (vega-lhc.111, vega-lhc.130).
-- bd runs as `BEADS_ACTOR=<host>/vegad`, so merge commits name vegad, and with
-  `BEADS_FSCK_TIMEOUT=15m` unless vegad's env sets it: bd's default pre-push fsck limit stopped
-  spellkave's 894 MB store (`fsck did not complete within the configured timeout`), and 5m its
-  1.4 GB store on a loaded host. pull gets 7 minutes, push 20.
+- **Push through the server.** A separate `dolt push` process can stall while
+  the local sql-server holds the database directory. Vegad runs `bd sql --json`
+  with [`DOLT_PUSH`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_push)
+  for committed `main`. This skips bd's CLI pre-push fsck, including for anonymous
+  remotes. Success requires both exit 0 and procedure status 0. There is no
+  CLI fallback on an ambiguous reply.
+- bd runs as `BEADS_ACTOR=<host>/vegad`. Pull gets 7 minutes and push gets 20.
+  Vegad defaults `BEADS_CLI_TRANSFER_TIMEOUT` to 1200 s for CLI transfers and
+  `BEADS_FSCK_TIMEOUT` to 15 minutes. A SQL push also defaults
+  `BEADS_DOLT_POOL_READ_TIMEOUT` to the push deadline. The
+  [bd 1.3.4 pool](https://github.com/steveyegge/beads/blob/v1.3.4/internal/storage/dolt/store.go#L519-L539)
+  otherwise has a 10 s read timeout independent of the CLI transfer timer.
+  Explicit environment overrides win within vegad's outer deadlines. These
+  deadlines include waiting for child processes to close the output pipes.
 
 ## Conflicts
 
@@ -293,6 +310,12 @@ restored`. Then, and on a push failure other than the two above:
    database, use the `location` column from status to select one; the others keep
    their stopped state. `~` expansion, trailing slashes, linked checkouts and the
    parent of a `.bare` repository work for local paths.
+   If a sync, registration or deregistration holds the clone lock, resume
+   returns `sync_busy` (exit 1) without updating the registration. Retry when
+   the operation finishes. The lock orders a stop, a resume and any fresh
+   rejection even when all three happen in the same second. A transfer
+   timeout alone does not resolve an existing stop. Inspect the reason and
+   resume once the cause is fixed.
 
 ## Status
 

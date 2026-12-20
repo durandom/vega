@@ -53,6 +53,11 @@ After a successful full registry reconciliation, vegad publishes private
 hosts and puck are excluded. This list has no effect on broker permissions or
 the separately configured backup streams.
 
+[Beads sync](../../docs/design/beads-sync.md#sync-rules-vegad) runs on up to
+four workers. Each clone has at most one sync queued or running. Vegad
+pushes through the clone's Dolt server and reports each completion
+independently, so a stalled push leaves other workers free.
+
 For [live Claude theme changes](../../docs/design/theme.md#vegad), vegad
 relies on Claude Code 2.1.323 or later to merge the theme into current settings.
 Set `live_claude = false` in `theme.toml` when older sessions are still running.
