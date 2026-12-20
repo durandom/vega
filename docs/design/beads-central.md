@@ -31,19 +31,26 @@ concurrency, real tailnet latency, container and recovery remain unverified.
 
 ## Service and access
 
-Orrery confirmed constraints, pending an amendment to its D25 plan. Propose a digest-pinned
+Orrery agrees in principle. **Slayer decision required** on how hosting every project's data
+fits triton's key-poor build role. First record a new Orrery decision amending D25.
+Preview each targeted Pulumi apply for Slayer approval, one stack and state at a time.
+Finish with a clean untargeted preview per touched stack. Never prune all images on triton.
+
+Propose a digest-pinned
 `dolthub/dolt-sql-server:2.7.2` (verify image availability). This exceeds bd's embedded
 [2.2.3](https://github.com/dolthub/dolt/blob/796d07497741/go/cmd/dolt/doltversion/version.go)
 (`go version -m` reports `796d07497741`). Use Orrery's Pulumi rootless Podman Quadlet pattern,
 a dedicated service OS account isolated from build users, persistent local data and
 `.doltcfg` including grants and branch control. Give the service its own Tailscale sidecar
-and DNS name. Allow approved clients TCP 3306 only, no published host port or remotesapi.
+and DNS name. Set a dedicated tag and grant in Orrery's `cloud/tailscale` for approved
+clients on TCP 3306 only, no published host port or remotesapi.
 Use tailnet encryption and test verified SQL TLS (`BEADS_DOLT_SERVER_TLS=1`) before rollout.
 
-Use one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
+Render and test one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
 only on assigned databases. Test denial of cross-project access, administrative procedures
 and anonymous or root connections through the sidecar before accepting grants.
-Orrery retains administration, database creation and schema upgrades. Pin bd across clients.
+Orrery retains administration and all DDL. On titan 2.4.0, global CREATE also allows
+creating tables in existing databases. One stray table can block pushes. Pin bd across clients.
 Keep `BEADS_ACTOR` for attribution. Deliver Pulumi secrets via [Vega secrets](secrets.md)
 to the child environment only. Pin host, port and user from trusted host configuration
 (`BEADS_DOLT_SERVER_HOST`, `BEADS_DOLT_SERVER_PORT`, `BEADS_DOLT_SERVER_USER`), clear socket
@@ -73,10 +80,14 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
 
 ## Recovery and cutover
 
-Orrery should take hourly consistent volume snapshots under a write fence, including config
-and grants, and send encrypted restic backups to titan (off-host only). Target one hour of
-maximum loss and four hours to restore. Keep 48 hourly and 30 daily copies. Alert on missed
-backups and rehearse isolated restore before migration and monthly thereafter.
+Orrery takes hourly consistent volume snapshots on triton under a write fence including
+config and grants. Titan cannot initiate tailnet connections (D27). Following D61, titan
+pulls over LAN with a forced command on triton and runs restic locally. Keep the private key,
+encrypted repository and receipts on titan (off-host only). Inventory SSH keys in Orrery's
+`security/ssh-keys.json`. Ship the database inventory check, OpenObserve dashboard and
+PagerDuty alerts for missing databases or missed backups together (D31). Target one hour of
+maximum loss and four hours to restore. Keep 48 hourly and 30 daily copies. Rehearse
+isolated restore before migration and monthly thereafter.
 
 1. Inventory titan and every clone including unregistered, stopped and offline copies on
    ganymede, proteus, rhea and other hosts. Map common dirs, database names, prefixes,
