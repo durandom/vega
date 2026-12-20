@@ -3637,9 +3637,9 @@ impl DecisionCache {
         }
         let dir = current.location.checkout;
         let mut bd = if let Some(p) = p {
-            std::process::Command::new(&p.bd)
+            vega_herdr::service_config::bd_command(&p.bd)
         } else if dir.join(".beads").is_dir() {
-            let mut bd = std::process::Command::new("bd");
+            let mut bd = vega_herdr::service_config::bd_command("bd");
             bd.env_remove("BEADS_DIR");
             bd
         } else {
@@ -4364,7 +4364,7 @@ fn check_parks(failing: &mut HashSet<String>) {
     {
         let key = m.as_ref().map_or(pane.clone(), |m| format!("{m}/{pane}"));
         let out = vega_herdr::output_within(
-            std::process::Command::new(&p.bd)
+            vega_herdr::service_config::bd_command(&p.bd)
                 .args(["show", &p.bead, "--json"])
                 .current_dir(&p.dir),
             PARK_BD_TIMEOUT,

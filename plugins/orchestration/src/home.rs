@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path, process::Command, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 use vega_herdr::{cell, state, Failure};
 use vega_registry::View;
 #[path = "runtime.rs"]
@@ -507,7 +507,7 @@ pub fn print_rows(rows: &[Row]) {
 
 /// Read every status once, then walk actual parent edges, never ID prefixes.
 fn all_beads(cwd: &Path) -> Result<Vec<Value>, ()> {
-    let mut cmd = Command::new("bd");
+    let mut cmd = vega_herdr::service_config::bd_command("bd");
     cmd.current_dir(cwd).args([
         "list",
         "--all",
@@ -562,7 +562,7 @@ fn scope_ids(parent: &str, issues: &[Value]) -> Result<BTreeSet<String>, ()> {
 }
 
 fn ready(cwd: &Path, parent: Option<&str>) {
-    let mut cmd = Command::new("bd");
+    let mut cmd = vega_herdr::service_config::bd_command("bd");
     cmd.current_dir(cwd)
         .args(["ready", "--json", "--limit", "0"]);
     if let Some(p) = parent {

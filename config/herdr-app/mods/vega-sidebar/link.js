@@ -14,7 +14,7 @@ async function readJson(program, args, options) {
 }
 
 async function prefixInfo(location, prefix) {
-  const info = await readJson("bd", ["info", "--readonly", "--json"], location);
+  const info = await readJson("vega", ["bd", "run", "--", "info", "--readonly", "--json"], location);
   const config = info?.config;
   const matches = config?.issue_prefix === prefix
     || (config?.allowed_prefixes ?? "").split(",").some(item => item.trim() === prefix);

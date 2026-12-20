@@ -231,7 +231,7 @@ async function inCheckout(machine, cwd, program, args) {
 const jsonOf = out => JSON.parse(out.slice(Math.min(...["[", "{"].map(c => out.indexOf(c)).filter(i => i >= 0))));
 async function readBoardJson({ machine, checkout }, args) {
   if (!checkout) throw new Error("No checkout known for this project.");
-  const r = await inCheckout(machine, checkout, "bd", [...args, "--json"]);
+  const r = await inCheckout(machine, checkout, "vega", ["bd", "run", "--", ...args, "--json"]);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout || `bd ${args[0]} failed`).trim().split("\n")[0]);
   return jsonOf(r.stdout);
 }
@@ -1133,7 +1133,7 @@ export default class Agents extends View {
     const cwd = this.badgeRow().checkout;
     let beads;
     try {
-      const r = await exec("bd", ["status", "--json"], { cwd, timeout: 10000 });
+      const r = await exec("vega", ["bd", "run", "--", "status", "--json"], { cwd, timeout: 10000 });
       // Tolerate log lines before the JSON object.
       beads = r.code === 0 ? JSON.parse(r.stdout.slice(r.stdout.indexOf("{"))).summary : (r.stderr || "bd failed").trim();
     } catch (e) { beads = String(e); }
@@ -1396,7 +1396,7 @@ export default class Agents extends View {
     this.decisionBusy.add(d.id); this.decisionResults.delete(d.id); cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = dismiss ? await inCheckout(machine, checkout, "bd", ["close", d.id, "--reason", text])
+        const r = dismiss ? await inCheckout(machine, checkout, "vega", ["bd", "run", "--", "close", d.id, "--reason", text])
           : await inCheckout(machine, checkout, "vega", ["uac", "answer", d.id, text]);
         if (r.code === 0) this.decisionDone.add(d.id);
         this.decisionResults.set(d.id, r.code === 0 ? (dismiss ? "Dismissed." : "Answer sent to the UAC.") : (r.stderr || r.stdout || `Failed (${r.code})`).trim());

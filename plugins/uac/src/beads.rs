@@ -402,14 +402,18 @@ fn bd_has_brief(cwd: &Path) -> bool {
 }
 
 fn run_raw(cwd: &Path, bin: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(bin)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child = if bin == "bd" {
+        vega_herdr::service_config::bd_command(bin)
+    } else {
+        Command::new(bin)
+    }
+    .args(args)
+    .current_dir(cwd)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .ok()?;
     // Read on a thread so a large list cannot block the child on a full pipe.
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {

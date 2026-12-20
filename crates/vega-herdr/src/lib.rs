@@ -210,7 +210,7 @@ pub fn output_within_cancellable(
 }
 
 /// The bounded runner with an explicit input source (for one-shot RPC calls).
-pub(crate) fn output_with_stdin_within(
+pub fn output_with_stdin_within(
     cmd: &mut Command,
     timeout: Duration,
     stdin: Stdio,

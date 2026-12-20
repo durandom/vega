@@ -57,7 +57,7 @@ pub fn plan(
 /// Whether bd shows the ask's bead closed; `None` when bd cannot tell.
 fn bead_closed(a: &OpenAsk) -> Option<bool> {
     let out = vega_herdr::output_within(
-        std::process::Command::new(&a.bd)
+        vega_herdr::service_config::bd_command(&a.bd)
             .args(["show", &a.ask.bead, "--json"])
             .current_dir(&a.cwd),
         BD_TIMEOUT,

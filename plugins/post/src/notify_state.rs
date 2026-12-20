@@ -91,7 +91,7 @@ fn closed_bead(n: &Note, projects: &[vega_bd_sync::Project]) -> Option<bool> {
         .bd
         .clone();
     let out = vega_herdr::output_within(
-        std::process::Command::new(bd)
+        vega_herdr::service_config::bd_command(bd)
             .args(["show", bead, "--json"])
             .current_dir(location.checkout),
         Duration::from_secs(5),

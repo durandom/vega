@@ -93,7 +93,7 @@ pub(crate) fn parse_bead(json: &str) -> Option<Bead> {
 
 fn show_bead(cwd: &Path, id: &str) -> Result<Bead, Failure> {
     let out = vega_herdr::output_within(
-        Command::new("bd")
+        vega_herdr::service_config::bd_command("bd")
             .args(["show", id, "--json"])
             .current_dir(cwd),
         BD_TIMEOUT,

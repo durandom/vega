@@ -134,6 +134,10 @@ pub fn cycle(now: i64, ops: &mut dyn Ops) -> Vec<Event> {
 /// it from the fresh registration read through the state write.
 pub fn project_cycle(now: i64, p: &Project, ops: &mut dyn Ops) -> Vec<Event> {
     let mut events = Vec::new();
+    // An opt-in host must never transfer from a stale local registration.
+    if vega_herdr::service_config::central_bd_path().is_some() {
+        return events;
+    }
     let _guard = match store::try_lock_project(&p.key, &p.common) {
         Ok(Some(guard)) => guard,
         Ok(None) => return events,

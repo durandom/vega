@@ -88,13 +88,13 @@ export default class VegaInbox extends View {
     this.busy.add(key); this.results.delete(key); cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const args = dismiss ? ["close", decision.id, "--reason", text] : ["uac", "answer", decision.id, text];
+        const args = dismiss ? ["bd", "run", "--", "close", decision.id, "--reason", text] : ["uac", "answer", decision.id, text];
         let r;
         if (row.machine) {
-          const wrapped = await exec("python3", ["-c", remoteAction, row.machine, row.checkout, dismiss ? "bd" : "vega", ...args]);
+          const wrapped = await exec("python3", ["-c", remoteAction, row.machine, row.checkout, "vega", ...args]);
           r = wrapped.code === 0 ? JSON.parse(wrapped.stdout) : wrapped;
         } else {
-          r = await exec(dismiss ? "bd" : "vega", args, {cwd: row.checkout});
+          r = await exec("vega", args, {cwd: row.checkout});
         }
         if (r.code === 0) this.completed.add(key);
         this.results.set(key, r.code === 0 ? (dismiss ? "Dismissed. Waiting for refresh." : "Answer sent to the UAC.") : r.stdout || r.stderr || `Command failed (${r.code})`);
