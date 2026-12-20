@@ -1,5 +1,16 @@
 # vega bd
 
+Run `vega bd run -- -C <checkout> ready --json` in human shells or scripts.
+Pass bd options after `--`. The command runs bd from PATH by default. Use
+`vega bd run --require-central -- ready` to refuse local execution.
+Agents use the [bd shim](../../shims/bd/README.md) directly.
+
+The [central client](../../docs/design/beads-central.md#staged-client) is off by default.
+Keep it off until cutover. In central mode the plugin requires a matching host attachment
+and explicit credential grant. Local provisioning and resume are disabled.
+
+## Default replication
+
 Keeps a project's beads (bd) database in sync across machines. Each clone runs its own local Dolt server and
 replicates to one database per project on the configured Dolt remote; vegad pulls and pushes, so agents never run
 `bd dolt pull` or `push` themselves. vegad also fetches the repos and fast-forwards clean main checkouts.

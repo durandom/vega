@@ -239,14 +239,18 @@ trait Services {
 }
 
 fn command(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_MERGE_AUTOEDIT", "no")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Fault::new(format!("cannot start {program}: {e}")))?;
+    let out = if program == "bd" {
+        vega_herdr::service_config::bd_command(program)
+    } else {
+        Command::new(program)
+    }
+    .args(args)
+    .current_dir(dir)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GIT_MERGE_AUTOEDIT", "no")
+    .stdin(Stdio::null())
+    .output()
+    .map_err(|e| Fault::new(format!("cannot start {program}: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !stderr.is_empty() {

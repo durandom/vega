@@ -319,7 +319,7 @@ export default class Vega extends View {
       local ? json("vega", ["ci", "--json"]) : null,
       json("vega", ["capacity", "--json"]),
       json("vega", ["bd", "status", "--json"]),
-      local ? json("bd", ["status", "--json"]) : null]);
+      local ? json("vega", ["bd", "run", "--", "status", "--json"]) : null]);
     this.readingContext = false;
     if (this.ctx?.project !== ctx.project) return; // focus moved meanwhile
     const data = {

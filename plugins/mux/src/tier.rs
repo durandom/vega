@@ -29,10 +29,12 @@ pub struct Policy {
 }
 
 fn bd(args: &[&str], cwd: Option<&str>) -> Result<Vec<u8>, Failure> {
-    let mut cmd = Command::new("bd");
+    let mut cmd = vega_herdr::service_config::bd_command("bd");
     let dir = checkout(cwd)?;
-    if let Some(project) = vega_bd_sync::group::coordination(&dir)? {
-        cmd.env("BEADS_DIR", project.beads_dir().expect("validated registration"));
+    if vega_herdr::service_config::central_bd_path().is_none() {
+        if let Some(project) = vega_bd_sync::group::coordination(&dir)? {
+            cmd.env("BEADS_DIR", project.beads_dir().expect("validated registration"));
+        }
     }
     cmd.args(args).current_dir(dir);
     let hint = "ensure bd is installed and the bead exists in the local checkout";

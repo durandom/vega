@@ -162,7 +162,7 @@ pub fn bd(p: &Project, actor: &str) -> Command {
     } else {
         p.beads_dir().and_then(Path::parent).unwrap_or(&p.dir)
     };
-    let mut c = Command::new(&p.bd);
+    let mut c = vega_herdr::service_config::bd_command(&p.bd);
     c.current_dir(dir).env("BEADS_ACTOR", actor);
     if std::env::var_os("BEADS_FSCK_TIMEOUT").is_none() {
         c.env("BEADS_FSCK_TIMEOUT", FSCK_TIMEOUT);

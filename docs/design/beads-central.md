@@ -1,6 +1,6 @@
 # One Beads SQL server on triton
 
-Status: design approved, 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Status: design approved, 2026-12-20. TLS and sentinel access on triton await Slayer decisions. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
 The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
 Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
 Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
@@ -110,6 +110,45 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
   Spellkave previously saw 2–6 s per command. Measure p50/p95 for ready, show and writes
   from each host both idle and during a representative triton CI job. Record load and
   get UAC acceptance of the loaded p95 before switching.
+
+### Staged client
+
+**Off until coordinated cutover.** Absence of `$XDG_CONFIG_HOME/vega/bd-central.toml`
+(default `~/.config/vega/bd-central.toml`) keeps replication. Its presence selects central
+access for the whole host, even if unreadable or malformed. Example layout for the UAC:
+
+```toml
+host = "sql.example.org"
+port = 3306
+user = "client"
+tls = true
+bd = "/opt/bin/bd"
+
+[projects."example.org/team/project"]
+database = "PROJECT"
+prefix = "project"
+project_id = "identity-from-inventory"
+```
+
+Use the original bd binary and the system trust store. The agent shim, Vega callers
+and `vega bd run -- -C <checkout> ready --json` share one route. Require a registration
+matching the Git common directory or a unique registered coordination project.
+Client metadata lives under `$XDG_STATE_HOME/vega/bd/clients/v2`. The plugin checks
+the metadata and the explicit host grant for `beads-sql-<short-hostname>`, then supplies
+the credential to bd. Missing attachment, invalid TLS settings or denied access stop
+the call. See [shim exceptions](agent-tooling-principles.md#p2-extend-known-clis-do-not-replace-them).
+
+The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
+plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
+tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
+The plugin caps project commands at 30 s. Each skipped replication cycle logs the
+presence of the central file, even if malformed.
+It writes two unlabeled counters to `$XDG_STATE_HOME/vega/bd/client.prom`
+(default state root `~/.local/state`). `vega_bd_client_attempts_total` counts launched
+project commands. `vega_bd_client_connection_failures_total` counts timeouts and
+failures with recognized connection, authentication or TLS diagnostics. These are
+command-level estimates. A long command can time out after connecting, and bd can
+change its diagnostics. Check the ratio against server telemetry during the canary.
 
 ## Backup and restore
 

@@ -5,7 +5,11 @@ description: Provisions a project's beads (bd) database on the configured Dolt r
 
 # vega bd: beads synced across machines
 
-Each clone has a local Dolt server. vegad pulls every 60 s and pushes after writes.
+Agents use `bd`. Human shells and scripts can use `vega bd run -- ready --json`.
+The staged central client needs UAC approval. On a central host, check attachment
+or connection failures with the UAC. Never fall back to a local database.
+
+By default each clone has a local Dolt server. vegad pulls every 60 s and pushes after writes.
 Never run `bd dolt pull` or `bd dolt push`.
 
 Link bead IDs in prose: `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.

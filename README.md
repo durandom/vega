@@ -25,7 +25,7 @@ per project) and its sentinels, project identity, mail, vegad, beads, the gate a
 | [`browser`](plugins/browser/) | Named agent-browser sessions: the global Chromium, fallbacks, owner records, list and cleanup |
 | [`gate`](plugins/gate/) | LLM review before agent pushes; records a pass for each change |
 | [`ci`](plugins/ci/) | GitHub CI watch; the verdict arrives by mail |
-| [`bd`](plugins/bd/) | Beads sync: a project's bd database on a configured Dolt remote |
+| [`bd`](plugins/bd/) | Runs bd with host settings and manages Beads replication |
 | [`deploy`](plugins/deploy/) | Build and install vega on saved SSH machines |
 | [`theme`](plugins/theme/) | OS dark/light mode to every terminal tool |
 | [`secrets`](plugins/secrets/) | Secrets for tools and agents: inventory, env injection, rekey |
@@ -44,7 +44,7 @@ codes and only add commands and `stderr` hints, with denials documented in each 
 
 | Shim | Purpose |
 | --- | --- |
-| [`bd`](shims/bd/) | Derives `BEADS_ACTOR` per worktree (`<host>/<worktree dir>`), then runs the real bd |
+| [`bd`](shims/bd/) | Derives `BEADS_ACTOR` per worktree (`<host>/<worktree dir>`), then selects the host's bd client |
 | [`git`](shims/git/) | Gates agent pushes in repos with `.vega/gate.toml`; other calls pass through |
 | [`gh`](shims/gh/) | Passthrough; denies the watch loops, hints at `vega ci`, counts calls per pane |
 | [`agent-browser`](shims/agent-browser/) | Named calls pass through with an owner record; unnamed calls are refused (name your session) |

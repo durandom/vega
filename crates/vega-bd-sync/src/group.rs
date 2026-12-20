@@ -92,6 +92,13 @@ pub fn coordination(cwd: &Path) -> Result<Option<Project>, Failure> {
     {
         return Ok(None);
     }
+    registered_group(&member)
+}
+
+/// Central clients select only from registrations, ignoring ambient BEADS_DIR.
+pub(crate) fn registered_group(
+    member: &vega_herdr::project::Project,
+) -> Result<Option<Project>, Failure> {
     let mut matching = Vec::new();
     let projects = store::projects();
     // The native sync guard diagnoses a rekeyed registration at this location.

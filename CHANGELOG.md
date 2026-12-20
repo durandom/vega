@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 354 · 2026-12-20
+
+- feature: Human shells and scripts can run `vega bd run -- ready --json`.
+  It uses the existing bd command by default. The central SQL client is
+  staged for a coordinated cutover. Leave replication enabled.
+
 ## 353 · 2026-12-20
 
 - feature: Before an in-place upgrade, vegad now cancels its running

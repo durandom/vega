@@ -20,6 +20,19 @@ worktree on every machine, so two agents could both win a claim. A per-worktree 
 - Outside a git checkout the actor is just `<host>`.
 - `bd -C <dir>` derives the actor from the selected worktree. A group member without its own workspace uses the coordination clone registered on this host.
 
+## Staged central client
+
+With a [central host configuration](../../docs/design/beads-central.md#staged-client),
+the shim keeps actor selection and links, skips sync hints and runs
+`vega-bd run --require-central -- …`. The host pins the binary and database.
+`BD_REAL`, `BEADS_DIR` and `VEGA_BD_MANUAL` cannot override them. The plugin
+rejects conflicting flags and storage commands, buffers output for credential
+redaction and limits project commands to 30 seconds. A failed check stops the call.
+If the shim cannot start `vega-bd`, it exits 126.
+Use `vega bd run -- …` outside agent sessions.
+
+## Default replication
+
 In a project vegad syncs (`vega bd init`), `bd dolt push` and `bd dolt pull` race vegad, so the shim skips them:
 
 - Sync ok: exit 0, one stderr line (vegad pushes within ~5 s of a write, pulls every 60 s; `vega bd status`).

@@ -49,7 +49,11 @@ pub fn run(
     dir: Option<&Path>,
     timeout: Option<Duration>,
 ) -> Result<Out, String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = if program == "bd" || program == tool("bd") {
+        vega_herdr::service_config::bd_command(program)
+    } else {
+        Command::new(program)
+    };
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

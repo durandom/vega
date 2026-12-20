@@ -4,7 +4,6 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
 
 use regex::bytes::Regex;
@@ -87,11 +86,9 @@ fn output_pty() -> Option<(File, File)> {
     }
 }
 
-pub fn run(me: &Path) -> Option<ExitCode> {
-    let real = vega_shim::resolve_real("bd", Some("BD_REAL"), Some(me))?;
+pub fn run(mut cmd: Command) -> Option<ExitCode> {
     let (mut master, slave) = output_pty()?;
     let mut args = std::env::args_os();
-    let mut cmd = Command::new(real);
     cmd.arg0(args.next()?)
         .args(args)
         .stdout(slave.try_clone().ok()?);

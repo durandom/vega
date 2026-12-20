@@ -63,7 +63,7 @@ impl Bd {
     fn run(a: &OpenAsk, args: &[&str]) -> Option<std::process::Output> {
         let bd = if a.bd.is_empty() { "bd" } else { a.bd.as_str() };
         vega_herdr::output_within(
-            std::process::Command::new(bd)
+            vega_herdr::service_config::bd_command(bd)
                 .args(args)
                 .current_dir(&a.cwd),
             BD_TIMEOUT,

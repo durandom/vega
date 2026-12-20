@@ -9,6 +9,8 @@
 //! Endpoints: `VEGA_BD_REMOTE` or `~/.config/vega/bd.remote`; SQL creation uses
 //! `VEGA_BD_SQL` or `~/.config/vega/bd.sql`. Environment wins; no compiled endpoint.
 
+mod client;
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -48,6 +50,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run bd using this host's configured storage
+    Run {
+        /// Refuse to run if this host has no central configuration
+        #[arg(long)]
+        require_central: bool,
+        /// Original bd arguments, for example: vega bd run -- ready --json
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
+    },
     /// Provision this project: bd server mode, stealth, cloned from the remote, synced by vegad
     #[command(
         after_help = "Defaults come from the repo name (the git common dir): database REPO (upper case), prefix repo.\nThe remote is VEGA_BD_REMOTE or ~/.config/vega/bd.remote (required); the URL is <remote>/<database>.\nA missing database is created over SQL (VEGA_BD_SQL or ~/.config/vega/bd.sql (required for creation)) with the vega secret titan-dolt.\nIdempotent: a project already provisioned with the same remote is only registered again.\n--adopt: move this project's existing local database (embedded or server mode) to the remote; it keeps its prefix and history, .beads is backed up under $XDG_STATE_HOME/vega/bd/backup.\n\nExamples:\n  vega bd init\n  vega bd init --database SPELLKAVE --prefix sk\n  vega bd init --adopt              # existing beads → the remote, server mode"
@@ -143,6 +154,22 @@ fn main() -> ExitCode {
             "--json applies to status",
             "vega bd status --json",
         )),
+        Some(Cmd::Run {
+            args,
+            require_central,
+        }) => match client::run(&args, require_central) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        Some(Cmd::Init { .. } | Cmd::Resume { .. })
+            if vega_herdr::service_config::central_bd_path().is_some() =>
+        {
+            Err(Failure::new(
+                "central_client",
+                "Local provisioning and resume are disabled in central mode",
+                "check the host attachment with the UAC",
+            ))
+        }
         Some(Cmd::Init {
             prefix,
             database,

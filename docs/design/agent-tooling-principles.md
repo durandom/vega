@@ -116,6 +116,13 @@ Extensions are **additive plus annotation**:
   perform the journaled rekey; do not run Dolt push/pull. `VEGA_BD_MANUAL=1` bypasses the guard.
   Unregistered directories, resolver failures and other commands pass the sync guard.
   See [beads-sync.md](beads-sync.md) and [project-identity.md](project-identity.md).
+- With the [staged central client](beads-central.md#staged-client), the bd shim preserves
+  actor selection and delegates to `vega bd run`. The host pins the binary, endpoint and
+  attachment. Conflicting database, global, server and profiling flags and storage commands
+  fail before credential lookup. The plugin buffers project output for literal credential
+  redaction, so bd sees pipes and may omit color. It returns bd's exit code on completion
+  and fails closed on a guard error or the 30-second deadline. The shim exits 126 if it
+  cannot start `vega-bd`. Sync hints are suppressed.
 - Documented deviation: the `bd` shim wraps IDs in human-readable issue output with OSC 8 links on
   a TTY. JSON and redirected stdout remain byte-identical.
 - Documented deviation: the `git` shim may fail `git push` (exit 1) in agent sessions when the repo has a

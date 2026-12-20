@@ -23,6 +23,31 @@ pub fn resolve(value: Option<&str>, config: Option<&Path>, file: &str) -> Option
         .map(str::to_string)
 }
 
+/// The host opts in by installing this file. Even a broken symlink or an
+/// unreadable configuration must route through the client and fail closed.
+pub fn central_bd_path() -> Option<std::path::PathBuf> {
+    let path = crate::platform::config_home()?.join("vega/bd-central.toml");
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(path),
+    }
+}
+
+/// All interactive and background Beads consumers share this dispatch.
+/// Only the plugin sees credentials. Keep replication's bd path untouched.
+pub fn bd_command(legacy: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    if central_bd_path().is_some() {
+        return central_bd_command();
+    }
+    std::process::Command::new(legacy)
+}
+
+pub fn central_bd_command() -> std::process::Command {
+    let mut command = std::process::Command::new("vega-bd");
+    command.args(["run", "--require-central", "--"]);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

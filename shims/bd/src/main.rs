@@ -67,6 +67,17 @@ fn main() -> ExitCode {
         // Edition 2021: set_var is safe; nothing else runs threads here.
         env::set_var("BEADS_ACTOR", actor(&host, top.as_deref()));
     }
+    if vega_herdr::service_config::central_bd_path().is_some() {
+        let client = vega_herdr::service_config::central_bd_command;
+        if links::enabled(&args) {
+            if let Some(code) = links::run(client()) {
+                return code;
+            }
+        }
+        let error = client().args(env::args_os().skip(1)).exec();
+        eprintln!("bd shim: cannot start vega bd run: {error}");
+        return ExitCode::from(126);
+    }
     let group = if route {
         match vega_bd_sync::group::coordination(&cwd) {
             Ok(p) => p,
@@ -114,7 +125,9 @@ fn main() -> ExitCode {
         eprintln!("{line}");
     }
     if links::enabled(&args) {
-        if let Some(code) = links::run(&me) {
+        if let Some(code) = vega_shim::resolve_real("bd", Some("BD_REAL"), Some(&me))
+            .and_then(|real| links::run(Command::new(real)))
+        {
             return code;
         }
     }

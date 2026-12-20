@@ -15,6 +15,7 @@
 
 pub mod adopt;
 pub mod bd;
+pub mod central;
 pub mod cutover;
 pub mod doctor;
 pub mod git;

@@ -814,8 +814,8 @@ test('answer and dismiss use argv and the recorded project cwd; inputs never aut
   assert.equal(call[1],'vega');assert.equal(JSON.stringify(call[2]),JSON.stringify(['uac','answer','b-1',answer]));
   assert.equal(call[3].cwd,'/repo with spaces');
   h.mod.act(r,d,true,h.cx);await new Promise(r=>setImmediate(r));
-  const dismiss=h.calls.filter(c=>c[0]==='exec')[1];assert.equal(dismiss[1],'bd');
-  assert.equal(JSON.stringify(dismiss[2]),JSON.stringify(['close','b-1','--reason',answer]));
+  const dismiss=h.calls.filter(c=>c[0]==='exec')[1];assert.equal(dismiss[1],'vega');
+  assert.equal(JSON.stringify(dismiss[2]),JSON.stringify(['bd','run','--','close','b-1','--reason',answer]));
   h.api.exec=async()=>({code:1,stdout:'failure'});h.mod.act(r,d,false,h.cx);await new Promise(r=>setImmediate(r));
   assert.equal(h.mod.results.get('project-a/b-1'),'failure');
 });
@@ -2727,14 +2727,14 @@ test('context and overview read beads in the registry checkout, not the drifted 
   const h=load('vega');h.state.set('vega.badges',[{...row(),checkout:'/repo'}]);
   h.mod.ctx={project:'project-a',uac,term:uac,kind:''};
   await h.mod.readContext(h.cx);
-  const bd=h.calls.find(c=>c[0]==='exec'&&c[1]==='bd');assert.equal(bd[3].cwd,'/repo');
+  const bd=h.calls.find(c=>c[0]==='exec'&&c[1]==='vega' && c[2].slice(0,3).join(' ')==='bd run --');assert.equal(bd[3].cwd,'/repo');
   h.state.set('vega.badges',[]);h.calls.length=0;await h.mod.readContext(h.cx);
-  assert.equal(h.calls.find(c=>c[0]==='exec'&&c[1]==='bd')[3].cwd,'/other/repo','without a badge row the terminal cwd remains');
+  assert.equal(h.calls.find(c=>c[0]==='exec'&&c[1]==='vega' && c[2].slice(0,3).join(' ')==='bd run --')[3].cwd,'/other/repo','without a badge row the terminal cwd remains');
   const s=load('vega-sidebar');s.api.terminals=()=>[uac];s.setProps({uac:'t6p',projectConfig:'project-a'});
   s.state.set('vega.badges',[{...row(),checkout:'/repo'}]);
   await s.mod.readOverview(s.cx);
   for(const c of s.calls.filter(c=>c[0]==='exec'))assert.equal(c[3].cwd,'/repo');
-  assert(s.calls.some(c=>c[0]==='exec'&&c[1]==='bd'));
+  assert(s.calls.some(c=>c[0]==='exec'&&c[1]==='vega' && c[2].slice(0,3).join(' ')==='bd run --'));
 });
 
 test('done is blue and kept by the Active filter only while unread (turn past herdr.seen), like the tab bar',()=>{
@@ -3366,10 +3366,10 @@ function loadBeadLink({prefixes = {}, databases = {}, projects = [], badges = []
   };
   h.api.exec = async (command, args, options) => {
     h.calls.push(['exec', command, args, options]);
-    if (command === 'vega' && args[0] === 'bd') return {code: 0, stdout: JSON.stringify({projects})};
-    if (command === 'bd') return bd(args, options.on, options.cwd);
-    if (command === 'python3' && args[4] === 'bd') {
-      return {code: 0, stdout: JSON.stringify(bd(args.slice(5), args[2], args[3]))};
+    if (command === 'vega' && args[0] === 'bd' && args[1] === 'status') return {code: 0, stdout: JSON.stringify({projects})};
+    if (command === 'vega' && args.slice(0,3).join(' ') === 'bd run --') return bd(args.slice(3), options.on, options.cwd);
+    if (command === 'python3' && args.slice(4,8).join(' ') === 'vega bd run --') {
+      return {code: 0, stdout: JSON.stringify(bd(args.slice(8), args[2], args[3]))};
     }
     return {code: 0, stdout: '{}'};
   };
@@ -3496,8 +3496,8 @@ test('bead links open the remote Board with the worktree bead expanded and highl
   h.setProps({...overlay.props, overlay: 'window'});
   h.mod.init({}, h.cx);
   await h.flush();
-  const show = h.calls.find(([kind, command, args]) => kind === 'exec' && command === 'python3' && args[5] === 'show');
-  assert.deepEqual(Array.from(show[2].slice(2)), ['ganymede', '/a worktree', 'bd', 'show', linkedReady.id, '--readonly', '--json']);
+  const show = h.calls.find(([kind, command, args]) => kind === 'exec' && command === 'python3' && args[8] === 'show');
+  assert.deepEqual(Array.from(show[2].slice(2)), ['ganymede', '/a worktree', 'vega', 'bd', 'run', '--', 'show', linkedReady.id, '--readonly', '--json']);
   const view = h.render();
   assert(withId(view, 'project-body-board'));
   assert(texts(view).includes('LINKED'));
@@ -4037,7 +4037,7 @@ test('read model switch keeps data timers process free and renews one lease per 
     } else {
       assert(processes.some(c=>c[1]==='python3'));
       assert(processes.some(c=>c[1]==='vega' && c[2][0]==='capacity'));
-      assert(processes.some(c=>c[1]==='bd'));
+      assert(processes.some(c=>c[1]==='vega' && c[2].slice(0,3).join(' ')==='bd run --'));
     }
   }
 });
@@ -4067,7 +4067,7 @@ test('read model Overview uses cached asks, CI, capacity and beads without tab t
       assert.equal(h.mod.asks,'vegad not running');
     } else {
       assert.equal(processes.length,5);
-      assert(processes.some(c=>c[1]==='bd'));
+      assert(processes.some(c=>c[1]==='vega' && c[2].slice(0,3).join(' ')==='bd run --'));
     }
   }
 });
