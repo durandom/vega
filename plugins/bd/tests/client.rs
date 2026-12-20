@@ -8,7 +8,7 @@ host = "sql.example"
 port = 3306
 user = "client"
 tls = true
-bd = "/bin/false"
+bd = "/usr/bin/false"
 [projects."example.org/team/project"]
 database = "CENTRAL"
 prefix = "test"
@@ -128,7 +128,7 @@ fn central_status_reports_stale_registrations_without_guessing_health() {
     let record = serde_json::json!({"schema": 2, "project":key, "common_dir":common, "value": {
         "key":key, "common":common, "dir":root.join("old"),
         "database":"CENTRAL", "remote":"legacy", "data":root.join("old/.beads/dolt"),
-        "bd":"/bin/false", "since":1
+        "bd":"/usr/bin/false", "since":1
     }});
     fs::write(
         records.join(format!("{}.json", encode(common.to_str().unwrap()))),
