@@ -243,6 +243,30 @@ fn bead_links_are_for_tty_stdout_and_skip_json() {
 }
 
 #[test]
+#[cfg(unix)]
+fn central_terminal_links_wrap_plugin_output_and_preserve_exit_code() {
+    let f = Fixture::new();
+    let config = f._tmp.path().join("config");
+    fs::create_dir_all(config.join("vega")).unwrap();
+    fs::write(config.join("vega/bd-central.toml"), "").unwrap();
+    script(
+        &f.real.with_file_name("vega-bd"),
+        r#"[ "$*" = "run --require-central -- list" ] || exit 1
+           [ -t 1 ] || exit 2
+           echo web-app-0h4c.107
+           exit 24"#,
+    );
+    let mut cmd = f.command();
+    cmd.env("XDG_CONFIG_HOME", config).arg("list");
+    let (out, tty) = terminal_output(cmd);
+    assert_eq!(out.status.code(), Some(24));
+    assert_eq!(
+        tty,
+        "\x1b]8;;vega-bead:web-app-0h4c.107\x1b\\web-app-0h4c.107\x1b]8;;\x1b\\\n"
+    );
+}
+
+#[test]
 fn terminal_link_relay_preserves_signal_termination() {
     let f = Fixture::new();
     script(&f.real, "kill -TERM $$");

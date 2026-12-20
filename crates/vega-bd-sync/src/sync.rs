@@ -136,7 +136,10 @@ pub fn project_cycle(now: i64, p: &Project, ops: &mut dyn Ops) -> Vec<Event> {
     let mut events = Vec::new();
     // An opt-in host must never transfer from a stale local registration.
     if vega_herdr::service_config::central_bd_path().is_some() {
-        return events;
+        return vec![Event::Log(format!(
+            "bd sync: {} skipped replication because bd-central.toml is present",
+            p.key
+        ))];
     }
     let _guard = match store::try_lock_project(&p.key, &p.common) {
         Ok(Some(guard)) => guard,
@@ -1032,6 +1035,30 @@ echo '{"rows":[{"status":"0","message":"ok"}]}'
             let project_file = store::project_path(&p.key, &p.common).unwrap();
             let state_bytes = std::fs::read(&state_file).unwrap();
             let project_bytes = std::fs::read(&project_file).unwrap();
+            if mode == "central" {
+                let config = root.join("config/vega/bd-central.toml");
+                fs::create_dir_all(config.parent().unwrap()).unwrap();
+                let mut ops = Fake {
+                    ahead: 1,
+                    write: 42,
+                    ..Fake::default()
+                };
+                for content in ["tls = true", "[broken"] {
+                    fs::write(&config, content).unwrap();
+                    let events = cycle(1000, &mut ops);
+                    assert!(matches!(events.as_slice(), [Event::Log(message)]
+                        if message.contains("skipped replication") && message.contains("bd-central.toml")));
+                    assert!(ops.calls.is_empty());
+                    assert_eq!(fs::read(&state_file).unwrap(), state_bytes);
+                    assert_eq!(fs::read(&project_file).unwrap(), project_bytes);
+                }
+                // The same pending registration really was due for both operations.
+                fs::remove_file(config).unwrap();
+                cycle(1000, &mut ops);
+                assert!(ops.calls.contains(&"pull") && ops.calls.contains(&"push"));
+                fs::write(root.join("returned"), "cycle returned without exiting").unwrap();
+                return;
+            }
             if mode == "config" {
                 std::fs::write(p.common.join("config"), "[broken configuration").unwrap();
             } else {
@@ -1078,12 +1105,13 @@ echo '{"rows":[{"status":"0","message":"ok"}]}'
             std::fs::write(root.join("returned"), "cycle returned without exiting").unwrap();
             return;
         }
-        for mode in ["config", "changed"] {
+        for mode in ["config", "changed", "central"] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "sync::tests::cycle_skips_failed_or_changed_provisioned_locations_without_saving", "--nocapture"])
                 .env(MODE, mode).env("HOME", &root).env("XDG_STATE_HOME", root.join("state"))
+                .env("XDG_CONFIG_HOME", root.join("config"))
                 .env("VEGA_POST_HOST", "fixture").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
                 .output().unwrap();
             assert!(

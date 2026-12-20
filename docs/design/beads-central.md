@@ -138,7 +138,11 @@ the metadata and the explicit host grant for `beads-sql-<short-hostname>`, then 
 the credential to bd. Missing attachment, invalid TLS settings or denied access stop
 the call. See [shim exceptions](agent-tooling-principles.md#p2-extend-known-clis-do-not-replace-them).
 
-The plugin requests 3 s pool read/write timeouts and caps project commands at 30 s.
+The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
+plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
+tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
+The plugin caps project commands at 30 s. Each skipped replication cycle logs the
+presence of the central file, even if malformed.
 It writes two unlabeled counters to `$XDG_STATE_HOME/vega/bd/client.prom`
 (default state root `~/.local/state`). `vega_bd_client_attempts_total` counts launched
 project commands. `vega_bd_client_connection_failures_total` counts timeouts and

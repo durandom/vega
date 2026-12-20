@@ -8,6 +8,8 @@ test "$BEADS_ACTOR" = build/member
 test "$BEADS_DOLT_SERVER_HOST:$BEADS_DOLT_SERVER_PORT" = sql.example:3306
 test "$BEADS_DOLT_SERVER_USER" = client
 test "$BEADS_DOLT_SERVER_TLS" = 1
+test "$BEADS_DOLT_POOL_READ_TIMEOUT" = 3s
+test "$BEADS_DOLT_POOL_WRITE_TIMEOUT" = 3s
 test -f "$BEADS_DIR/metadata.json"
 test -z "${BEADS_DOLT_SERVER_SOCKET:-}${BEADS_CREDENTIALS_FILE:-}${BD_REAL:-}"
 case "$1" in
