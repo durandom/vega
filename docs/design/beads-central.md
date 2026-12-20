@@ -1,6 +1,8 @@
 # One Beads SQL server on triton
 
-Status: [design approved](vega-bead:vega-w60ws.4.4.1), 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Status: design approved, 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
+Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
 Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
 Orrery owns the service. Vega owns the clients.
 
@@ -31,7 +33,8 @@ concurrency, real tailnet latency, container and fleet recovery remain unverifie
 
 ## Service and access
 
-Orrery agrees to the design. Hosting every project's data on a key-poor build machine
+Orrery [confirmed agreement](vega-bead:vega-w60ws.4.4) on the amended design
+(Vega Post 1964 on rhea). Hosting every project's data on a key-poor build machine
 requires isolating the service from its build users. First record a new Orrery decision amending D25.
 Preview each targeted Pulumi apply for Slayer approval, one stack and state at a time.
 Finish with a clean untargeted preview per touched stack. Never prune all images on triton.
