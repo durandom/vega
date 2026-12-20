@@ -1,8 +1,10 @@
 # One Beads SQL server on triton
 
-Status: proposed, 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
-The Slayer chose the topology. Keep [replication](beads-sync.md) running until design approval,
-the Vega UAC's go and a rehearsed cutover. Orrery owns the service. Vega owns the clients.
+Status: design approved, 2026-12-20. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
+Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
+Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
+Orrery owns the service. Vega owns the clients.
 
 Every provisioned clone uses the same tailnet SQL endpoint directly, one database per project.
 This removes 17 local servers on ganymede, transfer jobs that can outlive a vegad upgrade,
@@ -27,12 +29,13 @@ environment could read and create without init. With SELECT, INSERT, UPDATE and 
 create exited 0 but staging failed (1142) and HEAD stayed put. Adding EXECUTE in a fresh
 trial produced a commit and empty `dolt_status`. Stopping the test server made list exit 1
 with no local PID file. These tests used passwordless accounts. Password/TLS, full grants,
-concurrency, real tailnet latency, container and recovery remain unverified.
+concurrency, real tailnet latency, container and fleet recovery remain unverified.
 
 ## Service and access
 
-Orrery agrees in principle. **Slayer decision required** on how hosting every project's data
-fits triton's key-poor build role. First record a new Orrery decision amending D25.
+Orrery [confirmed agreement](vega-bead:vega-w60ws.4.4) on the amended design
+(Vega Post 1964 on rhea). Hosting every project's data on a key-poor build machine
+requires isolating the service from its build users. First record a new Orrery decision amending D25.
 Preview each targeted Pulumi apply for Slayer approval, one stack and state at a time.
 Finish with a clean untargeted preview per touched stack. Never prune all images on triton.
 
@@ -44,7 +47,18 @@ a dedicated service OS account isolated from build users, persistent local data 
 `.doltcfg` including grants and branch control. Give the service its own Tailscale sidecar
 and DNS name. Set a dedicated tag and grant in Orrery's `cloud/tailscale` for approved
 clients on TCP 3306 only, no published host port or remotesapi.
-Use tailnet encryption and test verified SQL TLS (`BEADS_DOLT_SERVER_TLS=1`) before rollout.
+**TLS choice pending Slayer decision.** Propose SQL TLS over the tailnet. Orrery would
+issue a certificate for that DNS name from a private CA and distribute the CA to client trust stores.
+Require `BEADS_DOLT_SERVER_TLS=1` for init and runtime. Block rollout until bd verifies
+the chain and hostname and rejects an unknown CA, wrong name, expiry and plaintext.
+Tailnet-only transport requires an explicit decision. Never downgrade automatically.
+
+On triton's 32 threads and 124 GiB, start with two logical CPUs reserved for Dolt
+(exclude competing CI and AI workloads from those CPUs), `CPUWeight=500`,
+`MemoryMin=4G`, `MemoryHigh=8G` and `OOMScoreAdjust=-500` in the Quadlet service.
+Orrery must enforce reservations and OOM protection through the host parent units
+where rootless permissions require it. Check the actual server process and
+[cgroup limits](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
 
 Render and test one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
 only on assigned databases. Test denial of cross-project access, administrative procedures
@@ -76,18 +90,43 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
   a connection deadline (target 3 s), no cache, queue, autostart or local fallback.
   Check uncertain writes after reconnecting before retrying. Keep relay work independent.
   Spellkave previously saw 2–6 s per command. Measure p50/p95 for ready, show and writes
-  from each host and get UAC acceptance before switching.
+  from each host both idle and during a representative triton CI job. Record load and
+  get UAC acceptance of the loaded p95 before switching.
 
-## Recovery and cutover
+## Backup and restore
 
-Orrery takes hourly consistent volume snapshots on triton under a write fence including
-config and grants. Titan cannot initiate tailnet connections (D27). Following D61, titan
+Orrery reports XFS on thick LVM with 34 GiB unallocated. A classic LVM snapshot consumes
+that space as blocks change. Prefer per-database [Dolt backup](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures/#dolt_backup)
+to a private local directory on a separate LV sized after inventory. On disposable Dolt
+2.7.2 on rhea, two `CALL DOLT_BACKUP('sync','local')` calls to a configured `file://`
+backup followed by restore into another database preserved both test rows and commit hashes.
+Separate calls alone give no common recovery point or server configuration.
+
+1. Hourly, pre-sync each database into an unpublished generation while online. Confirm
+   space for staging and the last good copy. Never modify a generation titan is reading.
+2. Block new writer connections and admin changes, drain existing sessions and require
+   clean working sets. Repeat sync under the fence, checking every procedure status and
+   capturing the inventory, refs, config, grants and branch control together.
+3. Bound the entire fence including drain to **10 seconds** with an independent watchdog.
+   On timeout or error reopen access, invalidate the generation, alert and wait for any
+   server-side work to finish before retrying. On success release the fence, verify staged
+   refs against the manifest and atomically publish the generation for transfer.
+
+Titan cannot initiate tailnet connections (D27). Following D61, titan
 pulls over LAN with a forced command on triton and runs restic locally. Keep the private key,
 encrypted repository and receipts on titan (off-host only). Inventory SSH keys in Orrery's
-`security/ssh-keys.json`. Ship the database inventory check, OpenObserve dashboard and
-PagerDuty alerts for missing databases or missed backups together (D31). Target one hour of
-maximum loss and four hours to restore. Keep 48 hourly and 30 daily copies. Rehearse
-isolated restore before migration and monthly thereafter.
+`security/ssh-keys.json`. From day one, show SQL health, client connection failures per
+attempt, inventory and backup age in OpenObserve. Page via PagerDuty for server down,
+elevated client failure rate, missing databases or missed backups (D31). Test all four
+before cutover. Target one hour of maximum loss and four hours to restore. Keep 48 hourly
+and 30 daily copies.
+
+Keep titan's Dolt container definition as a documented cold standby, disabled and fenced.
+Before migration and monthly thereafter, restore a restic copy there into isolated storage
+using the compatible pinned server image. Verify refs, grants, branch controls and bd reads
+without exposing production routes. Record recovery time and stop the drill instance.
+
+## Cutover and rollback
 
 1. Inventory titan and every clone including unregistered, stopped and offline copies on
    ganymede, proteus, rhea and other hosts. Map common dirs, database names, prefixes,
@@ -106,5 +145,5 @@ isolated restore before migration and monthly thereafter.
 4. Before reopening, any failed check means fence triton and restore the old fleet and
    titan from the saved state. After reopening, freeze again and reconcile all new central
    changes into the rollback copies before restoring replication. Stay frozen on differences.
-   Keep titan's old service fenced for 30 days, then retire its Beads routes and CREATE
-   account under Orrery's amended plan after restore sign-off. Keep the backup destination.
+   After 30 days and restore sign-off retire only titan's legacy Beads routes and CREATE
+   account. Retain the cold standby definition, restore runbook and backup destination.
