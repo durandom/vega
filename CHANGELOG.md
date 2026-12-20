@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 352 · 2026-12-20
+
+- feature: `vega bd status` keeps showing other projects if a local server
+  file is unavailable. An `unknown` doctor finding means the check could
+  not finish. Retry once the files are available locally.
+
 ## 351 · 2026-12-20
 
 - feature: Beads pushes can now use the full 20-minute deadline. Keep

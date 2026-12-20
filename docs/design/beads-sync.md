@@ -345,6 +345,18 @@ restored`. Then, and on a push failure other than the two above:
 `vega uac status` prints the same table as `beads_sync`. Counts are vegad's last ones. Both also
 show vegad's git sync of the same projects ([git-sync.md](git-sync.md)).
 
+Plain `vega bd status` starts a local doctor check as it prints each clone's
+row. The checks overlap and each has a 500 ms budget from launch. The CLI
+collects findings in project order without joining a blocked worker. The
+budget includes metadata, path resolution, file reads and the PID check.
+A timeout or an unavailable worker produces an `unknown` doctor finding.
+
+Doctor skips missing `dolt-server-config.yaml` and `dolt-server.pid` files.
+It reports `unknown` for unreadable files and skips opening nonregular files
+and macOS placeholders marked [`SF_DATALESS`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stat.h#L481).
+Download the file locally and retry. A doctor finding leaves the recorded
+sync state intact. `vega bd status --json` skips doctor entirely.
+
 ## Child IDs across writer clones
 
 `bd create --parent` uses a local sequential counter. bd 1.4.0 still has this limitation

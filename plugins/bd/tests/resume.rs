@@ -265,3 +265,70 @@ fn status_names_unconfigured_provisioning_without_changing_recorded_remotes() {
     .unwrap();
     assert!(run().contains("provisioning remote: http://dolt.example:8080"));
 }
+
+#[cfg(unix)]
+#[test]
+fn status_reports_an_unavailable_doctor_file_and_keeps_later_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    for name in ["brainz", "later"] {
+        let dir = home.join(name);
+        std::fs::create_dir_all(dir.join(".beads")).unwrap();
+        git(&dir, &["init", "-q"]);
+        let key = format!("github.com/team/{name}");
+        git(
+            &dir,
+            &["remote", "add", "origin", &format!("https://{key}.git")],
+        );
+        register(&home, &key, &dir, &name.to_uppercase());
+    }
+    // An open for reading never completes without a writer.
+    let config = home.join("brainz/.beads/dolt-server-config.yaml");
+    assert!(Command::new("mkfifo")
+        .arg(&config)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(
+        home.join("later/.beads/dolt-server-config.yaml"),
+        format!("cfg_dir: {}\n", home.join("other").display()),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vega-bd"));
+        cmd.args(args)
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("VEGA_POST_HOST", "testhost");
+        let output = vega_herdr::output_within(&mut cmd, std::time::Duration::from_secs(5))
+            .unwrap()
+            .expect("status must finish while the FIFO has no writer");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_str(&run(&["status", "--json"])).unwrap();
+    assert_eq!(json["projects"][0]["state"], "pending");
+    assert_eq!(json["projects"].as_array().unwrap().len(), 2);
+    let text = run(&["status"]);
+    assert!(
+        text.contains("projects[2]") && text.contains("git[2]"),
+        "{text}"
+    );
+    assert!(text.contains("BRAINZ,-,-,never,pending"), "{text}");
+    assert!(text.contains("doctor[2]"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("github.com/team/brainz,")
+                && line.contains("unknown")
+                && line.contains("dolt-server-config.yaml")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("github.com/team/later,")
+                && line.contains("foreign server config")),
+        "{text}"
+    );
+}

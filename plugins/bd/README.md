@@ -30,6 +30,14 @@ missing configuration returns `remote_unconfigured`. Creating a missing database
 also requires `VEGA_BD_SQL` or `vega/bd.sql` under that config directory
 (`host:port`); missing configuration returns `sql_unconfigured` before SQL or
 credential access. Environment overrides win; there is no automatic estate remote.
+
+## Local checks
+
+Plain `vega bd status` checks each clone's server configuration and PID file.
+If a file is unavailable, including an undownloaded iCloud file, or the check
+times out, the `doctor` table reports `unknown` for the project. Its sync
+state stays visible. Retry once the files are available locally.
+
 ## Overview JSON (schema 1)
 
 `vega bd status --json [--project <project-id>]` (or `vega bd --json`) emits

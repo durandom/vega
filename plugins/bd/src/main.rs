@@ -64,9 +64,7 @@ enum Cmd {
         adopt: bool,
     },
     /// Sync state of every provisioned project on this host, local checks, and git sync
-    #[command(
-        after_help = "Tables: projects (beads sync), problems, doctor, git (vegad's fetch and fast-forward of the default branch per repo), git_problems, worktrees_behind.\n\nExamples:\n  vega bd status"
-    )]
+    #[command(after_help = include_str!("../help/status.md"))]
     Status {
         /// Filter by normalized project ID
         #[arg(long)]
@@ -952,7 +950,7 @@ fn status() -> Result<(), Failure> {
         println!("projects[{}]{{{}}}:", projects.len(), store::COLUMNS);
     }
     let mut problems = Vec::new();
-    let mut findings = Vec::new();
+    let mut checks = Vec::new();
     for p in &projects {
         let s = store::state(&p.key, &p.common);
         let (cells, problem) = store::row(p, &s, now);
@@ -964,7 +962,7 @@ fn status() -> Result<(), Failure> {
             problems.push((p.key.clone(), m));
         }
         if let Some(b) = p.beads_dir() {
-            findings.extend(doctor::check(b).into_iter().map(|f| (p.key.clone(), f)));
+            checks.push((&p.key, doctor::Check::start(b)));
         }
     }
     if !problems.is_empty() {
@@ -972,6 +970,10 @@ fn status() -> Result<(), Failure> {
         for (k, m) in &problems {
             println!("  {},{}", cell(k), cell(m));
         }
+    }
+    let mut findings = Vec::new();
+    for (key, check) in checks {
+        findings.extend(check.finish().into_iter().map(|f| (key, f)));
     }
     if !findings.is_empty() {
         println!("doctor[{}]{{project,finding}}:", findings.len());
