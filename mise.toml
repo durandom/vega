@@ -33,6 +33,7 @@ run = [
   "cargo nextest run --workspace --status-level fail --final-status-level slow",
   "python3 scripts/cli-contracts.py",
   "python3 scripts/cli-contracts.test.py",
+  "python3 scripts/beads_manifest.test.py",
   "cd vscode && node --test",
   "sh githooks/wt-guard.test.sh",
   "sh shims/activate.test.sh",
