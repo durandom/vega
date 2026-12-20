@@ -121,7 +121,8 @@ Extensions are **additive plus annotation**:
   attachment. Conflicting database, global, server and profiling flags and storage commands
   fail before credential lookup. The plugin buffers project output for literal credential
   redaction, so bd sees pipes and may omit color. It returns bd's exit code on completion
-  and fails closed on a guard error or the 30-second deadline. Sync hints are suppressed.
+  and fails closed on a guard error or the 30-second deadline. The shim exits 126 if it
+  cannot start `vega-bd`. Sync hints are suppressed.
 - Documented deviation: the `bd` shim wraps IDs in human-readable issue output with OSC 8 links on
   a TTY. JSON and redirected stdout remain byte-identical.
 - Documented deviation: the `git` shim may fail `git push` (exit 1) in agent sessions when the repo has a

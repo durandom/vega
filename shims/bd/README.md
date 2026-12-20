@@ -28,6 +28,7 @@ the shim keeps actor selection and links, skips sync hints and runs
 `BD_REAL`, `BEADS_DIR` and `VEGA_BD_MANUAL` cannot override them. The plugin
 rejects conflicting flags and storage commands, buffers output for credential
 redaction and limits project commands to 30 seconds. A failed check stops the call.
+If the shim cannot start `vega-bd`, it exits 126.
 Use `vega bd run -- …` outside agent sessions.
 
 ## Default replication

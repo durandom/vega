@@ -30,4 +30,17 @@ fn central_dispatch_keeps_the_member_actor_and_never_uses_the_legacy_override() 
     assert_eq!(output.status.code(), Some(23));
     assert!(String::from_utf8_lossy(&output.stdout)
         .ends_with("/member run --require-central -- -C member show unit --json\n"));
+    std::fs::remove_file(plugin).unwrap();
+    let missing = Command::new(env!("CARGO_BIN_EXE_bd"))
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", root)
+        .env("BEADS_ACTOR", "test/member")
+        .env("BD_REAL", "/bin/true")
+        .current_dir(root)
+        .arg("ready")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(126));
+    assert!(missing.stdout.is_empty());
 }
