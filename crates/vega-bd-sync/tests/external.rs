@@ -10,3 +10,13 @@ fn external_server() {
         .unwrap();
     assert!(result.success(), "external bd probe: {result}");
 }
+
+#[test]
+#[ignore = "requires Dolt 2.7.2 and Python 3.9+"]
+fn cutover_rehearsal() {
+    let result = std::process::Command::new("python3")
+        .args(["-I", "../../scripts/beads_rehearsal.py"])
+        .status()
+        .unwrap();
+    assert!(result.success(), "disposable cutover rehearsal: {result}");
+}

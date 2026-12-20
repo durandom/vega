@@ -29,7 +29,7 @@ environment. Stopping the test server made list exit 1 with no local PID file.
 
 ### Direct access probe
 
-Run `cargo test --workspace --test external -- --ignored --nocapture` on Linux with
+Run `cargo test -p vega-bd-sync --test external external_server -- --ignored --nocapture` on Linux with
 bd 1.3.4, Dolt 2.7.2, Python 3.9+ and OpenSSL 3. The [probe](../../crates/vega-bd-sync/tests/external.py)
 uses temporary Git repos and loopback servers. The normal check skips this installed-tool test.
 Verified on rhea with separate passworded users and a temporary private CA:
@@ -204,6 +204,8 @@ using the compatible pinned server image. Verify refs, grants, branch controls a
 without exposing production routes. Record recovery time and stop the drill instance.
 
 ## Cutover and rollback
+
+Use the [cutover runbook and disposable rehearsal](beads-cutover.md) to verify each handoff.
 
 1. Inventory titan and every clone including unregistered, stopped and offline copies on
    ganymede, proteus, rhea and other hosts. Map common dirs, database names, prefixes,
