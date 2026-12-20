@@ -24,12 +24,30 @@ bd's local shared layout. `--server-tls` lasts only through init. Password looku
 The [epic notes](vega-bead:vega-w60ws.4.4) record the rhea trials and Orrery's reply.
 In temporary Git repos against disposable loopback Dolt 2.7.2, two inits shared
 a project ID and saw the same issue, but the second committed metadata changes including
-`clone_id`. A third checkout with only matching server metadata and explicit endpoint
-environment could read and create without init. With SELECT, INSERT, UPDATE and DELETE,
-create exited 0 but staging failed (1142) and HEAD stayed put. Adding EXECUTE in a fresh
-trial produced a commit and empty `dolt_status`. Stopping the test server made list exit 1
-with no local PID file. These tests used passwordless accounts. Password/TLS, full grants,
-concurrency, real tailnet latency, container and fleet recovery remain unverified.
+`clone_id`. Attach subsequent checkouts with matching metadata and explicit endpoint
+environment. Stopping the test server made list exit 1 with no local PID file.
+
+### Direct access probe
+
+Run `cargo test --workspace --test external -- --ignored --nocapture` on Linux with
+bd 1.3.4, Dolt 2.7.2, Python 3.9+ and OpenSSL 3. The [probe](../../crates/vega-bd-sync/tests/external.py)
+uses temporary Git repos and loopback servers. The normal check skips this installed-tool test.
+Verified on rhea with separate passworded users and a temporary private CA:
+
+- Init and list rejected wrong passwords, an unknown CA, a mismatched IP in the certificate,
+  expiry and plaintext servers. The server also rejected a plaintext client. An unavailable
+  port and mismatched project ID failed without starting a local server.
+- After privileged provisioning, SELECT, INSERT, UPDATE, DELETE and EXECUTE on the assigned
+  database sufficed for ready, show, create, claim and append. Cross-database reads and
+  CREATE TABLE failed. Removing any one DML grant broke create. **Without EXECUTE, create
+  exited 0** with a post-transaction warning. The issue was visible but absent from HEAD.
+  Verify a committed canary write and clean `dolt_status` before admitting each account.
+- In paired writes one claim won and both appended notes survived. Concurrent child creation
+  produced either distinct IDs or an explicit duplicate error for one writer. Inspect the
+  committed children before retrying. The probe checks titles, parent edges and working sets.
+
+These are sampled races. Fleet DNS certificates, administrative procedure restrictions,
+tailnet latency, the container and fleet recovery still need canary checks.
 
 ## Service and access
 
