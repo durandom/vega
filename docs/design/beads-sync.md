@@ -283,6 +283,15 @@ write. A busy clone is checked again on a later tick.
   `BEADS_CLI_TRANSFER_TIMEOUT` to 1200 s for bd's CLI transfers and
   `BEADS_FSCK_TIMEOUT` to 15 minutes. Explicit environment overrides win
   within vegad's outer deadlines.
+- **In-place upgrades.** An exec keeps the child processes and discards the
+  threads enforcing their deadlines. Before [replacing itself](vegad.md#lifecycle-vega-lhc54),
+  vegad pauses new transfers and cancels its own pull, server discovery and SQL
+  push commands. Each worker signals its isolated process group and direct
+  client, then reaps the client. A descendant holding a pipe open also keeps
+  the transfer under cancellation control. Vegad does not scan for running
+  Dolt servers. Cancellation is a transient error. The next sync checks the
+  remote before pushing again. A client exit alone cannot confirm whether
+  the remote accepted the push.
 
 ## Conflicts
 

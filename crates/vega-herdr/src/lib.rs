@@ -198,12 +198,37 @@ pub fn output_within(cmd: &mut Command, timeout: Duration) -> std::io::Result<Op
     output_with_stdin_within(cmd, timeout, Stdio::null())
 }
 
+/// Like [`output_within`], with an explicit cancellation request for workers
+/// whose owner is about to exec. On cancellation the worker kills the group
+/// and waits for the direct child before reporting `Interrupted`.
+pub fn output_within_cancellable(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<Option<Output>> {
+    run_output(cmd, timeout, Stdio::null(), Some(cancel))
+}
+
 /// The bounded runner with an explicit input source (for one-shot RPC calls).
 pub(crate) fn output_with_stdin_within(
     cmd: &mut Command,
     timeout: Duration,
     stdin: Stdio,
 ) -> std::io::Result<Option<Output>> {
+    run_output(cmd, timeout, stdin, None)
+}
+
+fn run_output(
+    cmd: &mut Command,
+    timeout: Duration,
+    stdin: Stdio,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<Option<Output>> {
+    const POLL: Duration = Duration::from_millis(20);
+    let cancelled = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+    if cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
     let start = Instant::now();
     platform::isolate(cmd);
     let mut child = cmd
@@ -220,41 +245,49 @@ pub(crate) fn output_with_stdin_within(
     };
     let drain = |r: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
-        thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 let _ = r.read_to_end(&mut buf);
             }
             let _ = tx.send(buf);
         });
-        rx
+        (rx, reader)
     };
-    let out = drain(
+    let (out, reading_out) = drain(
         child
             .stdout
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
-    let err = drain(
+    let (err, reading_err) = drain(
         child
             .stderr
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(e) => {
-                kill_and_reap(child);
-                return Err(e);
+        if cancelled() {
+            return cancel_output(child);
+        }
+        // A descendant can retain a pipe after the client exits. While
+        // cancellation is possible keep the leader's PID reserved until
+        // both readers are done, so we never signal a recycled group ID.
+        if cancel.is_none() || (reading_out.is_finished() && reading_err.is_finished()) {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(e) => {
+                    kill_and_reap(child);
+                    return Err(e);
+                }
             }
         }
         if start.elapsed() >= timeout {
             kill_and_reap(child);
             return Ok(None);
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(POLL);
     };
     let receive = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
         rx.recv_timeout(timeout.saturating_sub(start.elapsed()))
@@ -271,6 +304,15 @@ pub(crate) fn output_with_stdin_within(
             Ok(None)
         }
     }
+}
+
+fn cancel_output(mut child: std::process::Child) -> std::io::Result<Option<Output>> {
+    platform::kill_tree(&mut child);
+    // Also target the direct client if it left the original group. Only the
+    // worker waits here. A self-exec would discard a detached waiter.
+    let _ = child.kill();
+    child.wait()?;
+    Err(std::io::ErrorKind::Interrupted.into())
 }
 
 /// End the isolated command, including descendants retaining its pipes, and

@@ -11,8 +11,11 @@ through each clone's server with `dolt sql` and `CALL DOLT_PUSH`. Keep
 `dolt` beside the registered `bd` binary or on vegad's PATH. The local
 server account must be passwordless. Transient push failures, including a
 missing `dolt`, delay further pushes for one to five minutes while periodic
-pulls continue. After resolving a stop,
-run `vega bd resume --project <location>`. A busy clone returns `sync_busy`
+pulls continue. An in-place upgrade cancels active Beads transfers.
+Vegad retries automatically.
+
+After resolving a stop, run `vega bd resume --project <location>`.
+A busy clone returns `sync_busy`
 (exit 1) immediately and keeps its current state. Retry after the sync or
 registration finishes.
 

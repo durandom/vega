@@ -58,7 +58,10 @@ four workers. Each clone has at most one sync queued or running. Vegad
 pushes through the clone's Dolt server using `dolt sql` and reports each
 completion independently, so a stalled push leaves other workers free.
 Transient push failures delay that clone's next push for one to five
-minutes. Its periodic pulls continue.
+minutes. Its periodic pulls continue. Before an in-place upgrade, vegad
+cancels its own Beads transfers while their deadline threads still exist.
+If cleanup takes longer than one second, vegad retries the upgrade on a
+later quiet tick.
 
 For [live Claude theme changes](../../docs/design/theme.md#vegad), vegad
 relies on Claude Code 2.1.323 or later to merge the theme into current settings.

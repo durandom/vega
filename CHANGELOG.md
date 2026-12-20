@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 353 · 2026-12-20
+
+- feature: Before an in-place upgrade, vegad now cancels its running
+  Beads transfers. Sync retries automatically. This protection starts
+  with upgrades initiated by the updated daemon.
+
 ## 352 · 2026-12-20
 
 - feature: `vega bd status` keeps showing other projects if a local server

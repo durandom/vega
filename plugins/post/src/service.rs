@@ -417,7 +417,7 @@ impl Upgrade {
         upgrade
     }
 
-    fn at(exe: PathBuf, settle: Duration) -> Self {
+    pub(super) fn at(exe: PathBuf, settle: Duration) -> Self {
         let running = exe_id(&exe);
         Upgrade {
             image: exe.clone(),

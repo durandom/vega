@@ -1738,6 +1738,12 @@ fn upgrade_if_due(
     if !upgrade.due() || !quiet {
         return;
     }
+    // exec preserves the children but destroys their deadline threads.
+    // A worker still cancelling defers this upgrade until the next quiet
+    // tick. Don't mark the replacement as failed or leave a stale handoff.
+    let Some(_transfers) = vega_bd_sync::bd::pause_for_exec(Duration::from_secs(1)) else {
+        return;
+    };
     let state =
         serde_json::json!({"delivery": d.export(), "supervisor": sup.export(), "mail": mail});
     match service::save_handoff(state) {
