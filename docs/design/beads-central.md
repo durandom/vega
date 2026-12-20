@@ -101,9 +101,9 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
   folders, shared by worktrees. Keep PRIME and group routing. `deregister` detaches locally.
   Retire `init --adopt` and `resume` with migration guidance. Retire manual sync hints.
 - Route agents, human shells, scripts and daemon readers through the same credential lookup.
-  Keep shims agent-only. Remove vegad's `bdsync` thread, transfer code, conflict notices and
-  journal polling. Preserve the location registry and Git sync. Replace sync counts in
-  `status`, UAC and UI with endpoint, database, identity and bounded health checks.
+  Keep shims agent-only. In central mode vegad skips replication, conflict notices and
+  journal polling. Git sync keeps the location registry. UAC status and the overview use
+  the bounded SQL health report. Retain the replication code through migration.
 - Offline laptop, server or tailnet outage means no reads or writes. Fail closed with
   a connection deadline (target 3 s), no cache, queue, autostart or local fallback.
   Check uncertain writes after reconnecting before retrying. Keep relay work independent.
@@ -152,11 +152,17 @@ and a three-second cap per bd probe. The [schema 2 report](../../plugins/bd/READ
 distinguishes confirmed reads from unavailable or unchecked registrations. Replication
 keeps schema 1 until the host opts in.
 
+Drain vegad before switching. On startup and self-exec the central file suppresses
+the replication scheduler and vegad drops unsent replication mail. A running scheduler
+stops on its next tick if the file appears. For rollback restore the saved registrations
+and restart vegad under the write fence. A direct registration has no replication remote
+and cannot start a transfer. See [daemon reads](vegad.md#beads-sync).
+
 The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
 plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
 tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
-The plugin caps project commands at 30 s. Each skipped replication cycle logs the
-presence of the central file, even if malformed.
+The plugin caps ordinary project commands at 30 s. For vegad's background reads it
+budgets 3 s including setup before the daemon's outer 5 s deadline.
 It writes two unlabeled counters to `$XDG_STATE_HOME/vega/bd/client.prom`
 (default state root `~/.local/state`). `vega_bd_client_attempts_total` counts launched
 project commands. `vega_bd_client_connection_failures_total` counts timeouts and

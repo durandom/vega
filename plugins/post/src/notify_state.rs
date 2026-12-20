@@ -78,6 +78,16 @@ fn closed_bead(n: &Note, projects: &[vega_bd_sync::Project]) -> Option<bool> {
             }),
             _ => None,
         })?;
+    if !crate::bdsync::enabled() {
+        return crate::central_reads::closed(
+            format!("ask:{}", n.id),
+            &location.checkout,
+            bead,
+            Some((key, &location.common_dir)),
+        )
+        .ok()
+        .flatten();
+    }
     // Local paths only, and only while they still identify this project.
     let current =
         vega_herdr::project::resolve(&location.checkout, &vega_herdr::state::post_host()).ok()?;

@@ -1570,6 +1570,28 @@ fn calls_table(tool: &str, panes: &[(String, usize)], sessions: &[(String, usize
 /// The beads sync state of every project vegad syncs on this host
 /// (docs/design/beads-sync.md); one line when there are none.
 fn beads_report() {
+    if vega_herdr::service_config::central_bd_path().is_some() {
+        let Ok(report) = vega_bd_sync::central::report() else {
+            println!("beads_central: unavailable (check vega bd status)");
+            return;
+        };
+        println!("beads_endpoint: {}", cell(&report.endpoint));
+        println!(
+            "beads_central[{}]{{project,location,database,project_id,state}}:",
+            report.projects.len()
+        );
+        for p in report.projects {
+            println!(
+                "  {},{},{},{},{}",
+                cell(&p.project),
+                cell(&p.common_dir.display().to_string()),
+                cell(&p.database),
+                cell(p.project_id.as_deref().unwrap_or("-")),
+                cell(&p.state)
+            );
+        }
+        return;
+    }
     let now = vega_bd_sync::unix_now();
     let projects = vega_bd_sync::store::projects();
     if projects.is_empty() {
@@ -1607,6 +1629,7 @@ fn beads_report() {
 /// vegad's git sync (docs/design/git-sync.md): one row per known repo.
 fn git_report() {
     use vega_bd_sync::git;
+    let recorded = vega_herdr::service_config::central_bd_path().is_some();
     let now = vega_bd_sync::unix_now();
     let claimed = git::claimed();
     let repos = git::known_repos(claimed);
@@ -1616,7 +1639,12 @@ fn git_report() {
     println!("git_sync[{}]{{{}}}:", repos.len(), git::COLUMNS);
     let mut problems = Vec::new();
     for r in &repos {
-        let (cells, problem) = git::row(r, &git::state(&r.key, &r.common), now);
+        let state = git::state(&r.key, &r.common);
+        let (cells, problem) = if recorded {
+            git::recorded_row(r, &state, now)
+        } else {
+            git::row(r, &state, now)
+        };
         println!(
             "  {}",
             cells.iter().map(|c| cell(c)).collect::<Vec<_>>().join(",")

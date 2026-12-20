@@ -115,7 +115,11 @@ after manifest edits. Attention and sentinel ownership stay per repo.
 ### Coordination beads in member worktrees
 
 A member can keep its own Beads workspace or use the coordination project's
-database. Explicit bd database selection (including `BEADS_DIR`) takes
+database. After central SQL cutover, the client uses the member's registered
+attachment or a unique registered coordination project. It ignores inherited
+`BEADS_DIR`. Ask the UAC to fix a missing or ambiguous assignment.
+
+In default replication mode, explicit bd database selection (including `BEADS_DIR`) takes
 precedence, followed by the member's ordinary Git/worktree Beads workspace.
 For a member without one, resolve the member's canonical project ID from its
 local Git configuration. Inspect the flat group manifests of locally provisioned

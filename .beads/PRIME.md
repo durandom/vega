@@ -6,15 +6,17 @@
 
 # Storage
 
-A local Dolt server per clone (`.beads/dolt`, not in git), replicated to the `VEGA` database on
-the configured remote (for example `http://dolt.<tailnet>:8080/VEGA`). vegad pulls and pushes (`vega bd status`):
-no manual `bd dolt pull`/`push`, and git does not carry beads. A new machine runs `vega bd init`;
-never copy `.beads` between machines.
+Use `bd` in agent sessions or `vega bd run -- ready --json` in human shells.
+Check `vega bd status` before troubleshooting. Never copy `.beads` between machines
+or run `bd dolt pull` or `bd dolt push`. Git does not carry Beads.
 
-Template for projects provisioned with `vega bd init` (docs/design/beads-sync.md): a local Dolt
-server per clone, replicated to the project's database on its configured Dolt remote. vegad pulls
-every 60 s and pushes within seconds of a write: do not run `bd dolt pull` or `bd dolt push` (the
-bd shim skips them in agent sessions). `vega bd status` shows the sync state; a `stopped` project waits for the UAC to resolve a conflict.
+- **Default replication** (docs/design/beads-sync.md). Each clone has a local Dolt
+  server. vegad pulls every 60 s and pushes after writes. A new clone uses
+  `vega bd init` (database `VEGA` for this repo). A stopped project needs its UAC.
+- **Central SQL** (docs/design/beads-central.md). Only the UAC coordinates cutover.
+  On switched hosts `vega bd init` attaches an assigned database. vegad keeps Git
+  sync running and skips Beads replication. If SQL is unavailable, stop Beads work,
+  notify the UAC and check uncertain writes after reconnecting. Never fall back locally.
 
 # Rules
 

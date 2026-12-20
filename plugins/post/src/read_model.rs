@@ -503,6 +503,16 @@ impl Cache {
                     }
                 },
                 Err(error) => {
+                    // After cutover never present an older success as current SQL health.
+                    if !crate::bdsync::enabled() {
+                        match source {
+                            Source::Sync => self.sync = Value::Null,
+                            Source::Beads(project) => {
+                                self.beads.remove(project);
+                            }
+                            _ => {}
+                        }
+                    }
                     observed["error"] = json!(error);
                 }
             }

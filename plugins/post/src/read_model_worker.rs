@@ -36,10 +36,20 @@ impl Sources for LiveSources {
             }
             Source::Capacity => Ok(capacity()),
             Source::Ci => Ok(ci()),
+            Source::Sync if !crate::bdsync::enabled() => {
+                let report = vega_bd_sync::central::report()?;
+                Ok(Value::Array(report.projects.into_iter().map(|row| {
+                    let mut data = json!(row);
+                    data["mode"] = json!("central");
+                    data["endpoint"] = json!(report.endpoint);
+                    data
+                }).collect()))
+            }
             Source::Sync => Ok(json!(vega_bd_sync::store::projects().iter().map(|p| {
                 let state=vega_bd_sync::store::state(&p.key,&p.common);
                 json!({"project":p.key,"state":state.label(p),"conflict":if state.is_stopped(p) {state.stop_reason.as_deref()} else {None},"error":state.error,"head":state.head,"ahead":state.ahead,"behind":state.behind})
             }).collect::<Vec<_>>())),
+            Source::Beads(project) if !crate::bdsync::enabled() => central_summary(project),
             Source::Beads(project) => {
                 let p=vega_bd_sync::store::projects().into_iter().find(|p|p.key == *project).ok_or("project has no registered local Beads store")?;
                 // Read-only. Use the already registered binary and checkout, without
@@ -52,6 +62,47 @@ impl Sources for LiveSources {
             }
         }
     }
+}
+
+// A claimed member may use a coordination project's database. Let the
+// client choose it from the validated member checkout, never an arbitrary clone.
+fn central_summary(project: &str) -> Result<Value, String> {
+    let location = vega_herdr::state::project_uac_location(project)
+        .or_else(|| {
+            let mut matches = vega_bd_sync::store::projects()
+                .into_iter()
+                .filter(|p| p.key == project);
+            let p = matches.next()?;
+            matches
+                .next()
+                .is_none()
+                .then_some(vega_herdr::project::RepoLocation {
+                    checkout: p.dir,
+                    common_dir: p.common,
+                })
+        })
+        .ok_or("no unique local Beads checkout")?;
+    let here = vega_herdr::project::resolve(&location.checkout, &vega_herdr::state::post_host())
+        .map_err(|_| "Beads checkout unavailable")?;
+    if here.id.as_str() != project || here.location.common_dir != location.common_dir {
+        return Err("Beads checkout identity changed".into());
+    }
+    let out = vega_herdr::output_within(
+        crate::central_reads::command()
+            .args(["status", "--json", "--readonly"])
+            .current_dir(location.checkout)
+            .env("BEADS_ACTOR", "ui-read-model"),
+        Duration::from_secs(5),
+    )
+    .ok()
+    .flatten()
+    .filter(|out| out.status.success())
+    .ok_or("central bd status unavailable")?;
+    let text = vega_plugin::unwrap_bd_envelope(&String::from_utf8_lossy(&out.stdout));
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("summary").filter(|s| s.is_object()).cloned())
+        .ok_or_else(|| "central bd status returned no summary".into())
 }
 
 // Freshness metadata travels in a small heartbeat; timestamp renewals never

@@ -7,6 +7,8 @@ Status: built, 2026-10-11. Beads: vega-lhc.75, vega-lhc.76 (creating databases),
 The [approved central server design](beads-central.md#staged-client) replaces this
 replication scheme at cutover. The commands below describe the default replicated mode.
 On opted-in hosts, `vega bd init` attaches an assigned database and `status` probes SQL.
+At startup and self-exec, [vegad](vegad.md#beads-sync) skips the replication scheduler,
+journal checks and stop notices. Git sync still uses the location registry.
 
 ## Problem
 

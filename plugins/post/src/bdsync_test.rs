@@ -300,3 +300,62 @@ fn a_stalled_push_cannot_hold_up_another_clones_next_tick() {
     );
     fs::write(home.join("done"), "").unwrap();
 }
+
+#[test]
+fn central_start_and_reexec_skip_replication_and_keep_git_locations() {
+    const PHASE: &str = "VEGA_CENTRAL_EXEC_TEST";
+    let exe = std::env::current_exe().unwrap();
+    let Ok(phase) = std::env::var(PHASE) else {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let output = Command::new(&exe)
+            .args(["--exact","bdsync::worker_tests::central_start_and_reexec_skip_replication_and_keep_git_locations","--nocapture"])
+            .env_clear().env("PATH", "/usr/bin:/bin").env("HOME",&home)
+            .env("VEGA_POST_HOST","testhost").env(PHASE,"start").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(home.join("done").exists());
+        return;
+    };
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let lock = crate::service::lock(false).unwrap();
+    if phase == "start" {
+        fs::create_dir_all(home.join(".config/vega")).unwrap();
+        fs::write(home.join(".config/vega/bd-central.toml"), "[broken").unwrap();
+        let bd = home.join("bd");
+        fs::write(&bd, "#!/bin/sh\ntouch \"$HOME/transfer\"\nexit 1\n").unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o700)).unwrap();
+        register(&home, "project", &bd);
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn(tx);
+    assert!(matches!(rx.try_recv(),Ok(Event::Log(s)) if s.contains("replication off")));
+    assert!(rx.is_closed(), "a scheduler kept the channel open");
+    assert!(stopped("testhost", "demo", &home, "DEMO", "conflict").is_empty());
+    assert_eq!(vega_bd_sync::git::repos([]).len(), 1);
+    assert!(matches!(
+        push(&home, Duration::from_secs(2)),
+        Outcome::Unreachable(_)
+    ));
+    assert!(!home.join("transfer").exists());
+    let ci = ("tool ci".into(), "t2".into(), "build".into());
+    if phase != "start" {
+        assert_eq!(phase, std::process::id().to_string());
+        assert_eq!(crate::Carry::from_handoff().mail, [ci]);
+        fs::write(home.join("done"), "").unwrap();
+        return;
+    }
+    let target = home.join("replacement");
+    let mut upgrade = crate::service::Upgrade::at(target.clone(), Duration::ZERO);
+    std::os::unix::fs::symlink(exe, target).unwrap();
+    assert!(!upgrade.due());
+    std::env::set_var(PHASE, std::process::id().to_string());
+    crate::upgrade_if_due(
+        &mut upgrade,
+        &lock,
+        true,
+        &crate::Delivery::default(),
+        &crate::Supervisor::default(),
+        &[(AGENT.into(), "t1".into(), "stale".into()), ci],
+    );
+    panic!("expected replacement image");
+}

@@ -447,6 +447,11 @@ impl Transfers {
 /// Include descendants and pipe drains in the outer deadline. In particular,
 /// a CLI transfer underneath a pull can outlive vegad's seven-minute pull limit.
 fn transfer(command: &mut Command, limit: Duration) -> Result<Vec<u8>, Outcome> {
+    if vega_herdr::service_config::central_bd_path().is_some() {
+        return Err(Outcome::Unreachable(
+            "replication disabled on central client".into(),
+        ));
+    }
     if limit.is_zero() {
         return Err(Outcome::Unreachable("transfer deadline elapsed".into()));
     }

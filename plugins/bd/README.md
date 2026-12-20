@@ -32,6 +32,10 @@ set to `central`, `endpoint` and `projects`. Rows contain `project`, `common_dir
 and `state`. The project filter retains all matching clones. A successful report
 can include unhealthy rows. JSON omits Git state.
 
+`vega uac status` and the overview consume this report. The overview highlights a
+failing clone even when another checkout of the same project is healthy. vegad
+continues Git sync without running Beads transfers or checking Dolt journals.
+
 ## Default replication
 
 Keeps a project's beads (bd) database in sync across machines. Each clone runs its own local Dolt server and

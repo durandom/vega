@@ -5,6 +5,12 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 356 · 2026-12-20
+
+- feature: After central SQL cutover, vegad skips Beads replication and
+  keeps Git sync running. UAC status and the overview show SQL health.
+  Replication remains the default. Leave host settings unchanged.
+
 ## 355 · 2026-12-20
 
 - feature: After central SQL cutover, `vega bd init` attaches an assigned

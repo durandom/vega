@@ -154,6 +154,11 @@ pub fn project_cycle(now: i64, p: &Project, ops: &mut dyn Ops) -> Vec<Event> {
     let Some(p) = store::project(&p.key, &p.common) else {
         return events;
     };
+    // A leftover direct registration is never a replication source, even
+    // during rollback when the host config has already been removed.
+    if p.remote.is_empty() {
+        return events;
+    }
     let mut s = store::state(&p.key, &p.common);
     // Identity resolution spawns several git processes. An idle or stopped
     // project needs no Git or bd probes. Validate again before any work,
@@ -1052,8 +1057,15 @@ echo '{"rows":[{"status":"0","message":"ok"}]}'
                     assert_eq!(fs::read(&state_file).unwrap(), state_bytes);
                     assert_eq!(fs::read(&project_file).unwrap(), project_bytes);
                 }
-                // The same pending registration really was due for both operations.
                 fs::remove_file(config).unwrap();
+                // Rollback must restore the registry before replication can resume.
+                let mut direct = p.clone();
+                direct.remote.clear();
+                assert!(store::save_project(&direct));
+                assert!(cycle(1000, &mut ops).is_empty());
+                assert!(ops.calls.is_empty());
+                // The original registration really was due for both operations.
+                assert!(store::save_project(&p));
                 cycle(1000, &mut ops);
                 assert!(ops.calls.contains(&"pull") && ops.calls.contains(&"push"));
                 fs::write(root.join("returned"), "cycle returned without exiting").unwrap();

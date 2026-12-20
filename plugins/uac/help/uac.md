@@ -66,8 +66,9 @@ Commands:
                --headless (its questions go to you); flip: vega mux mode
   status       the report for the Slayer: the view above, the GitHub core limit
                (shared by every agent and CI job of the user) and gh calls per
-               pane in the last hour (gh shim), the beads sync per project
-               (vega bd: ahead, behind, last sync, state), then what landed since
+               pane in the last hour (gh shim), Beads health per project
+               (replication counts and last sync by default, SQL endpoint and
+               clone health after central cutover), then what landed since
                the last status (closed beads, default-branch commits), the lane
                backlog, then the open decisions (beads labelled slayer-decision),
                answered ones first; records the time. capacity: per provider

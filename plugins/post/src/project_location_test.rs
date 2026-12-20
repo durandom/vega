@@ -282,7 +282,7 @@ fn unprovisioned_claims_save_badges_with_and_without_beads() {
         if has_beads {
             // A warm lookup that needs refreshing keeps the last list on bd failure.
             std::fs::remove_file(response).unwrap();
-            cache.0.get_mut(&(key.to_owned(), common)).unwrap().0 = 1;
+            cache.0.get_mut(&(key.to_owned(), common)).unwrap().0 = Some(1);
             let retained = cache.list(key, projects);
             assert_eq!(retained, open);
             crate::save_project_badges(key, 3, &waiting, retained.as_deref(), 71);
@@ -475,4 +475,83 @@ fn layout_resolves_local_clones_and_forks_before_id_membership() {
     assert!(layout.in_project("github.com/team/repo", "a"));
     assert!(layout.in_project("github.com/team/repo", "b"));
     assert!(!layout.in_project("github.com/team/repo", "fork"));
+}
+
+#[test]
+#[cfg(unix)]
+fn central_reads_never_hold_the_relay_and_keep_decision_badges() {
+    if !isolated("central_reads_never_hold_the_relay_and_keep_decision_badges") {
+        return;
+    }
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    fs::create_dir_all(home.join("config/vega")).unwrap();
+    fs::write(home.join("config/vega/bd-central.toml"), "").unwrap();
+    let dir = home.join("member");
+    fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    let project = project::resolve(&dir, "fixture").unwrap();
+    let key = project.id.as_str();
+    let claim = state::project_file("uac", key).unwrap();
+    fs::create_dir_all(claim.parent().unwrap()).unwrap();
+    fs::write(claim,json!({"schema":2,"host":"fixture","project":key,"common_dir":project.location.common_dir,"checkout":dir,"pane":"t2"}).to_string()).unwrap();
+    let bin = home.join("vega-bd");
+    fs::write(&bin,r#"#!/bin/sh
+set -eu
+[ "$1 $2 $3" = "run --require-central --" ]
+[ "$PWD" = "$HOME/member" ]
+[ "$VEGA_BD_BACKGROUND_READ" = 1 ]
+case "$4" in
+list) echo listed >> "$HOME/listed"
+      echo '[{"id":"tracker","issue_type":"epic","labels":["uac-tracker"]},{"id":"decision","parent":"tracker","labels":["slayer-decision"],"title":"Choose"}]' ;;
+show) [ "$5" != "missing" ] || exit 1
+      touch "$HOME/started"
+      while [ ! -f "$HOME/release" ]; do sleep 0.05; done
+      echo '[{"status":"closed"}]' ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let slow = || crate::central_reads::closed("park:t1".into(), &dir, "example-1", None);
+    assert_eq!(slow(), Ok(None));
+    let until = Instant::now() + Duration::from_secs(8);
+    while !home.join("started").exists() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut decisions = crate::DecisionCache::default();
+    let open = loop {
+        if let Some(open) = decisions.list(key, &[]) {
+            break open;
+        }
+        assert!(Instant::now() < until, "independent decision read stalled");
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    assert_eq!(open.len(), 1);
+    let unavailable = || crate::central_reads::closed(
+        "ask:fixture".into(), &dir, "missing", Some((key, &project.location.common_dir))
+    );
+    while unavailable() != Err(()) {
+        assert!(Instant::now() < until, "failed query reported closure");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(slow(), Ok(None));
+    assert_eq!(
+        crate::save_project_badges(key, 0, &[], Some(&open), 100).decisions,
+        1
+    );
+    assert_eq!(
+        crate::save_project_badges(key, 0, &[], None, 101).decisions,
+        1
+    );
+    assert_eq!(decisions.list(key, &[]).unwrap(), open);
+    assert_eq!(fs::read_to_string(home.join("listed")).unwrap(), "listed\n");
+    fs::write(home.join("release"), "").unwrap();
+    while slow() != Ok(Some(true)) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }

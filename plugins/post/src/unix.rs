@@ -29,6 +29,7 @@ mod badges;
 mod bdsync;
 mod capacity;
 mod catalog;
+mod central_reads;
 #[cfg(test)]
 mod catalog_broker_test;
 mod ci;
@@ -272,7 +273,7 @@ enum Cmd {
     },
     /// List the notifications vega showed the human (all hosts), newest first
     #[command(
-        after_help = "vegad keeps each attention it raises as a note: this host's store\n($XDG_STATE_HOME/vega/notes, 7 days, at most 200; open asks exempt), published to the registry as <host>.note.<id>.\nEach UAC pane shows its project's unread count as \u{1f514}<n> (notes without a project, such as quarantine and\ndrafts, on the vega UAC); `vega post notes` lists them and `notes read` marks them read. A note with a cause (bd-sync:<DB>)\nresolves by itself when the cause clears (the project syncs again): read everywhere, still listed.\nread / clear move this host's watermarks per source host; without --upto, to the newest note.\nOpen asks stay visible after clear; use vega notify resolve.\n\nExamples:\n  vega post notes\n  vega post notes read\n  vega post notes clear --upto proteus=1791000000000\n  vega post notes --json --all"
+        after_help = "vegad keeps each attention it raises as a note: this host's store\n($XDG_STATE_HOME/vega/notes, 7 days, at most 200; open asks exempt), published to the registry as <host>.note.<id>.\nEach UAC pane shows its project's unread count as \u{1f514}<n> (notes without a project, such as quarantine and\ndrafts, on the vega UAC); `vega post notes` lists them and `notes read` marks them read. In replication mode a bd-sync:<DB> note\nresolves when the project syncs again. Central SQL creates no sync notes.\nread / clear move this host's watermarks per source host; without --upto, to the newest note.\nOpen asks stay visible after clear; use vega notify resolve.\n\nExamples:\n  vega post notes\n  vega post notes read\n  vega post notes clear --upto proteus=1791000000000\n  vega post notes --json --all"
     )]
     Notes {
         /// read: mark read (the badge clears); clear: also hide from the list
@@ -1709,7 +1710,8 @@ impl Carry {
                 .flatten()
                 .filter_map(|m| {
                     let s = |i: usize| m[i].as_str().map(String::from);
-                    Some((s(0)?, s(1)?, s(2)?))
+                    let agent = s(0)?;
+                    bdsync::current(&agent).then_some((agent, s(1)?, s(2)?))
                 })
                 .collect();
             let n = |k: &str| h["delivery"][k].as_array().map_or(0, Vec::len);
@@ -1994,6 +1996,9 @@ fn local_line(agent: &str, text: &str) -> String {
 fn deliver_local(mail: Vec<ToolMail>, d: &Delivery, drafts: &mut Drafts) -> Vec<ToolMail> {
     let mut left = Vec::new();
     for (agent, pane, text) in mail {
+        if !bdsync::current(&agent) {
+            continue;
+        }
         if !delivery::is_free(d.status_of(&pane)) || drafts.holds(&pane) {
             left.push((agent, pane, text));
             continue;
@@ -2708,6 +2713,9 @@ async fn publish_tool_mail(
 ) -> Vec<ToolMail> {
     let mut unsent = Vec::new();
     for (agent, pane, text) in mails {
+        if !bdsync::current(&agent) {
+            continue;
+        }
         if !unsent.is_empty() {
             unsent.push((agent, pane, text));
             continue;
@@ -3568,20 +3576,19 @@ fn vega_project(keys: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// How long vegad trusts a project's decision count while its beads do not
-/// change (the Dolt journal); a write refreshes it at once.
+/// Refresh successful reads by age. In replication mode a local journal
+/// change also triggers a refresh.
 const DECISIONS_EVERY: Duration = Duration::from_secs(60);
 
-/// Open decisions per project key: (journal mtime, when listed, decisions).
+/// Central reads have no journal mtime.
+type DecisionSample = (Option<u128>, Instant, Vec<vega_herdr::badges::Decision>);
 #[derive(Default)]
-struct DecisionCache(
-    HashMap<(String, std::path::PathBuf), (u128, Instant, Vec<vega_herdr::badges::Decision>)>,
-);
+struct DecisionCache(HashMap<(String, std::path::PathBuf), DecisionSample>);
 
 impl DecisionCache {
-    /// The project's open decisions, from the registered bd for this clone
-    /// or bd on PATH in an unprovisioned checkout with .beads. A failed run
-    /// keeps the last list.
+    /// The project's open decisions. Only replication mode can use bd on
+    /// PATH in an unprovisioned checkout with .beads. When a central read is
+    /// pending or failed, the badge writer preserves the previous list.
     fn list(
         &mut self,
         key: &str,
@@ -3599,6 +3606,17 @@ impl DecisionCache {
         });
         let location = location?;
         let cache_key = (key.to_owned(), location.common_dir.clone());
+        if !bdsync::enabled() {
+            // A central client has no journal. Refresh by age off the relay.
+            if let Some((None, at, open)) = self.0.get(&cache_key) {
+                if at.elapsed() < DECISIONS_EVERY {
+                    return Some(open.clone());
+                }
+            }
+            let open = central_reads::decisions(key, &location)?;
+            self.0.insert(cache_key, (None, Instant::now(), open.clone()));
+            return Some(open);
+        }
         let current = match probes::resolve(&location.checkout, &st::post_host()) {
             Ok(current)
                 if current.id.as_str() == key
@@ -3628,7 +3646,7 @@ impl DecisionCache {
         let p = projects
             .iter()
             .find(|p| p.key == key && p.common == current.location.common_dir);
-        let mtime = p.map_or(0, |p| vega_bd_sync::sync::newest_mtime(&p.noms()));
+        let mtime = Some(p.map_or(0, |p| vega_bd_sync::sync::newest_mtime(&p.noms())));
         let last = self.0.get(&cache_key).cloned();
         if let Some((m, at, n)) = &last {
             if *m == mtime && at.elapsed() < DECISIONS_EVERY {
@@ -4363,15 +4381,22 @@ fn check_parks(failing: &mut HashSet<String>) {
         .filter(|(_, _, p)| !p.closed && !p.held)
     {
         let key = m.as_ref().map_or(pane.clone(), |m| format!("{m}/{pane}"));
-        let out = vega_herdr::output_within(
-            vega_herdr::service_config::bd_command(&p.bd)
-                .args(["show", &p.bead, "--json"])
-                .current_dir(&p.dir),
-            PARK_BD_TIMEOUT,
-        );
-        let closed = match out {
-            Ok(Some(o)) if o.status.success() => bead_closed(&String::from_utf8_lossy(&o.stdout)),
-            _ => None,
+        let closed = if bdsync::enabled() {
+            let out = vega_herdr::output_within(
+                vega_herdr::service_config::bd_command(&p.bd)
+                    .args(["show", &p.bead, "--json"])
+                    .current_dir(&p.dir),
+                PARK_BD_TIMEOUT,
+            );
+            match out {
+                Ok(Some(o)) if o.status.success() => bead_closed(&String::from_utf8_lossy(&o.stdout)),
+                _ => None,
+            }
+        } else {
+            match central_reads::closed(format!("park:{key}"), p.dir.as_ref(), &p.bead, None) {
+                Ok(None) => continue,
+                result => result.ok().flatten(),
+            }
         };
         match closed {
             Some(true) => {

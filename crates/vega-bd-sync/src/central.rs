@@ -258,3 +258,41 @@ impl Config {
         result
     }
 }
+
+/// Shared schema for the CLI and the two host-local status consumers.
+#[derive(Deserialize, serde::Serialize)]
+pub struct Report {
+    pub schema: u32,
+    pub mode: String,
+    pub endpoint: String,
+    pub projects: Vec<Health>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub struct Health {
+    pub project: String,
+    pub common_dir: PathBuf,
+    pub checkout: PathBuf,
+    pub database: String,
+    pub prefix: Option<String>,
+    pub project_id: Option<String>,
+    pub state: String,
+}
+
+/// Only vega-bd owns credentials. Reject legacy output if configuration
+/// changed while launching. The plugin budgets five seconds for its probes.
+pub fn report() -> Result<Report, String> {
+    let unavailable = || "central Beads health unavailable".to_string();
+    let result = vega_herdr::output_within(
+        std::process::Command::new("vega-bd").args(["status", "--json"]),
+        std::time::Duration::from_secs(7),
+    )
+    .map_err(|_| unavailable())?
+    .filter(|o| o.status.success())
+    .ok_or_else(unavailable)?;
+    let report: Report = serde_json::from_slice(&result.stdout).map_err(|_| unavailable())?;
+    if report.schema != 2 || report.mode != "central" {
+        return Err(unavailable());
+    }
+    Ok(report)
+}

@@ -9,6 +9,16 @@ import { openProjectWindow } from "./project-window.js";
 // The capacity provider behind an agent kind when it is known from the kind.
 const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex" };
 
+// A healthy clone must not hide an unavailable sibling. Legacy sync
+// reports keep their original first-row display.
+function beadsHealth(rows, endpoint) {
+  const first = rows?.[0];
+  if (!endpoint && first?.mode !== "central") return {sync: first?.state ?? null};
+  const row = rows?.find(r => r.state !== "ok") ?? first;
+  if (!row) return {sync: null};
+  return {sync: row.state ?? "unknown", sql: [endpoint ?? row.endpoint, row.database, row.project_id, row.common_dir].filter(Boolean).join(" · ")};
+}
+
 // Shared state survives restarts; overlay ids and in-flight launches do not.
 const KEYCHAIN_SESSION = `${Date.now()}-${Math.random()}`;
 
@@ -326,7 +336,7 @@ export default class Vega extends View {
       asks: asks?.asks?.length ?? null,
       ci: ci?.watches ?? null,
       capacity: capacity?.windows?.filter(w => w.binding) ?? [],
-      sync: sync?.projects?.find(p => p.project === ctx.project)?.state ?? null,
+      ...beadsHealth(sync?.projects?.filter(p => p.project === ctx.project), sync?.endpoint),
       beads: beads?.summary ?? null,
     };
     const sig = JSON.stringify(data);
@@ -369,7 +379,8 @@ export default class Vega extends View {
     const w = provider && d.capacity?.find(w => w.provider === provider);
     if (w) out.push(seg("capacity", "overview", [div().text_color(w.left_percent < 20 && !w.override ? t.blocked : t.muted)
       .child(`${provider} ${Math.round(w.left_percent)} %${w.override ? " ⚑" : ""}`)], `Capacity of the focused agent's provider (${w.window})`));
-    if (d.sync) out.push(seg("sync", "overview", [div().text_color(d.sync === "ok" ? t.dim : t.blocked).child(`beads ${d.sync === "ok" ? "✓" : d.sync}`)], "Beads sync (vega bd status)"));
+    if (d.sync) out.push(seg("sync", "overview", [div().text_color(d.sync === "ok" ? t.dim : t.blocked)
+      .child(`${d.sql ? "Beads SQL" : "beads"} ${d.sync === "ok" ? "✓" : d.sync}`)], d.sql || "Beads sync (vega bd status)"));
     return out;
   }
 
@@ -442,7 +453,7 @@ export default class Vega extends View {
     const project = projectOverview(this.ctx?.project);
     const value = {asks: project?.asks?.length ?? null, ci: project?.ci ?? null,
       capacity: project?.capacity?.windows?.filter(w => w.binding) ?? [],
-      sync: project?.sync?.[0]?.state ?? null, beads: project?.beads ?? null};
+      ...beadsHealth(project?.sync), beads: project?.beads ?? null};
     const sig = JSON.stringify(value);
     if (sig !== this.ctxSig) { this.ctxSig = sig; this.ctxData = value; cx.notify(); }
   }

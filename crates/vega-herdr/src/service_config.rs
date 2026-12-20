@@ -34,7 +34,8 @@ pub fn central_bd_path() -> Option<std::path::PathBuf> {
 }
 
 /// All interactive and background Beads consumers share this dispatch.
-/// Only the plugin sees credentials. Keep replication's bd path untouched.
+/// Only the plugin sees credentials. Without central configuration use
+/// the original command. Central mode skips replication in project_cycle.
 pub fn bd_command(legacy: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     if central_bd_path().is_some() {
         return central_bd_command();

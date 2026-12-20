@@ -15,7 +15,7 @@ Link bead IDs in prose as `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
 - `vega bd status --json` reports schema 2 with endpoint and per-clone health.
   Check any state other than `ok` with the UAC. Never fall back to a local database.
 - `vega bd deregister` detaches locally. Preserve local history for migration.
-  Central mode rejects `init --adopt` and `resume`.
+  vegad keeps Git sync only. Central mode rejects `init --adopt` and `resume`.
 
 ## Default replication
 

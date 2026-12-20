@@ -4201,3 +4201,20 @@ test('toast ledger is bounded without evicting live IDs and missed wakes have a 
   assert.equal(toastAcks(h).length,1);
   assert.deepEqual(Object.keys(JSON.parse(h.storage.get('vega.toasts.seen.v1'))),['overflow']);
 });
+
+test('central SQL health shows the failing clone in the context bar', async () => {
+  const h = load('vega');
+  h.mod.ctx = {project: 'project-a', uac: {address: 't7', cwd: '/repo'}};
+  const projects = [
+    {project: 'project-a', database: 'A', common_dir: 'one', state: 'ok'},
+    {project: 'project-a', database: 'A', project_id: 'assigned', common_dir: 'two', state: 'central_unavailable'}
+  ];
+  h.api.exec = async (_bin, args) => ({code: 0, stdout: JSON.stringify(
+    args.join(' ') === 'bd status --json' ? {schema: 2, mode: 'central', endpoint: 'sql.example:3306', projects} : {})});
+  await h.mod.readContext(h.cx);
+  assert.equal(h.mod.ctxData.sync, 'central_unavailable');
+  assert.equal(h.mod.ctxData.sql, 'sql.example:3306 · A · assigned · two');
+  projects[1].state = 'ok';
+  await h.mod.readContext(h.cx);
+  assert.equal(h.mod.ctxData.sync, 'ok');
+});

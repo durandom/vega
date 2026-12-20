@@ -451,7 +451,8 @@ toast-position upstream request is drafted only in the bead notes.
 
 The Overview tab calls `exec("vega", [..., "--json"], {cwd, on})` in the selected
 project checkout on its source machine. Each command emits one object with
-`schema: 1`; errors use `{error: {code, message, hint}}` and nonzero exit codes.
+`schema: 1` except for [central Beads health](../../plugins/bd/README.md#central-sql-after-cutover)
+which uses schema 2. Errors use `{error: {code, message, hint}}` and nonzero exit codes.
 TOON remains the default. Retain unavailable/unknown values rather than turn
 them into zeros. No mod changes belong to this backend slice.
 
@@ -460,7 +461,7 @@ them into zeros. No mod changes belong to this backend slice.
 | `notify list --project <id>` | `asks`, `registry_error` | Open asks for exact project; no acknowledgement |
 | `ci --project <id>` | `watches`: target, state, verdict, failed_checks, watchers, head, polled, error | Target host/repo; JSON defaults to cwd project |
 | `capacity` | `windows`: provider/window/scope, left/used percentages, binding, reset/forecast seconds, age/stale, override, warns; source/ledger errors | Selected machine's accounts |
-| `bd status --project <id>` | `projects`: location, state, last_pull/last_push, conflict, sync details | Provisioned local clones of exact project |
+| `bd status --project <id>` | `projects` with location and state, plus replication details by default or endpoint and database identity in central mode | Provisioned local clones of exact project |
 | `uac` | `agents`, receiving-host mail `grants`, `unreachable`, `registry_error` | Cwd project and group; no caller pane required |
 
 Plugin READMEs document nullable fields and units. Lists are arrays even when
@@ -539,7 +540,9 @@ context, the project window holds details and actions.
   vega-inbox does. Reads poll every 15 s and redraw only when the data changed.
 - **Status line** (`vega` mod): after machine, branch and agent count, segments for the focused
   terminal's project: name with decisions, asks and notes; beads in progress and ready; CI;
-  the capacity of the focused agent's provider when known (claude or codex); beads sync. Each
+  the capacity of the focused agent's provider when known (claude or codex) and Beads health.
+  In central mode the SQL segment prioritizes failing clones. Its tooltip includes the
+  endpoint, database, expected project ID if assigned, and Git common directory. Each
   segment opens the project window on its tab. Local projects only for asks, beads and CI.
 - **Sidebar**: one summary badge per project (decisions + waiting + notes; blocked colour when
   a decision or a waiting agent is in it). A click opens the most urgent view: Decisions, the

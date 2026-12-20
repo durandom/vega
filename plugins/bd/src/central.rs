@@ -2,7 +2,7 @@
 use super::{cell, client, git_status, store, unix_now, Failure, Project};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-use vega_bd_sync::central::Config;
+use vega_bd_sync::central::{Config, Health, Report};
 use vega_secrets::Secret;
 
 const PROBE: Duration = Duration::from_secs(3);
@@ -111,22 +111,29 @@ pub fn status(json: bool, project: Option<&str>) -> Result<(), Failure> {
         .collect();
     let states = health(config.clone(), &projects, client::credential, BUDGET);
     if json {
-        let rows: Vec<_> = projects
-            .iter()
+        let projects = projects
+            .into_iter()
             .zip(states)
             .map(|(p, state)| {
                 let db = config.projects.get(&p.key);
-                serde_json::json!({
-                    "project": p.key, "common_dir": p.common, "checkout": p.dir,
-                    "database": p.database, "prefix": db.map(|db| &db.prefix),
-                    "project_id": db.map(|db| &db.project_id), "state": state,
-                })
+                Health {
+                    project: p.key,
+                    common_dir: p.common,
+                    checkout: p.dir,
+                    database: p.database,
+                    prefix: db.map(|db| db.prefix.clone()),
+                    project_id: db.map(|db| db.project_id.clone()),
+                    state,
+                }
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::json!({"schema": 2, "mode":"central", "endpoint":endpoint, "projects":rows})
-        );
+        let report = Report {
+            schema: 2,
+            mode: "central".into(),
+            endpoint,
+            projects,
+        };
+        println!("{}", serde_json::json!(report));
         return Ok(());
     }
     println!("beads: central SQL over TLS");
