@@ -163,17 +163,6 @@ project_id = "expected"
         since: 0,
         resumed: 0,
     };
-    // Both the identity probe and project commands use this child environment.
-    for (config, tls) in [(&direct, "0"), (&encrypted, "1")] {
-        let cmd = command(config, &p, &main);
-        let setting = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).unwrap().1.unwrap();
-        assert_eq!(setting("BEADS_DOLT_SERVER_TLS"), tls);
-        assert_eq!(
-            setting("BEADS_DOLT_SERVER_HOST"),
-            "beads-sql.tailc66a3b.ts.net"
-        );
-        assert_eq!(setting("BEADS_DOLT_SERVER_PORT"), "3306");
-    }
     assert!(store::save_project(&p));
     fs::create_dir_all(&data).unwrap();
     let metadata = cfg.metadata(&cfg.projects[key]);
@@ -190,9 +179,9 @@ project_id = "expected"
     assert_eq!(credential().unwrap_err().code, "central_credential");
     // Run the real environment and output handling with an in-memory marker.
     let metrics = store::dir().unwrap();
-    let call = |arg: &str| {
-        let mut cmd = command(&cfg, &p, &member);
-        cmd.arg(arg);
+    let call = |config: &Config, arg: &str, expected: &str| {
+        let mut cmd = command(config, &p, &member);
+        cmd.args([arg, expected]);
         invoke(
             cmd,
             Secret::new(root.display().to_string()),
@@ -202,17 +191,30 @@ project_id = "expected"
         )
         .unwrap()
     };
-    let ok = call("ready");
-    assert_eq!(ok.stdout, b"verified\n");
-    assert!(ok.status.success());
-    let failure = call("show");
+    for (config, expected) in [
+        (&cfg, "sql.example:3306:1"),
+        (&direct, "beads-sql.tailc66a3b.ts.net:3306:0"),
+        (&encrypted, "beads-sql.tailc66a3b.ts.net:3306:1"),
+    ] {
+        let metadata = config.metadata(&config.projects[key]);
+        fs::write(data.join("metadata.json"), metadata.to_string()).unwrap();
+        assert_eq!(config.attachment(&member).unwrap(), p);
+        let ok = call(config, "ready", expected);
+        assert!(ok.status.success());
+        assert_eq!(ok.stdout, b"verified\n");
+    }
+    fs::write(data.join("metadata.json"), metadata.to_string()).unwrap();
+    let failure = call(&cfg, "show", "sql.example:3306:1");
     assert_eq!(failure.status.code(), Some(17));
     assert_eq!(failure.stderr, b"dial tcp: [redacted]\n");
     assert_eq!(failure.stdout, b"[redacted]\n");
-    assert_eq!(call("absent").status.code(), Some(1));
+    assert_eq!(
+        call(&cfg, "absent", "sql.example:3306:1").status.code(),
+        Some(1)
+    );
     assert_eq!(
         fs::read_to_string(metrics.join("client.prom")).unwrap(),
-        "vega_bd_client_attempts_total 3\nvega_bd_client_connection_failures_total 1\n"
+        "vega_bd_client_attempts_total 5\nvega_bd_client_connection_failures_total 1\n"
     );
     let mut slow = Command::new("sleep");
     slow.arg("10");
@@ -227,7 +229,7 @@ project_id = "expected"
     assert_eq!(err.code, "central_unavailable");
     assert_eq!(
         fs::read_to_string(metrics.join("client.prom")).unwrap(),
-        "vega_bd_client_attempts_total 4\nvega_bd_client_connection_failures_total 2\n"
+        "vega_bd_client_attempts_total 6\nvega_bd_client_connection_failures_total 2\n"
     );
     let mut daemon = vega_bd_sync::bd::bd(&p, "daemon");
     assert_eq!(daemon.get_program(), "vega-bd");

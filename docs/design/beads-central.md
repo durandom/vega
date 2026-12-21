@@ -164,8 +164,9 @@ and restart vegad under the write fence. A direct registration has no replicatio
 and cannot start a transfer. See [daemon reads](vegad.md#beads-sync).
 
 The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
-plugin requests TLS for a TLS-enabled endpoint and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
-tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
+child receives both explicit TLS settings at the tailnet endpoint and 3 s pool read/write
+timeouts. The [direct probe](#direct-access-probe) tests certificate rejection with real bd.
+Pool timeout enforcement remains unverified.
 The plugin caps ordinary project commands at 30 s. For vegad's background reads it
 budgets 3 s including setup before the daemon's outer 5 s deadline.
 It writes two unlabeled counters to `$XDG_STATE_HOME/vega/bd/client.prom`
