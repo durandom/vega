@@ -484,6 +484,7 @@ runtime probe, terminal input or live app operation was used.
   scan, including triggers, qualification reasons, `would_wake` and any read error.
   `would_start` is empty with unknown `start_status` until live guards exist.
   `last_dispatch_success` and `next_check` are UTC epoch milliseconds or null;
+  `next_check` is the nominal tick (a failure backoff may delay the scan).
   `dispatch_stale` marks a prior successful check older than ten minutes while
   preview is enabled. These are separate from Work's 30-second scan freshness.
   Preview scans run off the relay loop every staggered five minutes or on explicit

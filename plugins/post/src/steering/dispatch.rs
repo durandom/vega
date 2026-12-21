@@ -144,6 +144,38 @@ fn queued() -> Vec<(PathBuf, Signal)> {
         })
         .collect()
 }
+/// A failing project cannot hammer Beads or prevent another project's review.
+#[derive(Default)]
+struct Reviews {
+    retry_after: BTreeMap<String, i64>,
+    errors: BTreeMap<String, String>,
+}
+impl Reviews {
+    fn run(
+        &mut self,
+        project: &str,
+        now: i64,
+        scan: impl FnOnce() -> Result<(), ApiError>,
+    ) -> Option<String> {
+        if self.retry_after.get(project).is_some_and(|at| now < *at) {
+            return None;
+        }
+        match scan() {
+            Ok(()) => {
+                self.retry_after.remove(project);
+                self.errors.remove(project);
+                None
+            }
+            Err(e) => {
+                self.retry_after
+                    .insert(project.into(), now.saturating_add(PERIOD));
+                let changed = self.errors.get(project) != Some(&e.message);
+                self.errors.insert(project.into(), e.message.clone());
+                changed.then_some(e.message)
+            }
+        }
+    }
+}
 pub fn spawn() {
     let (tx, rx) = std::sync::mpsc::channel();
     if SIGNALS.set(tx).is_err() {
@@ -153,6 +185,7 @@ pub fn spawn() {
         .name("vega-steering-preview".into())
         .spawn(move || {
             let mut schedule = Schedule::default();
+            let mut reviews = Reviews::default();
             let mut last_error = String::new();
             loop {
                 let now = vega_ci_watch::unix_now();
@@ -171,47 +204,53 @@ pub fn spawn() {
                         {
                             continue;
                         }
-                        maintain_watch(&project);
-                        let pending: Vec<_> = queued
-                            .iter()
-                            .filter(|(_, e)| e.project == project)
-                            .collect();
-                        let mut triggers: Vec<_> =
-                            pending.iter().map(|(_, e)| (*e).clone()).collect();
-                        if schedule.due(&project, now) {
-                            let event = tick(&project, now);
-                            steering::enqueue(&event)
-                                .map_err(|e| error(format!("cannot record tick: {e}")))?;
-                            triggers.push(event);
-                        }
-                        if triggers.is_empty() {
-                            continue;
-                        }
-                        // A changed/off owner is checked again after the potentially slow read.
-                        let store = super::state_store()?;
-                        use super::operations::Beads;
-                        let mut live = Live(&project);
-                        let rows = live.read();
-                        if !enabled(&project) {
-                            continue;
-                        }
-                        let mut once = Some(rows);
-                        record(
-                            Mode::Preview,
-                            &store,
-                            &project,
-                            triggers.clone(),
-                            now,
-                            &mut || {
-                                once.take()
-                                    .unwrap_or_else(|| Err(error("scan already read")))
-                            },
-                        )?;
-                        // Include this pass's tick too, so it cannot cause a second read.
-                        for event in &triggers {
-                            steering::acknowledge(event).map_err(|e| {
-                                error(format!("cannot acknowledge review hint: {e}"))
-                            })?;
+                        let warning = reviews.run(&project, now, || {
+                            maintain_watch(&project);
+                            let pending: Vec<_> = queued
+                                .iter()
+                                .filter(|(_, e)| e.project == project)
+                                .collect();
+                            let mut triggers: Vec<_> =
+                                pending.iter().map(|(_, e)| (*e).clone()).collect();
+                            if schedule.due(&project, now) {
+                                let event = tick(&project, now);
+                                steering::enqueue(&event)
+                                    .map_err(|e| error(format!("cannot record tick: {e}")))?;
+                                triggers.push(event);
+                            }
+                            if triggers.is_empty() {
+                                return Ok(());
+                            }
+                            // A changed/off owner is checked again after the potentially slow read.
+                            let store = super::state_store()?;
+                            use super::operations::Beads;
+                            let mut live = Live(&project);
+                            let rows = live.read();
+                            if !enabled(&project) {
+                                return Ok(());
+                            }
+                            let mut once = Some(rows);
+                            record(
+                                Mode::Preview,
+                                &store,
+                                &project,
+                                triggers.clone(),
+                                now,
+                                &mut || {
+                                    once.take()
+                                        .unwrap_or_else(|| Err(error("scan already read")))
+                                },
+                            )?;
+                            // Include this pass's tick too, so it cannot cause a second read.
+                            for event in &triggers {
+                                steering::acknowledge(event).map_err(|e| {
+                                    error(format!("cannot acknowledge review hint: {e}"))
+                                })?;
+                            }
+                            Ok(())
+                        });
+                        if let Some(message) = warning {
+                            crate::log(&format!("steering preview {project}: {message}"));
                         }
                     }
                     Ok(())
@@ -401,6 +440,69 @@ mod tests {
         assert!(schedule.due(p, at + PERIOD * 9 + 2));
         assert!(!schedule.due(p, at + PERIOD * 9 + 2));
         assert_eq!(next_tick(p, at + PERIOD * 9 + 3), at + PERIOD * 10);
+    }
+    #[test]
+    fn locked_preview_store_backs_off_one_project_and_keeps_other_reviews_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preview.sqlite");
+        let locked = Store::open(&file).unwrap();
+        let blocker = rusqlite::Connection::open(&file).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let healthy = Store::memory();
+        let mut reviews = Reviews::default();
+        let mut locked_reads = 0;
+        let mut healthy_reads = 0;
+        let mut warnings = 0;
+        // Explicit events keep arriving, but an unhealthy project reads at most
+        // once per period. The second project still records every review.
+        for now in 0..PERIOD * 2 {
+            for (project, store, reads) in [
+                ("host/bad", &locked, &mut locked_reads),
+                ("host/good", &healthy, &mut healthy_reads),
+            ] {
+                let warning = reviews.run(project, now, || {
+                    record(
+                        Mode::Preview,
+                        store,
+                        project,
+                        vec![tick(project, now)],
+                        now,
+                        &mut || {
+                            *reads += 1;
+                            Ok(vec![])
+                        },
+                    )?;
+                    Ok(())
+                });
+                warnings += usize::from(warning.is_some());
+            }
+        }
+        assert_eq!(locked_reads, 2);
+        assert_eq!(healthy_reads, PERIOD * 2);
+        assert_eq!(warnings, 1, "the same persistent error is logged only once");
+        assert!(locked.latest_scan("host/bad", false).unwrap().is_none());
+        assert!(healthy.latest_scan("host/good", false).unwrap().is_some());
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(reviews
+            .run("host/bad", PERIOD * 2, || {
+                record(
+                    Mode::Preview,
+                    &locked,
+                    "host/bad",
+                    vec![tick("host/bad", PERIOD * 2)],
+                    PERIOD * 2,
+                    &mut || {
+                        locked_reads += 1;
+                        Ok(vec![])
+                    },
+                )?;
+                Ok(())
+            })
+            .is_none());
+        assert_eq!(locked_reads, 3);
+        assert!(locked.latest_scan("host/bad", true).unwrap().is_some());
+        assert!(!reviews.retry_after.contains_key("host/bad"));
+        assert!(!reviews.errors.contains_key("host/bad"));
     }
     #[test]
     fn work_and_preview_share_qualification_and_never_advance_status_cursor() {
