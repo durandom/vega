@@ -5,6 +5,16 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 359 · 2026-12-21
+
+- feature: Vega's Work view adds Go, Hold and Clear with preview and a separate
+  confirmation. Configure the full project's owner in `vega/steering.toml` first.
+  Epic Go records the shown direct children; Hold covers the subtree; Clear leaves
+  work for manual triage. The owner journals and verifies steering label changes.
+  Agents never change `steer:*` labels or call `steering.apply`. No dispatcher is
+  enabled. See [Beads steering](docs/design/beads-steering.md) for the pilot's
+  close/reopen-between-scans limit.
+
 ## 358 · 2026-12-21
 
 - feature: UACs publish project updates with `vega uac card set < card.json`.

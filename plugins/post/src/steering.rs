@@ -1,7 +1,10 @@
-//! Slice one is a read path only. No labels, claims, mail or models are written.
+//! Manual Work steering and shared projection. No dispatcher is installed.
+mod intent;
+mod operations;
+mod store;
 use serde_json::{json, Value};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeSet;
+use std::process::Command;
 use std::time::Duration;
 use vega_api::ApiError;
 
@@ -30,8 +33,7 @@ fn project_param(params: &Value) -> Result<&str, ApiError> {
     Ok(project)
 }
 
-pub fn get(params: &Value) -> Result<Value, ApiError> {
-    let project = project_param(params)?;
+fn local_owner(project: &str) -> Result<vega_herdr::project::RepoLocation, ApiError> {
     if vega_herdr::state::project_uac_of(project)
         .is_none_or(|(_, host)| host != vega_herdr::state::post_host())
     {
@@ -39,6 +41,10 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
     }
     let location = vega_herdr::state::project_uac_location(project)
         .ok_or_else(|| error("no local owner checkout"))?;
+    Ok(location)
+}
+fn command(project: &str) -> Result<Command, ApiError> {
+    let location = local_owner(project)?;
     let here = vega_herdr::project::resolve(&location.checkout, &vega_herdr::state::post_host())
         .map_err(|_| error("cannot validate checkout"))?;
     if here.id.as_str() != project || here.location.common_dir != location.common_dir {
@@ -53,49 +59,186 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
         if state.label(&p) != "ok" {
             return Err(error("Beads sync is unhealthy"));
         }
-        vega_bd_sync::bd::bd(&p, "steering-read")
+        vega_bd_sync::bd::bd(&p, "steering-work")
     };
-    let out = vega_herdr::output_within(
-        command.current_dir(&location.checkout).args([
-            "list",
-            "--all",
-            "--limit",
-            "0",
-            "--json",
-            "--readonly",
-        ]),
-        Duration::from_secs(10),
-    )
-    .ok()
-    .flatten()
-    .filter(|o| o.status.success())
-    .ok_or_else(|| error("Beads read failed"))?;
-    let text = vega_plugin::unwrap_bd_envelope(&String::from_utf8_lossy(&out.stdout));
-    let rows: Vec<Value> =
-        serde_json::from_str(&text).map_err(|_| error("invalid Beads response"))?;
-    board(
+    command.current_dir(location.checkout);
+    Ok(command)
+}
+struct Live<'a>(&'a str);
+impl operations::Beads for Live<'_> {
+    fn read(&mut self) -> Result<Vec<Value>, ApiError> {
+        let out = vega_herdr::output_within(
+            command(self.0)?.args(["list", "--all", "--limit", "0", "--json", "--readonly"]),
+            Duration::from_secs(10),
+        )
+        .ok()
+        .flatten()
+        .filter(|o| o.status.success())
+        .ok_or_else(|| error("Beads read failed"))?;
+        let text = vega_plugin::unwrap_bd_envelope(&String::from_utf8_lossy(&out.stdout));
+        let rows: Vec<Value> =
+            serde_json::from_str(&text).map_err(|_| error("invalid Beads response"))?;
+        let mut ids = BTreeSet::new();
+        if rows.iter().any(|r| {
+            !r.is_object()
+                || r["id"]
+                    .as_str()
+                    .is_none_or(|id| id.is_empty() || !ids.insert(id))
+        }) {
+            return Err(error("invalid or duplicate Beads IDs"));
+        }
+        tracker(&rows)?;
+        Ok(rows)
+    }
+    fn replace(&mut self, id: &str, old: &[String], new: &[String]) -> Result<(), ApiError> {
+        if old == new {
+            return Ok(());
+        }
+        owner_config(self.0)?;
+        // Flags affect only the recorded namespace; never replace the full label set.
+        let mut cmd = command(self.0)?;
+        cmd.args(["update", id]);
+        for label in old {
+            cmd.args(["--remove-label", label]);
+        }
+        for label in new {
+            cmd.args(["--add-label", label]);
+        }
+        let result = vega_herdr::output_within(&mut cmd, Duration::from_secs(10));
+        result
+            .ok()
+            .flatten()
+            .filter(|o| o.status.success())
+            .map(|_| ())
+            .ok_or_else(|| error("Beads label write failed or timed out"))
+    }
+}
+fn owner_config(project: &str) -> Result<(), ApiError> {
+    let file = vega_herdr::platform::config_home()
+        .ok_or_else(|| error("no config directory"))?
+        .join("vega/steering.toml");
+    let text = std::fs::read_to_string(file).map_err(|_| {
+        error("configure this project's owner in vega/steering.toml before steering")
+    })?;
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| error("invalid steering.toml"))?;
+    configured_owner(&doc, project, &vega_herdr::state::post_host())
+}
+fn configured_owner(
+    doc: &toml_edit::DocumentMut,
+    project: &str,
+    host: &str,
+) -> Result<(), ApiError> {
+    if doc
+        .get("projects")
+        .and_then(|v| v.get(project))
+        .and_then(|v| v.get("owner"))
+        .and_then(toml_edit::Item::as_str)
+        != Some(host)
+    {
+        return Err(error(
+            "configured steering owner does not match this host's UAC checkout",
+        ));
+    }
+    Ok(())
+}
+fn state_store() -> Result<store::Store, ApiError> {
+    let file = vega_herdr::platform::state_home()
+        .ok_or_else(|| error("no steering state directory"))?
+        .join("vega/steering.sqlite");
+    store::Store::open(&file)
+}
+pub fn get(params: &Value) -> Result<Value, ApiError> {
+    use operations::Beads;
+    let project = project_param(params)?;
+    let _ = local_owner(project)?;
+    let mut live = Live(project);
+    let store = state_store()?;
+    let rows = live.read()?;
+    let events = operations::reconcile(&store, &rows, project)?;
+    let mut value = project_board(
         project,
         &rows,
         params["bead"].as_str(),
         crate::now_ms() as u64,
-    )
+        &events,
+    )?;
+    let unresolved: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e.outcome.as_str(), "pending" | "conflict"))
+        .map(|e| json!({"id":e.id,"bead":e.plan.bead,"outcome":e.outcome,"actor":e.actor}))
+        .collect();
+    value["steering_blocked"] = json!(!unresolved.is_empty());
+    value["unresolved_actions"] = json!(unresolved);
+    if value["steering_blocked"] == true {
+        if let Some(reasons) = value["reasons"].as_array_mut() {
+            reasons.push(json!(
+                "Project has unresolved steering; dispatch and landing must remain blocked"
+            ));
+        }
+    }
+    let policy = owner_config(project);
+    let available = policy.is_ok();
+    value["controls_available"] = json!(available);
+    if let Err(e) = policy {
+        value["controls_error"] = json!(e.message);
+    }
+    if value["kind"] == "TicketV1" {
+        value["can_steer"] = json!(available && intent::steerable(&value));
+    }
+    Ok(value)
 }
-
-fn labelled(row: &Value, label: &str) -> bool {
-    row["labels"]
-        .as_array()
-        .is_some_and(|ls| ls.iter().any(|l| l == label))
+pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
+    if method == "steering.get" {
+        return get(params);
+    }
+    let allowed = if method == "steering.preview" {
+        &["project", "bead", "action"][..]
+    } else {
+        &["project", "preview"][..]
+    };
+    let object = params
+        .as_object()
+        .ok_or_else(|| error("expected steering parameters"))?;
+    if object.keys().any(|key| !allowed.contains(&key.as_str()))
+        || allowed.iter().any(|key| {
+            object
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.is_empty())
+        })
+    {
+        return Err(error(
+            "expected project, bead and action for preview; project and preview ID for apply",
+        ));
+    }
+    let project = params["project"]
+        .as_str()
+        .ok_or_else(|| error("full project ID required"))?;
+    owner_config(project)?;
+    // Validate ownership even if the target action is already applied.
+    let _ = command(project)?;
+    let store = state_store()?;
+    let mut live = Live(project);
+    match method {
+        "steering.preview" => operations::preview(
+            &store,
+            &mut live,
+            project,
+            params["bead"].as_str().unwrap_or(""),
+            intent::Action::parse(params["action"].as_str().unwrap_or(""))?,
+        ),
+        "steering.apply" => operations::apply(
+            &store,
+            &mut live,
+            project,
+            params["preview"].as_str().unwrap_or(""),
+        ),
+        _ => Err(error("unknown steering method")),
+    }
 }
-fn open(row: &Value) -> bool {
-    row["status"] != "closed" && row["status"] != "tombstone"
-}
-fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<Value, ApiError> {
-    // Revision detects changes within this build; it is not a cross-release identity.
-    let mut hash = DefaultHasher::new();
-    serde_json::to_string(rows)
-        .unwrap_or_default()
-        .hash(&mut hash);
-    let revision = format!("{:016x}", hash.finish());
+fn tracker(rows: &[Value]) -> Result<&Value, ApiError> {
     let trackers: Vec<_> = rows
         .iter()
         .filter(|r| open(r) && r["issue_type"] == "epic" && labelled(r, "uac-tracker"))
@@ -106,7 +249,34 @@ fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<
             trackers.len()
         )));
     };
-    let tickets: Vec<Value> = rows.iter().map(|r| ticket(r, rows, &revision)).collect();
+    Ok(tracker)
+}
+
+fn labelled(row: &Value, label: &str) -> bool {
+    row["labels"]
+        .as_array()
+        .is_some_and(|ls| ls.iter().any(|l| l == label))
+}
+fn open(row: &Value) -> bool {
+    row["status"] != "closed" && row["status"] != "tombstone"
+}
+#[cfg(test)]
+fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<Value, ApiError> {
+    project_board(project, rows, bead, now, &[])
+}
+fn project_board(
+    project: &str,
+    rows: &[Value],
+    bead: Option<&str>,
+    now: u64,
+    events: &[store::Event],
+) -> Result<Value, ApiError> {
+    let revision = intent::revision(rows, events);
+    let tracker = tracker(rows)?;
+    let tickets: Vec<Value> = rows
+        .iter()
+        .map(|r| ticket(r, rows, &revision, events))
+        .collect();
     if let Some(id) = bead {
         return tickets
             .into_iter()
@@ -142,79 +312,29 @@ fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<
         .filter(|c| c.schema == 1);
     Ok(
         json!({"schema":1,"kind":"BoardV1","project":project,"revision":revision,"mode":"off",
-        "reasons":["Read-only slice; dispatch is disabled"],"tracker":tracker["id"],"card":card,
+        "reasons":["Dispatch is not implemented; manual steering only"],"tracker":tracker["id"],"card":card,
         "card_error":if card.is_none() {Some("Project card missing or invalid")} else {None},
         "last_successful_scan":now,"next_check":null,"decisions":decisions,"ready":ready,"active":active,"held":held}),
     )
 }
-fn ticket(row: &Value, rows: &[Value], revision: &str) -> Value {
-    let mut ancestors = vec![row];
-    let mut visited = vec![];
-    let mut current = row;
-    // Parent-child dependencies point from a child to its parent.
-    loop {
-        let parent = current["dependencies"]
-            .as_array()
-            .and_then(|ds| ds.iter().find(|d| d["type"] == "parent-child"))
-            .and_then(|d| d["depends_on_id"].as_str());
-        let Some(id) = parent else { break };
-        if visited.contains(&id) {
-            break;
-        }
-        visited.push(id);
-        let Some(p) = rows.iter().find(|r| r["id"] == id) else {
-            break;
-        };
-        ancestors.push(p);
-        current = p;
-    }
-    let hold = ancestors.iter().find(|r| labelled(r, "steer:hold"));
-    let conflict = ancestors
-        .iter()
-        .any(|r| labelled(r, "steer:go") && labelled(r, "steer:hold"))
-        || row["labels"].as_array().is_some_and(|ls| {
-            ls.iter()
-                .filter_map(Value::as_str)
-                .any(|l| l.starts_with("steer:") && l != "steer:go" && l != "steer:hold")
-        });
-    let blockers: Vec<Value> = row["dependencies"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|d| d["type"] == "blocks")
-        .filter(|d| {
-            rows.iter()
-                .find(|r| r["id"] == d["depends_on_id"])
-                .is_none_or(open)
-        })
-        .map(|d| d["depends_on_id"].clone())
-        .collect();
-    let mut reasons = vec!["Dispatch disabled in read-only slice"];
-    if hold.is_some() {
-        reasons.push("Direct or inherited Hold");
-    }
-    if conflict {
-        reasons.push("Conflicting steering labels");
-    }
-    if labelled(row, "steer:go") {
-        reasons.push("Go label is unverified in this read-only slice");
-    }
+fn ticket(row: &Value, rows: &[Value], revision: &str, events: &[store::Event]) -> Value {
+    let effective = intent::effective(row, rows, events);
+    let blockers = intent::blockers(row, rows);
+    let mut reasons = effective.reasons;
+    reasons.push("Dispatch is not implemented".into());
     if !blockers.is_empty() {
-        reasons.push("Unresolved blockers");
+        reasons.push("Unresolved blockers".into());
     }
     let mut t = row.clone();
     t["schema"] = json!(1);
     t["kind"] = json!("TicketV1");
     t["revision"] = json!(revision);
     t["mode"] = json!("off");
-    t["effective_intent"] = json!(if hold.is_some() {
-        "hold"
-    } else if conflict {
-        "conflict"
-    } else {
-        "unknown"
-    });
-    t["intent_source"] = hold.map(|r| r["id"].clone()).unwrap_or(json!("unknown"));
+    t["effective_intent"] = json!(effective.value);
+    t["intent_source"] = json!(effective.source);
+    t["conflicts"] = json!(effective.conflicts);
+    t["checkpoint_pending"] = json!(effective.checkpoint_pending);
+    t["can_steer"] = json!(intent::steerable(row));
     t["blockers"] = json!(blockers);
     t["reasons"] = json!(reasons);
     t["owner"] = row["assignee"]
@@ -303,5 +423,14 @@ mod tests {
             project_param(&json!({"project":"full/project","bead":"id"})).unwrap(),
             "full/project"
         );
+    }
+    #[test]
+    fn steering_owner_configuration_requires_an_exact_project_and_host() {
+        let doc = "[projects.\"full/project\"]\nowner = \"owner-host\"\nmode = \"off\"\n"
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        assert!(configured_owner(&doc, "full/project", "owner-host").is_ok());
+        assert!(configured_owner(&doc, "full/project", "other-host").is_err());
+        assert!(configured_owner(&doc, "other/project", "owner-host").is_err());
     }
 }

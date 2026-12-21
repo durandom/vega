@@ -19,6 +19,9 @@ mod attachment;
 #[cfg(test)]
 #[path = "api_attachment_test.rs"]
 mod attachment_tests;
+#[cfg(test)]
+#[path = "steering/api_test.rs"]
+mod steering_tests;
 
 const MAX_CLIENTS: usize = 32;
 const CHANGE_GAP: Duration = Duration::from_secs(2);
@@ -616,12 +619,12 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
-                    "steering.get" => {
+                    "steering.get" | "steering.preview" | "steering.apply" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
                         } else {
                             requests.spawn(async move {
-                                let result = tokio::task::spawn_blocking(move || crate::steering::get(&request.params)).await
+                                let result = tokio::task::spawn_blocking(move || crate::steering::request(&request.method, &request.params)).await
                                     .unwrap_or_else(|_| Err(ApiError {code:"steering_unavailable".into(),message:"read worker failed".into(),hint:"retry".into()}));
                                 (id, result)
                             });
@@ -777,7 +780,7 @@ mod tests {
     fn healthy() -> (String, Option<u64>, Option<u64>) {
         ("local".into(), Some(123), Some(4))
     }
-    fn fixture() -> (tempfile::TempDir, PathBuf, Published, Server) {
+    pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, Published, Server) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vega/vegad.sock");
         let shared = Published::default();
@@ -807,6 +810,22 @@ mod tests {
             let error = client.call("steering.get", params).unwrap_err();
             assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, "steering_unavailable");
             assert!(client.call("health", json!({})).unwrap().is_object());
+        }
+    }
+
+    #[test]
+    fn steering_mutations_reject_bad_requests_without_disconnect() {
+        let (_dir,path,_,_server)=fixture();
+        let mut client=vega_api::Client::connect(&path).unwrap();
+        for (method,params) in [
+            ("steering.preview",json!({"project":"p","bead":"a","action":"go","unknown":true})),
+            ("steering.preview",json!({"project":"p","bead":"","action":"hold"})),
+            ("steering.apply",json!({"project":"p","preview":""})),
+            ("steering.apply",json!({"project":"p","preview":"id","bead":"a"})),
+        ] {
+            let error=client.call(method,params).unwrap_err();
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code,"steering_unavailable");
+            assert!(client.call("health",json!({})).unwrap().is_object());
         }
     }
 

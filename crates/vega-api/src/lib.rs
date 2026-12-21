@@ -18,6 +18,8 @@ pub const METHODS: &[&str] = &[
     "machines.watch",
     "project.overview",
     "steering.get",
+    "steering.preview",
+    "steering.apply",
     "notes.list",
     "notes.read",
     "notes.clear",

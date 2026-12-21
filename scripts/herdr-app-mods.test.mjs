@@ -4266,3 +4266,59 @@ test('vega Work ignores replies for previous project', async () => {
   await pending;
   assert.equal(h.mod.lastWork,undefined);
 });
+
+test('Work Go requires preview then explicit confirmation and changed previews need another click', async () => {
+  const h=load('vega-sidebar'), project='github.com/durandom/vega';
+  h.setProps({projectConfig:project,tab:'board',boardSource:{checkout:'/owner'}});
+  const task={id:'a',issue_type:'task',status:'open',title:'Task',can_steer:true};
+  const board={kind:'BoardV1',tracker:'tracker',mode:'off',controls_available:true,ready:[task],active:[],held:[],decisions:[]};
+  const calls=[];let changed=true;
+  h.api.exec=async (_command,args)=>{
+    const method=args[2],params=JSON.parse(args[3]);calls.push([method,params]);
+    if(method==='steering.get')return {code:0,stdout:JSON.stringify(board)};
+    if(method==='steering.preview')return {code:0,stdout:JSON.stringify({kind:'SteeringPreviewV1',id:'first',status:'preview',bead:'a',action:'go',old_labels:[],new_labels:['steer:go'],children:[{id:'a'}]})};
+    assert.equal(method,'steering.apply');
+    return {code:0,stdout:JSON.stringify(changed?{kind:'SteeringPreviewV1',id:'fresh',status:'changed',bead:'a',action:'go',children:[{id:'a'},{id:'late'}]}:{kind:'SteeringPreviewV1',id:'fresh',status:'applied',bead:'a',action:'go'})};
+  };
+  await h.mod.readBoard(h.cx);
+  const t={surface:'surface',raised:'raised',dim:'dim',blocked:'red',accent:'accent'};
+  withId(h.mod.boardTab(t),'steer-go-a').handlers.on_click(null,h.cx);await h.flush();
+  assert.deepEqual(calls.map(c=>c[0]),['steering.get','steering.preview']);
+  assert(withId(h.mod.boardTab(t),'work-confirm'));
+  withId(h.mod.boardTab(t),'work-confirm').handlers.on_click(null,h.cx);await h.flush();
+  assert.equal(calls.filter(c=>c[0]==='steering.apply').length,1);
+  assert.equal(h.mod.workPreview.id,'fresh');
+  assert(texts(h.mod.boardTab(t)).some(s=>s.includes('Work changed')));
+  assert(texts(h.mod.boardTab(t)).includes('Affected children: a, late'));
+  changed=false;
+  h.mod.readingBoard = {}; // an older poll must not suppress the post-action refresh
+  withId(h.mod.boardTab(t),'work-confirm').handlers.on_click(null,h.cx);await h.flush();
+  assert.equal(calls.filter(c=>c[0]==='steering.apply').at(-1)[1].preview,'fresh');
+  assert.equal(h.mod.workPreview,null);
+  assert.equal(calls.filter(c=>c[0]==='steering.get').length,3);
+  assert(texts(h.mod.boardTab(t)).includes('Steering applied and verified.'));
+});
+
+test('Work disables controls on stale/failed reads and excludes trackers and decisions',async()=>{
+  const h=load('vega-sidebar');h.setProps({projectConfig:'github.com/durandom/vega',tab:'board',boardSource:{checkout:'/owner'}});
+  const task={id:'task',can_steer:true},decision={id:'decision',can_steer:false},tracker={id:'tracker',can_steer:false};
+  h.mod.board={kind:'BoardV1',controls_available:true,ready:[task],decisions:[decision],active:[tracker]};
+  h.mod.lastWork=h.mod.board;h.mod.workScanAt=Date.now();
+  const t={};let view=h.mod.boardTab(t);
+  assert(!withId(view,'steer-go-decision'));assert(!withId(view,'steer-hold-tracker'));
+  assert(withId(view,'steer-go-task').handlers.on_click);
+  h.mod.workScanAt=Date.now()-31000;view=h.mod.boardTab(t);
+  assert(!withId(view,'steer-go-task').handlers.on_click);
+  h.mod.workScanAt=Date.now();h.mod.board='read failed';view=h.mod.boardTab(t);
+  assert(!withId(view,'steer-go-task').handlers.on_click);
+});
+
+test('Work ignores an action reply after switching projects',async()=>{
+  const h=load('vega-sidebar');h.setProps({projectConfig:'github.com/durandom/vega',tab:'board',boardSource:{checkout:'/owner'}});
+  h.mod.board={controls_available:true};h.mod.workScanAt=Date.now();
+  let finish;h.api.exec=()=>new Promise(resolve=>{finish=resolve;});
+  const action=h.mod.workAction('steering.preview',{bead:'a',action:'hold'},h.cx);
+  h.setProps({projectConfig:'other/project',tab:'overview'});h.mod.syncProjectTab(h.cx);
+  finish({code:0,stdout:JSON.stringify({kind:'SteeringPreviewV1',id:'old',status:'preview'})});
+  await action;assert.equal(h.mod.workPreview,null);
+});

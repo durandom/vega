@@ -1,0 +1,188 @@
+//! Durable confirmations and write journal. A pending row commits before Beads IO.
+use super::error;
+use super::intent::Plan;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::Duration;
+use vega_api::ApiError;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub id: String,
+    pub seq: i64,
+    pub at: String,
+    pub actor: String,
+    pub outcome: String,
+    pub plan: Plan,
+    pub retired: Vec<String>,
+}
+
+pub struct Store {
+    db: Connection,
+    // All owner API operations serialize, including across vegad processes.
+    _lock: Option<File>,
+}
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, ApiError> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| error("no steering state directory"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|_| error("cannot create steering state directory"))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.with_extension("lock"))
+            .map_err(|_| error("cannot open steering lock"))?;
+        lock.try_lock()
+            .map_err(|_| error("steering operation already running; retry"))?;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|_| error("cannot open steering state"))?;
+        Self::init(
+            Connection::open(path).map_err(|_| error("cannot open steering database"))?,
+            Some(lock),
+        )
+    }
+    fn init(db: Connection, lock: Option<File>) -> Result<Self, ApiError> {
+        db.busy_timeout(Duration::from_secs(1))
+            .map_err(|_| error("cannot configure steering database"))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS steer_event (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                project TEXT NOT NULL, bead TEXT NOT NULL, at TEXT NOT NULL,
+                actor TEXT NOT NULL, outcome TEXT NOT NULL, plan TEXT NOT NULL,
+                retired TEXT NOT NULL DEFAULT '[]');
+            CREATE INDEX IF NOT EXISTS steering_project ON steer_event(project,seq);",
+        )
+        .map_err(|_| error("cannot initialize steering database"))?;
+        Ok(Self { db, _lock: lock })
+    }
+    #[cfg(test)]
+    pub fn memory() -> Self {
+        Self::init(Connection::open_in_memory().unwrap(), None).unwrap()
+    }
+    pub fn events(&self, project: &str) -> Result<Vec<Event>, ApiError> {
+        let mut stmt = self.db.prepare("SELECT id,seq,at,actor,outcome,plan,retired FROM steer_event WHERE project=? ORDER BY seq")
+            .map_err(|_| error("cannot read steering journal"))?;
+        let values = stmt
+            .query_map([project], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|_| error("cannot query steering journal"))?;
+        values
+            .map(|r| {
+                let (id, seq, at, actor, outcome, plan, retired) =
+                    r.map_err(|_| error("cannot decode steering row"))?;
+                let plan: Plan = serde_json::from_str(&plan)
+                    .map_err(|_| error("invalid steering event plan"))?;
+                if plan.schema != 1
+                    || plan.project != project
+                    || plan.bead.is_empty()
+                    || (actor != "Slayer via Work"
+                        && !(actor == "unknown"
+                            && ["conflict", "superseded"].contains(&outcome.as_str())))
+                    || !["preview", "pending", "applied", "conflict", "superseded"]
+                        .contains(&outcome.as_str())
+                {
+                    return Err(error("unsupported or inconsistent steering event"));
+                }
+                Ok(Event {
+                    id,
+                    seq,
+                    at,
+                    actor,
+                    outcome,
+                    plan,
+                    retired: serde_json::from_str(&retired)
+                        .map_err(|_| error("invalid steering lifecycle state"))?,
+                })
+            })
+            .collect()
+    }
+    pub fn preview(&self, plan: Plan) -> Result<Event, ApiError> {
+        self.record(plan, "preview", "Slayer via Work")
+    }
+    pub fn observed(&self, plan: Plan) -> Result<Event, ApiError> {
+        self.record(plan, "conflict", "unknown")
+    }
+    fn record(&self, plan: Plan, outcome: &str, actor: &str) -> Result<Event, ApiError> {
+        let id = nuid::next().to_string();
+        let at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| error("cannot stamp steering action"))?;
+        let text =
+            serde_json::to_string(&plan).map_err(|_| error("cannot encode steering plan"))?;
+        self.db.execute("INSERT INTO steer_event(id,project,bead,at,actor,outcome,plan) VALUES(?,?,?,?,?,?,?)",
+            params![id,plan.project,plan.bead,at,actor,outcome,text]).map_err(|_| error("cannot save steering preview"))?;
+        Ok(Event {
+            id,
+            seq: self.db.last_insert_rowid(),
+            at,
+            actor: actor.into(),
+            outcome: outcome.into(),
+            plan,
+            retired: vec![],
+        })
+    }
+    pub fn outcome(&self, id: &str, value: &str) -> Result<(), ApiError> {
+        self.db
+            .execute(
+                "UPDATE steer_event SET outcome=? WHERE id=?",
+                params![value, id],
+            )
+            .map_err(|_| error("cannot record steering outcome"))?;
+        Ok(())
+    }
+    pub fn retire(&self, event: &Event, retired: &[String]) -> Result<(), ApiError> {
+        let text = serde_json::to_string(retired)
+            .map_err(|_| error("cannot encode steering lifecycle"))?;
+        self.db
+            .execute(
+                "UPDATE steer_event SET retired=? WHERE id=?",
+                params![text, event.id],
+            )
+            .map_err(|_| error("cannot save steering lifecycle"))?;
+        Ok(())
+    }
+    pub fn applied(&self, event: &Event) -> Result<(), ApiError> {
+        if event.actor != "Slayer via Work" {
+            return Err(error("unattributed conflicts need a new confirmation"));
+        }
+        // One atomic receipt retires older unresolved writes on this target.
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| error("steering journal busy"))?;
+        let result = (|| {
+            self.db.execute("UPDATE steer_event SET outcome='superseded' WHERE project=? AND bead=? AND seq<? AND outcome IN ('pending','conflict')",
+                params![event.plan.project,event.plan.bead,event.seq]).map_err(|_| error("cannot retire older steering uncertainty"))?;
+            self.outcome(&event.id, "applied")
+        })();
+        if result.is_ok() {
+            self.db
+                .execute_batch("COMMIT")
+                .map_err(|_| error("cannot commit steering receipt"))?;
+        } else {
+            let _ = self.db.execute_batch("ROLLBACK");
+        }
+        result
+    }
+}

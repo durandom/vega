@@ -69,7 +69,7 @@ serves the old and the new number for one release.
 | Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
-| Work | `steering.get {project, bead?}` (read-only BoardV1 or TicketV1) | owner Beads checkout |
+| Work | `steering.get {project, bead?}`, `steering.preview {project, bead, action}`, `steering.apply {project, preview}` | owner Beads checkout and steering journal |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
 | Machines | `machines.get`, `machines.watch` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
 | UI | `ui.register`, `ui.event`, `ui.toast.ack`, `ui.owner_tab` and events to the UI (below) | the `Ui` trait in the CLI |
@@ -469,11 +469,27 @@ runtime probe, terminal input or live app operation was used.
   read-only Beads query. BoardV1 includes the one open tracker card, Decisions,
   Ready, Active and Held. Optional bead ID returns TicketV1, including blocked,
   closed and epic tickets. Both carry schema, revision, mode and reasons. Missing
-  evidence is unknown. Slice one always reports mode off; labels cannot authorize
-  dispatch. No status cursor, mail acknowledgement or model wake changes on read.
+  evidence is unknown. Mode remains off without a dispatcher; labels alone cannot
+  authorize dispatch. Reads reconcile pending receipts and retire observed closures
+  in the local journal, but never write Beads. Unexpected label changes persist as
+  unknown-actor conflicts even if labels later revert. `steering_blocked` and
+  `unresolved_actions` expose project-wide pending/conflicting intent. No status cursor, mail acknowledgement or model wake changes on read.
   Missing/duplicate trackers and read errors fail explicitly. Work retains its last
   card and marks it stale 30 seconds after the last successful scan, on render. Card edit time is
   independent of scan time; next dispatcher check is unknown in this slice.
+- `steering.preview {project, bead, action}` and `steering.apply {project, preview}`
+  are Work's manual Slayer controls. Agents never call apply or change steer:*.
+  The socket trusts the mod; it cannot authenticate a human click. The configured
+  project owner must match the host's saved UAC checkout and Beads health. Preview
+  returns SteeringPreviewV1 with a durable confirmation ID, revision, target label
+  diff, affected children, exclusions, blockers, workers and Go that would emerge.
+  Confirm rechecks revision and children; a change returns a fresh preview requiring
+  another click. Applied IDs are idempotent. Pending writes commit before Beads IO,
+  verify afterward and reconcile by ID. Conflicting/uncertain writes keep the old
+  Hold until a verified action resolves them. Only target steering labels change;
+  epic Go records direct child membership, while Hold follows the current subtree.
+  State is in `$XDG_STATE_HOME/vega/steering.sqlite`; configuration and the accepted
+  close/reopen scan limit are in [Beads steering](beads-steering.md).
 - `notes.list` / `notes.watch` return note rows with unread state and source
   errors. Optional project/host filters match exact values. `notes.read` and
   `notes.clear` accept `upto: {host: id}`; omission uses the cached list's newest

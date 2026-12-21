@@ -414,7 +414,15 @@ checkout: BoardV1 pins the tracker card above Decisions/Ready/Active/Held, and
 TicketV1 opens linked IDs, including blocked, closed and epic tickets. Failed reads
 retain the last card, marked stale after 30 seconds; edit age and scan time are
 separate. Decisions open VegaInbox for Answer or Dismiss. Only vega gets Work in
-this slice because the one-lane pilot is scoped to vega; other projects retain Board.
+this pilot; other projects retain Board. Tasks and epics offer Go, Hold and Clear,
+excluding trackers and decisions. The first click shows the durable preview, label
+diff, children/exclusions, blockers, workers and Go that would emerge after Clear.
+Confirm is a separate click. If revision or children changed, Work shows a fresh
+preview and asks for another confirmation. Pending outcomes offer Recheck for the
+same action ID; conflicting writes require a new explicit preview. Read errors,
+stale scans, busy operations and missing/mismatched owner configuration disable
+controls. Only the Slayer clicks them; the socket uses the same trust as Inbox,
+not proof of a human click. Agents never call apply or change steering labels.
 
 For other projects, the link opens Board in the same window as the footer's Beads
 segment. The Board reads `bd show <id> --readonly --json` in the resolved checkout

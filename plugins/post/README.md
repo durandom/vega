@@ -162,3 +162,20 @@ separate stream-info grant, which generated host permissions do not include.
 The separate `vega history read/export` plugin uses a viewer seed for analysis.
 Optional metadata-only OTLP logs are off by default; configure `vega/otlp.toml`
 and restart vegad to opt in (the history design specifies the collector allowlist).
+
+Work steering uses the owner socket's `steering.get`, `steering.preview` and
+`steering.apply`. Configure `[projects."<full project ID>"] owner = "<host>"`
+in `$XDG_CONFIG_HOME/vega/steering.toml`; its host must match the saved local UAC
+checkout. Work disables controls without that match or a successful fresh scan.
+Only the Slayer uses the controls; the socket trusts Work as it trusts Inbox.
+Agents must never change `steer:*` labels or call `steering.apply`.
+
+Preview saves a confirmation ID and shows label changes, children, exclusions,
+blockers, running workers and Go that a Clear would expose. Confirm sends that ID;
+changed work returns a new preview and requires another click. The journal at
+`$XDG_STATE_HOME/vega/steering.sqlite` commits pending before a Beads write and
+verifies only the target's steering labels afterward. Unknown or unfinished writes
+block intent and retain the previous Hold. Unexpected label edits persist as
+unknown-actor conflicts, including after the labels revert. Rechecking an action ID reconciles its
+receipt; it does not invent a replacement action. No dispatcher is installed.
+See [Beads steering](../../docs/design/beads-steering.md) for batch and Hold rules.
