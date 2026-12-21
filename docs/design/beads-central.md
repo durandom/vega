@@ -1,9 +1,10 @@
 # One Beads SQL server on triton
 
-Status: design approved, 2026-12-20. TLS and [builder grants on triton](triton-builder.md) await Slayer decisions. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Status: design approved, 2026-12-20. The [Slayer chose tailnet transport and isolated build users](vega-bead:vega-w60ws.4.4.11). [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
 The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
 Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
 Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
+Activation also requires [moving all triton sentinels off the admin account](triton-builder.md).
 Orrery owns the service. Vega owns the clients.
 
 Every provisioned clone uses the same tailnet SQL endpoint directly, one database per project.
@@ -46,8 +47,9 @@ Verified on rhea with separate passworded users and a temporary private CA:
   produced either distinct IDs or an explicit duplicate error for one writer. Inspect the
   committed children before retrying. The probe checks titles, parent edges and working sets.
 
-These are sampled races. Fleet DNS certificates, administrative procedure restrictions,
-tailnet latency, the container and fleet recovery still need canary checks.
+These are sampled races on loopback. The [canary notes](vega-bead:vega-w60ws.4.4.9)
+track separate measurements against Orrery's isolated database, including client latency,
+concurrent commits and outage checks. Fleet access, alerting and recovery need separate sign-off.
 
 ## Service and access
 
@@ -65,11 +67,14 @@ a dedicated service OS account isolated from build users, persistent local data 
 `.doltcfg` including grants and branch control. Give the service its own Tailscale sidecar
 and DNS name. Set a dedicated tag and grant in Orrery's `cloud/tailscale` for approved
 clients on TCP 3306 only, no published host port or remotesapi.
-**TLS choice pending Slayer decision.** Propose SQL TLS over the tailnet. Orrery would
-issue a certificate for that DNS name from a private CA and distribute the CA to client trust stores.
-Require `BEADS_DOLT_SERVER_TLS=1` for init and runtime. Block rollout until bd verifies
-the chain and hostname and rejects an unknown CA, wrong name, expiry and plaintext.
-Tailnet-only transport requires an explicit decision. Never downgrade automatically.
+
+**Tailnet only.** The [transport decision](vega-bead:vega-w60ws.4.4.11) relies on Tailscale
+for encryption. Set `tls = false` only for `beads-sql.tailc66a3b.ts.net:3306`.
+The plugin checks this exact name and port and sets `BEADS_DOLT_SERVER_TLS=0` for
+attachment, health checks and project commands. It does not verify the network route.
+Check each client's DNS and tailnet route. Orrery must verify LAN isolation and denied
+hosts before rollout. Other endpoints require `tls = true` and use the system trust
+store. Missing `tls` fails configuration. A TLS failure never selects another mode.
 
 On triton's 32 threads and 124 GiB, start with two logical CPUs reserved for Dolt
 (exclude competing CI and AI workloads from those CPUs), `CPUWeight=500`,
@@ -118,10 +123,10 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
 access for the whole host, even if unreadable or malformed. Example layout for the UAC:
 
 ```toml
-host = "sql.example.org"
+host = "beads-sql.tailc66a3b.ts.net"
 port = 3306
 user = "client"
-tls = true
+tls = false
 bd = "/opt/bin/bd"
 
 [projects."example.org/team/project"]
@@ -130,7 +135,7 @@ prefix = "project"
 project_id = "identity-from-inventory"
 ```
 
-Use the original bd binary and the system trust store. The agent shim, Vega callers
+Use the original bd binary. The agent shim, Vega callers
 and `vega bd run -- -C <checkout> ready --json` share one route. Require a registration
 matching the Git common directory or a unique registered coordination project.
 Client metadata lives under `$XDG_STATE_HOME/vega/bd/clients/v2`. The plugin checks
@@ -159,7 +164,7 @@ and restart vegad under the write fence. A direct registration has no replicatio
 and cannot start a transfer. See [daemon reads](vegad.md#beads-sync).
 
 The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
-plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
+plugin requests TLS for a TLS-enabled endpoint and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
 tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
 The plugin caps ordinary project commands at 30 s. For vegad's background reads it
 budgets 3 s including setup before the daemon's outer 5 s deadline.

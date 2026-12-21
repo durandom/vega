@@ -128,8 +128,24 @@ project_id = "expected"
 "#,
         binary.display()
     );
-    fs::write(&config_file, text.replace("true", "false")).unwrap();
+    fs::write(&config_file, text.replace("tls = true", "tls = false")).unwrap();
     assert!(Config::load().is_err());
+    let tailnet = text
+        .replace("tls = true", "tls = false")
+        .replace("sql.example", "beads-sql.tailc66a3b.ts.net");
+    for invalid in [
+        tailnet.replace("3306", "3307"),
+        tailnet.replace("ts.net", "ts.net.example"),
+        tailnet.replace("beads-sql", "other"),
+        tailnet.replace("tls = false", ""),
+    ] {
+        fs::write(&config_file, invalid).unwrap();
+        assert!(Config::load().is_err());
+    }
+    fs::write(&config_file, &tailnet).unwrap();
+    let direct = Config::load().unwrap();
+    fs::write(&config_file, tailnet.replace("tls = false", "tls = true")).unwrap();
+    let encrypted = Config::load().unwrap();
     fs::write(&config_file, text.replace("sql.example", "127.0.0.1")).unwrap();
     assert!(Config::load().is_err());
     fs::write(&config_file, &text).unwrap();
@@ -147,6 +163,17 @@ project_id = "expected"
         since: 0,
         resumed: 0,
     };
+    // Both the identity probe and project commands use this child environment.
+    for (config, tls) in [(&direct, "0"), (&encrypted, "1")] {
+        let cmd = command(config, &p, &main);
+        let setting = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).unwrap().1.unwrap();
+        assert_eq!(setting("BEADS_DOLT_SERVER_TLS"), tls);
+        assert_eq!(
+            setting("BEADS_DOLT_SERVER_HOST"),
+            "beads-sql.tailc66a3b.ts.net"
+        );
+        assert_eq!(setting("BEADS_DOLT_SERVER_PORT"), "3306");
+    }
     assert!(store::save_project(&p));
     fs::create_dir_all(&data).unwrap();
     let metadata = cfg.metadata(&cfg.projects[key]);

@@ -139,7 +139,10 @@ fn command(config: &Config, p: &Project, cwd: &Path) -> Command {
         .env("BEADS_DOLT_SERVER_HOST", &config.host)
         .env("BEADS_DOLT_SERVER_PORT", config.port.to_string())
         .env("BEADS_DOLT_SERVER_USER", &config.user)
-        .env("BEADS_DOLT_SERVER_TLS", "1")
+        .env(
+            "BEADS_DOLT_SERVER_TLS",
+            if config.tls() { "1" } else { "0" },
+        )
         .env("BEADS_DOLT_POOL_READ_TIMEOUT", "3s")
         .env("BEADS_DOLT_POOL_WRITE_TIMEOUT", "3s");
     cmd
