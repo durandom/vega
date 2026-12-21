@@ -41,9 +41,9 @@ the current reference. Some describe proposals, research or one-time cutovers; c
 | [project-local-sync-cutover.md](design/project-local-sync-cutover.md) | Per-location bd and git sync state |
 | [project-local-consumers-cutover.md](design/project-local-consumers-cutover.md) | The remaining local consumers of project IDs |
 | [beads-sync.md](design/beads-sync.md) | `vega bd init`; vegad syncs each project's beads over a Dolt remote |
-| [beads-central.md](design/beads-central.md) | Approved design for direct Beads access to triton, pending TLS and sentinel access decisions |
+| [beads-central.md](design/beads-central.md) | Approved design for direct Beads access to triton, pending TLS and builder activation |
 | [beads-cutover.md](design/beads-cutover.md) | Disposable Dolt rehearsal, manifest checks and rollback runbook |
-| [triton-builder.md](design/triton-builder.md) | Proposed no-sudo account, spawn route and grants for triton build sentinels |
+| [triton-builder.md](design/triton-builder.md) | Builder-only hc spawn and Post role on triton, pending grants and live checks |
 | [host-spawn-measurement.md](design/host-spawn-measurement.md) | ganymede spawn baseline, isolated regression checks and UAC measurement procedure |
 | [git-sync.md](design/git-sync.md) | vegad fetches and fast-forwards project checkouts |
 | [ci-watch.md](design/ci-watch.md) | One CI poller per host; verdicts by mail |

@@ -1,3 +1,10 @@
+The triton entry always renders the restricted build host role. It can mail
+ganymede and itself as triton, consume its own inbox, publish its own history,
+read catalog and registry and write its own registry prefix. No commands,
+quarantine or response grants. Do not combine with --inbox-only, command grants
+or --lanista-writer. Retire the old identity before binding a new builder key.
+Rendering changes no live broker permissions.
+
 --viewer U...: a read-only user for a UI such as NUI (seed generated where the UI runs; only the public key here).
 It may list streams and read stream info, messages (STREAM.MSG.GET, DIRECT.GET) and consumer lists; it may not
 publish, ack, fetch, create consumers, delete, purge, update or create. The UI connection must use inbox prefix

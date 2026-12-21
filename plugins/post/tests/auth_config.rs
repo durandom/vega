@@ -221,3 +221,50 @@ fn retired_hosts_reject_active_identities_and_grants() {
         assert_eq!(out.status.code(), Some(2), "{invalid}: {out:?}");
     }
 }
+
+#[test]
+fn triton_builder_rejects_conflicting_roles_and_command_grants() {
+    let host = format!("triton={}", key());
+    let other = format!("other={}", key());
+    for flags in [
+        &["--inbox-only", "triton"][..],
+        &["--lanista-writer", "triton"],
+        &[
+            "--inbox-only",
+            "other",
+            "--cmd-grant",
+            "other=vega.cmd.triton.shell.other",
+        ],
+    ] {
+        let result = config(&host, &key(), &key())
+            .arg(&other)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("triton"));
+    }
+}
+
+#[test]
+fn triton_builder_relay_rejects_unverified_host_before_startup() {
+    for flags in [
+        &["relay", "start", "--require-builder"][..],
+        &["relay", "install"],
+        &["relay", "--once"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_vega-post"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("VEGA_POST_HOST", "triton")
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("builder"),
+            "{result:?}"
+        );
+    }
+}

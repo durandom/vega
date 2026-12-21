@@ -1,6 +1,8 @@
 # Build sentinels on triton
 
-Status: proposed, 2026-12-21. [Task](vega-bead:vega-w60ws.4.4.12) ·
+Status: implemented for review, 2026-12-21. The Vega UAC approved code
+in Post 1990. SSH, broker wiring and Codex login still need Slayer approval.
+Keep triton paused until operator verification. [Task](vega-bead:vega-w60ws.4.4.12) ·
 [Slayer decision](vega-bead:vega-w60ws.4.4.11). Central Dolt activation waits
 until **zero sentinels run as mhild**. Orrery owns the host and retains
 `mhild` for administration. The Vega UAC reports that Orrery created `builder`
@@ -23,12 +25,26 @@ control and parent records under the sudo account. SSH starts the builder core.
 Use the [user relay starter](../../plugins/post/README.md) and check the running
 daemon separately. Keep HOME, XDG state, sockets and PATH private to builder.
 
-After approval, guard spawn and recovery **before preparation**. Require the
-approved SSH target and an effective UID 1001 check over the same core. Reject
-stale aliases, via transports, failed probes, non-builder paths and overrides
-of identity, agent sockets or home. Validate the resolved checkout and worktree
-on the target. Cover local and resumed launches too. These checks detect mistakes.
-Orrery must remove all sentinel access to the admin account, including via
+[Vega's guard](../../crates/vega-herdr/src/builder.rs) requires the saved
+`triton` label, triton hostname, exact SSH target, permanent default hc session
+and no via command. It probes `/usr/bin/id -u` over that core before preparation,
+then runs `vega-post relay start --require-builder`. The user starter is
+idempotent. The relay and `prepare` check kernel hostname, real and effective
+UID/GID 1001, Post host, home, state paths and absence of an SSH agent.
+Before `terminal.run`, Vega checks the saved core ID, route and UID again.
+The probes and launch are separate RPCs. Freeze profile changes during use.
+
+Use `--kind codex --cwd /home/builder/src/<repo>`. The target checks that
+the existing directory and any returned worktree are real, builder-owned paths
+under that root. Keep Worktrunk layout and approved hooks there. Vega skips
+direnv and toolbox and refuses standalone `mux run`. The only `--env` choices
+are `VEGA_GATE_ROLE=reviewer` and `FORCE_COLOR=0` or `1`. Limit Codex arguments
+to model selection, reasoning effort and session resume. A missing checkout
+must be restored before reopen. Kept briefs, local launches and automatic
+shell recovery also require builder. Stale launch records fail closed.
+
+These checks detect mistakes. They cannot revoke SSH access or control a
+running builder process. Orrery must remove all sentinel access to the admin account, including via
 forwarded agents, privileged groups and shared writable startup files.
 
 ## Grants for the first lane
@@ -44,9 +60,10 @@ For Post, retain the [host role's](../../plugins/post/src/auth.rs) own
 `_INBOX_triton.>` replies, own history publication, catalog and registry reads
 and `$KV.VEGA_REGISTRY.triton.>` writes. Limit mail publication to
 `vega.inbox.ganymede.*.triton` and `vega.inbox.triton.*.triton`. No
-command or quarantine grants, admin, viewer or backup roles. This narrower broker policy
-needs explicit operator wiring and a denial test. The current standard host
-renderer grants wider mail and command rights. [Inbox-only quarantine](vegad.md#quarantine-inbox-only-replies)
+command or quarantine grants, admin, viewer or backup roles. `vega post auth-config`
+renders this role for the exact host name `triton`. Keep it off inbox-only lists.
+Applying the result is a separate operator action. Registry writes still require
+a trusted host because a subject ACL cannot filter rollup headers. [Inbox-only quarantine](vegad.md#quarantine-inbox-only-replies)
 strips typed completion. All lanes sharing builder can exercise its grants.
 Keep estate credentials, privileged groups, admin sockets, service volumes,
 Beads credentials and remote machine profiles out of this account.
@@ -77,5 +94,9 @@ Beads credentials and remote machine profiles out of this account.
    Never fall back to mhild.
 
 Checked on rhea against hc 0.1.23 machine add/rm and exec help, Codex login
-help and the linked source. Triton access, SSH restrictions, broker ACLs,
-authentication and the end-to-end checks remain unverified.
+help and the linked source. [Fake hc](../../plugins/mux/tests/hc_mux.rs) covers
+launch order, alias and identity rejection and retained briefs. A
+[loopback NATS test](../../plugins/post/src/registry_read_test.rs) checks
+parent/self mail and broker denials. Tests that simulate other accounts
+need an isolated hostname on triton. Real SSH, process ownership, live broker
+permissions, Codex login and end-to-end recovery remain unverified.

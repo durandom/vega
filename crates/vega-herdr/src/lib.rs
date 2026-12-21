@@ -4,6 +4,8 @@
 
 pub mod asks;
 pub mod badges;
+#[cfg(unix)]
+pub mod builder;
 pub mod capacity;
 pub mod catalog;
 #[cfg(unix)]

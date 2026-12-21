@@ -5,6 +5,13 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 357 · 2026-12-21
+
+- migration: Triton sentinel launches require builder's default hc core
+  via `triton-builder`. Post restricts the triton role to mail to ganymede
+  and itself. Keep launches paused until grants and operator checks in
+  [triton-builder.md](docs/design/triton-builder.md) are complete.
+
 ## 356 · 2026-12-20
 
 - feature: After central SQL cutover, vegad skips Beads replication and

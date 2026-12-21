@@ -406,6 +406,7 @@ impl Mux for Rex {
     fn machines(&self) -> Result<Vec<Machine>, Failure> {
         let name = crate::state::post_host();
         Ok(vec![Machine {
+            default_core_id: None,
             name: name.clone(),
             target: String::new(),
             host: name,
@@ -446,6 +447,8 @@ impl Mux for Rex {
         self.details(&resolve(query, deadline)?, &identity, deadline)
     }
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure> {
+        #[cfg(unix)]
+        crate::builder::local(false)?;
         spawn(self, spec)
     }
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {

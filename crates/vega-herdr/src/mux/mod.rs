@@ -249,6 +249,10 @@ impl Terminal {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
+    /// Permanent hc identity, only for a saved default session. Internal
+    /// launch evidence, deliberately absent from the inventory contract.
+    #[serde(skip)]
+    pub default_core_id: Option<String>,
     pub name: String,
     pub target: String,
     pub host: String,
@@ -258,6 +262,8 @@ pub struct Machine {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spawn {
+    #[cfg(unix)]
+    pub builder_route: Option<crate::builder::Route>,
     pub argv: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub cwd: Option<String>,

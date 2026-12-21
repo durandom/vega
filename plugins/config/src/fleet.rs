@@ -100,6 +100,7 @@ mod tests {
     use serde_json::json;
     fn machine(name: &str) -> Machine {
         Machine {
+            default_core_id: None,
             name: name.into(),
             target: String::new(),
             host: String::new(),

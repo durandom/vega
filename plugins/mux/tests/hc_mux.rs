@@ -4113,3 +4113,266 @@ fn prepare_authorizes_fresh_clone_only_under_host_policy_roots() {
         .contains("explicitly untrusted"));
     assert_eq!(fs::read_to_string(config_file).unwrap(), distrusted);
 }
+
+const BUILDER_ROUTE: &str = r#"{"machines":[{"name":"triton","id":"id","version":"0.1.23","state":"connected","host":"triton","target":"triton-builder","via":false}]}"#;
+const BUILDER_REPO: &str = "/home/builder/src/vega";
+
+fn builder_spawn(f: &Fixture, host: &str, cwd: &str) -> Command {
+    let mut command = f.cmd();
+    command.env("TEST_MACHINES", BUILDER_ROUTE).args([
+        "spawn",
+        "worker",
+        "--kind",
+        "codex",
+        "--machine",
+        host,
+        "--cwd",
+        cwd,
+    ]);
+    command
+}
+
+#[test]
+fn triton_builder_checks_same_core_before_prepare_and_launch() {
+    let f = Fixture::new();
+    success(
+        builder_spawn(&f, "triton", BUILDER_REPO)
+            .env("SSH_AUTH_SOCK", "/caller/only")
+            .args(["--", "-m", "chosen"])
+            .output()
+            .unwrap(),
+    );
+    let calls = f.calls();
+    let mut steps = vec![];
+    for call in &calls {
+        if call[0] == "exec" {
+            assert_eq!(call[2], "triton");
+            match call[6].as_str().unwrap() {
+                "/usr/bin/id" => steps.push("uid"),
+                "vega-post" => steps.push("relay"),
+                "vega-mux" if call[7] == "prepare" => {
+                    assert!(call
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a == "--require-builder"));
+                    steps.push("prepare");
+                }
+                "vega-mux" if call[7] == "record-spawn" => steps.push("record"),
+                _ => (),
+            }
+        } else if call[0] == "run" {
+            assert_eq!(call[1]["on"], "triton");
+            assert_eq!(call[1]["cwd"], BUILDER_REPO);
+            assert_eq!(call[1]["argv"][0], "codex");
+            assert!(!call.to_string().contains("/caller/only"));
+            steps.push("run");
+        }
+    }
+    assert_eq!(steps, ["uid", "relay", "prepare", "uid", "run", "record"]);
+}
+
+#[test]
+fn triton_builder_rejects_stale_routes_and_overrides_before_prepare() {
+    for (host, route, cwd, args) in [
+        (
+            "triton",
+            BUILDER_ROUTE.replace("triton-builder", "mhild@triton"),
+            BUILDER_REPO,
+            vec![],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.replace("false", "true"),
+            BUILDER_REPO,
+            vec![],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.replace("false", r#"false,"session":"admin""#),
+            BUILDER_REPO,
+            vec![],
+        ),
+        (
+            "old",
+            BUILDER_ROUTE.replacen("triton", "old", 1),
+            BUILDER_REPO,
+            vec![],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.into(),
+            "/home/builder/src/../../mhild",
+            vec![],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.into(),
+            BUILDER_REPO,
+            vec!["--env", "HOME=/home/mhild"],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.into(),
+            BUILDER_REPO,
+            vec!["--env", "SSH_AUTH_SOCK=/other"],
+        ),
+        (
+            "triton",
+            BUILDER_ROUTE.into(),
+            BUILDER_REPO,
+            vec![
+                "--",
+                "-m",
+                "chosen",
+                "-c",
+                "shell_environment_policy.set.HOME='/other'",
+            ],
+        ),
+    ] {
+        let f = Fixture::new();
+        let mut cmd = builder_spawn(&f, host, cwd);
+        cmd.env("TEST_MACHINES", route).args(&args);
+        if !args.contains(&"--") {
+            cmd.args(["--", "-m", "chosen"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("builder"),
+            "{out:?}"
+        );
+        assert!(!f.calls().iter().any(|v| v[0] == "exec" || v[0] == "run"));
+    }
+}
+
+#[test]
+fn triton_builder_probe_and_prepare_fail_closed() {
+    for fault in [
+        "admin",
+        "partial",
+        "exit",
+        "timeout",
+        "truncated",
+        "relay",
+        "changed",
+        "rebound",
+        "old",
+        "outside",
+    ] {
+        let f = Fixture::new();
+        let out = builder_spawn(&f, "triton", BUILDER_REPO)
+            .env("TEST_BUILDER_FAULT", fault)
+            .args(["--worktree", "branch", "--", "-m", "chosen"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{fault}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("builder"),
+            "{fault}: {out:?}"
+        );
+        let calls = f.calls();
+        assert_eq!(
+            calls.iter().any(|v| v[0] == "exec" && v[7] == "prepare"),
+            matches!(fault, "changed" | "rebound" | "old" | "outside")
+        );
+        assert!(!calls.iter().any(|v| v[0] == "run"));
+    }
+}
+
+#[test]
+fn triton_builder_target_and_recovery_refuse_unverified_identity() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .args([
+            "prepare",
+            "--require-builder",
+            "--kind",
+            "codex",
+            "--cwd",
+            BUILDER_REPO,
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("builder_required"),
+        "{out:?}"
+    );
+    f.spawn();
+    let out = f
+        .cmd()
+        .env("VEGA_POST_HOST", "triton")
+        .args(["reopen", "t8"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("builder"),
+        "{out:?}"
+    );
+    assert_eq!(f.calls().iter().filter(|v| v[0] == "run").count(), 1);
+}
+
+#[test]
+fn triton_builder_kept_brief_rechecks_owner_before_send() {
+    let f = Fixture::new();
+    let result = builder_spawn(&f, "triton", BUILDER_REPO)
+        .env("TEST_UNDELIVERED", "1")
+        .args(["--prompt", "saved task", "--", "-m", "chosen"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("brief_not_delivered"),
+        "{result:?}"
+    );
+    let failed = f
+        .cmd()
+        .env("TEST_MACHINES", BUILDER_ROUTE)
+        .env("TEST_BUILDER_FAULT", "admin")
+        .args(["spawn", "--resume", "triton/t8"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("builder_required"),
+        "{failed:?}"
+    );
+    assert!(!f.calls().iter().any(|v| v[0] == "send"));
+    success(
+        f.cmd()
+            .env("TEST_MACHINES", BUILDER_ROUTE)
+            .args(["spawn", "--resume", "triton/t8"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(f.calls().iter().filter(|v| v[0] == "send").count(), 1);
+}
+
+#[test]
+fn triton_builder_standalone_run_cannot_substitute_labels_for_preparation() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .env("TEST_MACHINES", BUILDER_ROUTE)
+        .args([
+            "--machine",
+            "triton",
+            "run",
+            "--name",
+            "worker",
+            "--meta",
+            "vega.role=sentinel",
+            "--",
+            "codex",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("builder_required"),
+        "{out:?}"
+    );
+    assert!(!f.calls().iter().any(|v| v[0] == "run"));
+}

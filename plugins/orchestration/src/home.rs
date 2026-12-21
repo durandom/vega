@@ -714,6 +714,7 @@ mod tests {
         view.entries.insert(vega_registry::link_key("here","io","fixture:p1"),json!({"parent_host":"here","parent":"fixture:p0","child_host":"io","pane":"fixture:p1","question":"reply owed","name":"test"}));
         let panes = members(&view, "github.com/durandom/vega");
         let machines = vec![vega_herdr::mux::Machine {
+            default_core_id: None,
             name: "io".into(),
             target: "ssh://me@io-wsl:2222".into(),
             host: String::new(),

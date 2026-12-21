@@ -324,6 +324,12 @@ impl Mux for Hc {
             .iter()
             .map(|m| {
                 Ok(Machine {
+                    default_core_id: m["id"]
+                        .as_str()
+                        .filter(|id| {
+                            !id.is_empty() && m["session"].is_null() && m["temporary"] != true
+                        })
+                        .map(str::to_owned),
                     name: m["name"]
                         .as_str()
                         .ok_or_else(|| bad("machine has no name"))?
@@ -392,6 +398,8 @@ impl Mux for Hc {
         terminal(&call("terminal.get", json!({"terminal":target}))?)
     }
     fn spawn(&self, spec: &Spawn) -> Result<Terminal, Failure> {
+        #[cfg(unix)]
+        crate::builder::before_run(self, spec)?;
         spawn_with_rpc(spec, crate::hc::rpc)
     }
     fn send(&self, id: &TerminalId, text: &str, guard: Guard) -> Result<Sent, Failure> {

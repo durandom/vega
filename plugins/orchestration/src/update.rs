@@ -380,6 +380,7 @@ mod tests {
             },
         }];
         let machines = vec![vega_herdr::mux::Machine {
+            default_core_id: None,
             name: "io".into(),
             target: "ssh://me@io-wsl:22".into(),
             host: String::new(),

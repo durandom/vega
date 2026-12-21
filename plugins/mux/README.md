@@ -123,6 +123,16 @@ For a pre-record terminal, run `vega mux import <pane> --kind <kind> --cwd <path
 matching local session log. Import never overwrites a spawn record or starts a
 new process in the pane. Use `reopen` separately to resume the verified session.
 
+[Triton build sentinels](../../docs/design/triton-builder.md) require the
+`triton-builder` SSH target, builder's default hc core and Codex. The grants
+are pending. Spawn checks the core before preparation and terminal creation.
+Use a real builder-owned checkout under `/home/builder/src` and keep it for
+recovery. Standalone `run`, toolbox, direnv and SSH agent overrides are refused.
+Only the reviewer role and FORCE_COLOR 0 or 1 may be set with `--env`.
+See `spawn --help` for the allowed Codex arguments.
+
+The following environment rules describe other hosts.
+
 Local spawns forward the caller's `SSH_AUTH_SOCK` when set, including worktrees.
 Remote spawns (`--machine`) use the target's login environment and never forward
 the caller's socket path. An explicit `--env SSH_AUTH_SOCK=...` wins for every

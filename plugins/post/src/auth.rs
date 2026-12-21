@@ -370,7 +370,24 @@ pub fn render(
         // Commands (vegad M3b): a host requests as itself and serves its own
         // subject; replies go back through `allow_responses`. An inbox-only
         // host may send exactly the command subjects granted to it.
-        let (note, send, serve, responses) = if inbox_only.contains(h) {
+        let (note, send, serve, responses) = if h == vega_herdr::builder::HOST {
+            // Keep typed parent mail. No command channel, response grants,
+            // quarantine, catalog writes or mail to any other host.
+            (
+                " (build host)".into(),
+                format!(
+                    r#"
+          "vega.inbox.ganymede.*.{h}",
+          "vega.inbox.{h}.*.{h}",
+          "$KV.VEGA_REGISTRY.{h}.>",
+          "$JS.API.STREAM.INFO.KV_VEGA_REGISTRY",
+          "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.>",{}"#,
+                    catalog_grants(h, None)
+                ),
+                String::new(),
+                String::new(),
+            )
+        } else if inbox_only.contains(h) {
             let mut grants: String = cmd_grants
                 .iter()
                 .filter(|(g, _)| g == h)

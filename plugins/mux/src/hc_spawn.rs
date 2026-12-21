@@ -1,5 +1,6 @@
 //! Mux owns terminal creation and input; vega retains launch policy and lineage.
 use super::*;
+use vega_herdr::builder;
 use vega_herdr::mux::{self, Exec, ExecOutput, Spawn, State};
 use vega_herdr::state::SpawnRecord;
 use vega_herdr::ui;
@@ -41,10 +42,16 @@ pub fn spawn(
             "use --at tab, or --worktree <branch>",
         ));
     }
+    let local_builder = builder::local(false)?;
+    let mut builder_route = local_builder.then_some(builder::Route::Local);
     if let Some(m) = machine() {
+        if local_builder {
+            return Err(builder::denied());
+        }
         vega_herdr::hc::check_direction(m)?;
         vega_herdr::paused::check(m)?;
         let list = mux.machines()?;
+        builder_route = builder::route(m, &list)?;
         if !list.iter().any(|saved| saved.name == m) {
             let here = vega_herdr::state::post_host();
             return Err(Failure::new(
@@ -53,6 +60,16 @@ pub fn spawn(
                 &format!("check `hc machine ls` on {here} and use the exact saved label"),
             ));
         }
+    }
+    let builder_host = builder_route.is_some();
+    let mut cwd =
+        cwd.unwrap_or_else(|| env::current_dir().unwrap_or_default().display().to_string());
+    if machine().is_none() {
+        cwd = expand_home(&cwd, &env::var("HOME").unwrap_or_default());
+    }
+    if builder_host {
+        builder::launch(kind, user, extra)?;
+        builder::preflight(mux, machine(), &cwd, true)?;
     }
     match backend::info(name) {
         Ok(v) if v.state == State::Live => {
@@ -67,12 +84,10 @@ pub fn spawn(
         Err(f) => return Err(f),
     }
     let own = mux.own().ok().flatten();
-    let mut cwd =
-        cwd.unwrap_or_else(|| env::current_dir().unwrap_or_default().display().to_string());
-    if machine().is_none() {
-        cwd = expand_home(&cwd, &env::var("HOME").unwrap_or_default());
-    }
     let selection = tier::select(kind, tier, extra, Some(&cwd), policy.map(|p| p.effort))?;
+    if builder_host {
+        builder::launch(kind, user, &selection.args)?;
+    }
     if let Some(policy) = policy {
         policy.record(&selection, Some(&cwd))?;
     }
@@ -126,8 +141,7 @@ pub fn spawn(
         .and_then(|v| v["executable"].as_str())
         .unwrap_or(kind)
         .to_string();
-    let launcher = machine()
-        .is_none()
+    let launcher = (machine().is_none() && !builder_host)
         .then(vega_herdr::launch::toolbox_launcher)
         .flatten();
     let (trust_line, direnv) = if let Some(prepared) = remote_prepared {
@@ -137,6 +151,8 @@ pub fn spawn(
                 prepared["platform"] != "windows" && matches!(kind, "codex" | "pi" | "agy")
             }),
         )
+    } else if builder_host {
+        (trust::apply(kind, &cwd), None)
     } else {
         (
             trust::apply(kind, &cwd),
@@ -210,6 +226,10 @@ pub fn spawn(
         .filter(|kv| !user.contains(kv))
         .collect();
     if let Some(p) = prompt {
+        if builder_host {
+            // A brief starting with '-' must never become a Codex option.
+            args.push("--".into());
+        }
         args.extend(prompt_flag(kind).map(String::from));
         args.push(if no_parent && own.is_none() {
             p.into()
@@ -220,7 +240,9 @@ pub fn spawn(
     if let Some(w) = visible_env_warning(user, launcher.is_some()) {
         eprintln!("{w}");
     }
-    trust::apply_direnv(&mut args, direnv);
+    if !builder_host {
+        trust::apply_direnv(&mut args, direnv);
+    }
     let args = match &launcher {
         Some(l) => vega_herdr::launch::toolbox_argv(
             l,
@@ -232,6 +254,7 @@ pub fn spawn(
         None => args,
     };
     let mut spec = Spawn {
+        builder_route,
         argv: args,
         env: launch_env
             .iter()
@@ -416,6 +439,9 @@ fn startup_dialog(
 /// Prepare on the target: filesystem paths and worktrunk hooks belong there.
 fn prepare_remote(target: &str, kind: &str, cwd: &str, place: &Place) -> Result<Value, Failure> {
     let mut args = vec!["vega-mux", "prepare", "--kind", kind, "--cwd", cwd];
+    if target == builder::HOST {
+        args.push("--require-builder");
+    }
     if let Place::Worktree { branch, base } = place {
         args.extend(["--worktree", branch]);
         if let Some(base) = base {
@@ -445,6 +471,15 @@ fn prepare_remote(target: &str, kind: &str, cwd: &str, place: &Place) -> Result<
             )
         })?;
     let prepared = exec_output(target, &wrapped)?;
+    if target == builder::HOST {
+        if wrapped.signal.is_some() || wrapped.truncated || wrapped.timed_out
+            || prepared["builder_uid"] != builder::UID || prepared["platform"] == "windows"
+            || (!matches!(place, Place::Worktree { .. }) && prepared["cwd"] != cwd)
+        {
+            return Err(builder::denied());
+        }
+        builder::path(prepared["cwd"].as_str().ok_or_else(builder::denied)?)?;
+    }
     if prepared["schema"] != 1
         || !prepared
             .get("trust")
@@ -579,8 +614,20 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
             "inspect `vega mux show` before sending another prompt",
         )
     })?;
+    let address = backend::address(pane)?;
+    let id = mux::TerminalId::parse(&address);
+    let owner = id.as_ref().and_then(|id| id.machine.as_deref()).or(machine());
+    let api = mux::current()?;
+    let builder_host = builder::endpoint(api, owner)?.is_some();
+    if builder_host {
+        builder::launch(&r.kind, &[], &[])?;
+        builder::preflight(api, owner, &r.cwd, false)?;
+    }
     let a = backend::agent(pane)?;
-    if !same_agent(&r, &a["result"]["agent"]) {
+    let agent = &a["result"]["agent"];
+    if !same_agent(&r, agent) || (builder_host
+        && (str_of(agent, "cwd") != r.cwd || str_of(agent, "agent") != r.kind))
+    {
         return Err(Failure::new(
             "pane_reused",
             "terminal no longer matches the saved brief",
@@ -590,7 +637,7 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
     backend::send(
         pane,
         &r.brief,
-        handoff(r.no_parent, mode_of(machine(), pane, &r.name)).0,
+        handoff(r.no_parent, mode_of(owner, &address, &r.name)).0,
     )?;
     drop_kept_brief(pane);
     println!("prompt: sent");

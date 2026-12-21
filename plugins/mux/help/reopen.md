@@ -11,7 +11,11 @@ refreshes its session ID and records the checkout. The receipt includes a reopen
 command and a manual fallback for supported sessions. Use `vega mux closed` to
 list local records without a live terminal. Older records can lack Git details.
 
-If a linked worktree was removed, reopen uses the original repository and saved
+On triton, use the builder login and an existing builder-owned checkout. Recovery
+checks the core UID and rejects stale launch arguments or environment. Restore a
+missing checkout before reopening. Never resume as the admin user.
+
+On other hosts, if a linked worktree was removed, reopen uses the original repository and saved
 local branch to recreate it at the exact recorded path. It never creates a branch
 or replaces an unrelated directory. If the linked worktree still exists, its
 repository and branch must match the receipt. Switching branches or detaching

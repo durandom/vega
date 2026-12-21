@@ -69,6 +69,9 @@ fn wt_switch(repo: &str, branch: &str, base: Option<&str>) -> Result<(String, St
     if !out.status.success() || path.is_empty() || path == "-" {
         return Err(wt_failure(&stderr, repo));
     }
+    if vega_herdr::builder::local(false)? {
+        vega_herdr::builder::checkout(path)?;
+    }
     let v = json.as_ref().unwrap();
     let mut how = match (str_of(v, "action"), exists, base) {
         ("created", false, _) => format!("created from {} via wt", str_of(v, "base_branch")),
