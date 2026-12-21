@@ -29,8 +29,10 @@ code, bundled dependencies or generated artifacts are included in this change.
 
 [Codeberg](https://codeberg.org/explore/repos?q=beads) was searched too, but the web search tool reports its domain blocked by robots.txt;
 no independently verified Codeberg candidate was established. That coverage is **unknown**,
-not evidence that no such client exists. Backend rewrites such as `br`/`beads-rs` are not UI
-fork targets: vega needs to keep its installed bd client and both current storage modes.
+not evidence that no such client exists. Backend rewrites such as
+[`br`](https://github.com/Dicklesworthstone/beads_rust) and
+[`beads-rs`](https://github.com/fwindolf/beads-rs) are not UI fork targets: vega needs to keep
+its installed bd client and both current storage modes.
 
 Dates below are default-branch commit dates and GitHub release publication dates, normalized
 to UTC. `—` means `/releases/latest` returned 404; it does not mean there are no tags or other
@@ -279,7 +281,8 @@ is a multi-rig agent/convoy/event dashboard with intervention actions, rather th
 Work/card/steering editor. Gas City's [dashboard command](https://github.com/gastownhall/gascity/blob/7d8f39810b575b316f67bd7b10701f5f049f1c00/cmd/gc/cmd_dashboard.go)
 opens/serves its web dashboard; it is not the requested Rust/mouse TUI fork. Neither was built
 here. Mardi Gras supplies an actual terminal supervisor frontend for both, which is why it is
-in the client comparison. Ralph TUI is an agent-loop orchestrator with tracker plugins, not a
+in the client comparison. [Ralph TUI](https://github.com/subsy/ralph-tui) is an agent-loop
+orchestrator with [tracker plugins](https://ralph-tui.com/docs/plugins/trackers/beads-rust), not a
 replacement for vega's human-only steering frontend; retain orchestration in vega.
 
 ## Evidence and repeatability
