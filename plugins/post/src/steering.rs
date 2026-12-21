@@ -13,7 +13,7 @@ fn error(message: impl Into<String>) -> ApiError {
     }
 }
 
-pub fn get(params: &Value) -> Result<Value, ApiError> {
+fn project_param(params: &Value) -> Result<&str, ApiError> {
     let project = params["project"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -27,6 +27,11 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
     {
         return Err(error("expected project and optional bead ID"));
     }
+    Ok(project)
+}
+
+pub fn get(params: &Value) -> Result<Value, ApiError> {
+    let project = project_param(params)?;
     if vega_herdr::state::project_uac_of(project)
         .is_none_or(|(_, host)| host != vega_herdr::state::post_host())
     {
@@ -279,5 +284,23 @@ mod tests {
         let mut duplicate = rows.clone();
         duplicate.push(rows[0].clone());
         assert!(board("project", &duplicate, None, 30).is_err());
+    }
+    #[test]
+    fn params_reject_unknown_keys_and_invalid_values_before_any_read() {
+        for p in [
+            json!({}),
+            json!([]),
+            json!({"project":""}),
+            json!({"project":7}),
+            json!({"project":"p","bead":""}),
+            json!({"project":"p","bead":null}),
+            json!({"project":"p","extra":true}),
+        ] {
+            assert_eq!(project_param(&p).unwrap_err().code, "steering_unavailable");
+        }
+        assert_eq!(
+            project_param(&json!({"project":"full/project","bead":"id"})).unwrap(),
+            "full/project"
+        );
     }
 }

@@ -800,6 +800,17 @@ mod tests {
     }
 
     #[test]
+    fn steering_errors_keep_the_connection_usable() {
+        let (_dir, path, _, _server) = fixture();
+        let mut client = vega_api::Client::connect(&path).unwrap();
+        for params in [json!({"project":"missing/steering-fixture"}), json!({"project":"p","bead":""}), json!({"project":"p","unknown":true})] {
+            let error = client.call("steering.get", params).unwrap_err();
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, "steering_unavailable");
+            assert!(client.call("health", json!({})).unwrap().is_object());
+        }
+    }
+
+    #[test]
     fn two_clients_schemas_errors_and_private_socket() {
         let (_dir, path, _shared, server) = fixture();
         assert_eq!(

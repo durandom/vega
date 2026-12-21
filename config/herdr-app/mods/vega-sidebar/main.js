@@ -207,6 +207,7 @@ const kidStatus = (k, listed) => {
   return s === "error" ? "blocked" : s;
 };
 // Later stages add tab descriptors and renderers here without changing the shell.
+const WORK_PROJECT = "github.com/durandom/vega"; // One-project pilot; retain Board elsewhere.
 const PROJECT_TABS = [{ id: "overview", label: "Overview", render: "overviewTab" }, { id: "board", label: "Board", render: "boardTab" },
   { id: "decisions", label: "Decisions", render: "decisionsTab" },
   { id: "asks", label: "Asks", render: "asksTab" }, { id: "notes", label: "Notes", render: "notesTab" },
@@ -1305,7 +1306,7 @@ export default class Agents extends View {
 
   async readLinkedBead(linked, source, cx) {
     try {
-      if (props().projectConfig === "github.com/durandom/vega") {
+      if (props().projectConfig === WORK_PROJECT) {
         if (!source?.checkout) throw new Error("No owner checkout known for this project.");
         const r = await inCheckout(source.machine, source.checkout, "vega", ["api", "call", "steering.get", JSON.stringify({ project: props().projectConfig, bead: linked.id })]);
         if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Ticket unavailable");
@@ -1328,7 +1329,7 @@ export default class Agents extends View {
     const bd = args => readBoardJson(source, args);
     let board;
     try {
-      if (props().projectConfig === "github.com/durandom/vega") {
+      if (props().projectConfig === WORK_PROJECT) {
         if (!source?.checkout) throw new Error("No owner checkout known for this project.");
         const r = await inCheckout(source.machine, source.checkout, "vega", ["api", "call", "steering.get", JSON.stringify({ project: props().projectConfig })]);
         if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Work unavailable");
@@ -1345,11 +1346,11 @@ export default class Agents extends View {
     if (board?.kind === "BoardV1") { this.lastWork = board; this.workScanAt = Date.now(); }
     const sig = JSON.stringify(board);
     if (sig !== this.boardSig) { this.boardSig = sig; this.board = board; cx.notify(); }
-    else if (project === "github.com/durandom/vega") cx.notify();
+    else if (project === WORK_PROJECT) cx.notify();
   }
 
   boardTab(t) {
-    if (props().projectConfig === "github.com/durandom/vega") return this.workTab(t);
+    if (props().projectConfig === WORK_PROJECT) return this.workTab(t);
     const section = (label, n) => h_flex().gap(8).items_center().pt(4)
       .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()}${n === undefined ? "" : ` ${n}`}`))
       .child(div().flex_1().h(1).bg(t.border));
@@ -1641,7 +1642,7 @@ export default class Agents extends View {
       .child(h_flex().gap(8).children(PROJECT_TABS.map(item => div().id(`project-tab-${item.id}`)
         .px(8).py(5).rounded(6).cursor_pointer().when(item.id === tab.id, el => el.bg(t.raised))
         .on_click((_e, cx) => { this.projectTab = item.id; if (item.id === "models") cx.spawn(cx => this.readModels(cx)); if (item.id === "board") cx.spawn(cx => this.readBoard(cx)); if (item.id === "notes") cx.spawn(cx => this.readNotes(cx)); cx.notify(); })
-        .child(item.id === "board" && props().projectConfig === "github.com/durandom/vega" ? "Work" : item.id === "notes" && this.notes?.length ? `${item.label} ${this.notes.filter(n => n.unread).length || ""}`.trim() : item.label))))
+        .child(item.id === "board" && props().projectConfig === WORK_PROJECT ? "Work" : item.id === "notes" && this.notes?.length ? `${item.label} ${this.notes.filter(n => n.unread).length || ""}`.trim() : item.label))))
       .when(Boolean(this.configError), el => el.child(div().text_color(t.blocked).child(this.configError)))
       .child(v_flex().id(`project-body-${tab.id}`).flex_1().min_h(0).overflow_y_scrollbar()
         .child(tab.id !== "config" ? this[tab.render](t) : this.loading ? div().child("Loading…") : this.nameInput ? this[tab.render](t) : div().child("Config unavailable")));
