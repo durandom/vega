@@ -90,6 +90,7 @@ fn open(row: &Value) -> bool {
     row["status"] != "closed" && row["status"] != "tombstone"
 }
 fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<Value, ApiError> {
+    // Revision detects changes within this build; it is not a cross-release identity.
     let mut hash = DefaultHasher::new();
     serde_json::to_string(rows)
         .unwrap_or_default()

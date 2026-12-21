@@ -2070,27 +2070,33 @@ fn card_set() -> Result<(), Failure> {
             "check bd and the one open uac-tracker epic",
         )
     };
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     std::io::stdin()
         .take(65537)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|_| fail())?;
-    let input: Input = serde_json::from_str(&text).map_err(|_| {
+    if bytes.len() > 65536 {
+        return Err(Failure::new(
+            "usage",
+            "maximum input 64 KiB",
+            "vega uac card set < card.json",
+        ));
+    }
+    let input: Input = serde_json::from_slice(&bytes).map_err(|_| {
         Failure::new(
             "usage",
             "expected JSON fields eli5, tldr, evidence, next_decision",
             "vega uac card set < card.json",
         )
     })?;
-    if text.len() > 65536
-        || [
-            &input.eli5,
-            &input.tldr,
-            &input.evidence,
-            &input.next_decision,
-        ]
-        .iter()
-        .any(|s| s.trim().is_empty())
+    if [
+        &input.eli5,
+        &input.tldr,
+        &input.evidence,
+        &input.next_decision,
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
     {
         return Err(Failure::new(
             "usage",
