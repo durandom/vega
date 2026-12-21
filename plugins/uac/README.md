@@ -9,7 +9,12 @@ age, or `unknown` without mail metadata. Unknown does not prove an empty inbox;
 inspect `vega post log --pane <pane>` on the owning host for broker read status.
 
 Commands: `vega uac`, `claim`, `release`, `adopt`, `ask`, `status`, `answer`, `land`, `prune`,
-`grant`, `revoke`, `grants`, `group`, `park`, `hold`, `unpark`.
+`grant`, `revoke`, `grants`, `group`, `park`, `hold`, `unpark`, `card set`.
+
+`vega uac card set < card.json` publishes the pinned Work update on the tracker.
+Use JSON strings `eli5`, `tldr`, `evidence`, `next_decision`; editor and UTC edit
+time are stamped by the command. Publishing verifies the stored card and preserves
+the status cursor, description and notes.
 
 `vega uac adopt hc:<host>/<pane>` records parent, mode and briefing time on the
 lane host, with checked persistence and a confirmed reply before success or mail.

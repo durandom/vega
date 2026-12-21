@@ -13,6 +13,9 @@ VEGA coordinates; Slayer decides.
 - Repo groups: `vega uac group --help`.
 - Beads: in progress and ready.
 - `vega uac ask "<question>"`: what other sessions do.
+- `vega uac card set < card.json`: publish Work on first claim and material changes.
+  JSON strings: `eli5`, `tldr`, `evidence`, `next_decision`; stamps editor/time, verifies
+  metadata.vega_card, preserves the status cursor.
 
 Brief Slayer.
 

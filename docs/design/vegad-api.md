@@ -69,11 +69,12 @@ serves the old and the new number for one release.
 | Terminals | `terminal.spawn`, `terminal.send`, `terminal.keys`, `terminal.read`, `terminal.kill`, `terminal.dismiss` | `vega mux run/kill/dismiss` from mods |
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
+| Work | `steering.get {project, bead?}` (read-only BoardV1 or TicketV1) | owner Beads checkout |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
 | Machines | `machines.get`, `machines.watch` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
 | UI | `ui.register`, `ui.event`, `ui.toast.ack`, `ui.owner_tab` and events to the UI (below) | the `Ui` trait in the CLI |
 
-Board, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
+Other boards, models, windows, services and browsers stay CLI calls in the first version. They move when a second UI
 needs them.
 
 A `watch` sends a snapshot first, so a client that reconnects needs no history. Events carry no display
@@ -463,6 +464,16 @@ runtime probe, terminal input or live app operation was used.
   rows with `mode` and `endpoint` on each row. Failed reads clear affected rows or
   counts. Check `sources` for errors. The health report has a 7 s deadline and each
   requested summary has 5 s.
+- `steering.get {project, bead?}` reads the full project ID on its owner host.
+  It validates the saved local UAC checkout and Beads health, then runs a bounded
+  read-only Beads query. BoardV1 includes the one open tracker card, Decisions,
+  Ready, Active and Held. Optional bead ID returns TicketV1, including blocked,
+  closed and epic tickets. Both carry schema, revision, mode and reasons. Missing
+  evidence is unknown. Slice one always reports mode off; labels cannot authorize
+  dispatch. No status cursor, mail acknowledgement or model wake changes on read.
+  Missing/duplicate trackers and read errors fail explicitly. Work retains its last
+  card and marks it stale after two missed 15-second refreshes. Card edit time is
+  independent of scan time; next dispatcher check is unknown in this slice.
 - `notes.list` / `notes.watch` return note rows with unread state and source
   errors. Optional project/host filters match exact values. `notes.read` and
   `notes.clear` accept `upto: {host: id}`; omission uses the cached list's newest
@@ -875,7 +886,7 @@ The Slayer approved these on 2026-12-14.
 2. The CLI without vegad: terminal primitives keep working directly against the mux.
 3. Projection files stay as an adapter for herdr-app if its mods cannot hold a connection.
 4. Other hosts: a UI reads and acts on them only through its own vegad and NATS, not through `hc exec`.
-5. First version: the method table above. Board, models, windows, services and browsers stay CLI calls.
+5. First version: the method table above. Other boards, models, windows, services and browsers stay CLI calls.
 6. Focus and place with several UIs: the UI with the latest human input wins.
 7. The health check is the first step, before any switch.
 8. Order of the epic: health check, vegad login service (vega-105f.14) and this API, then Rex, then the
