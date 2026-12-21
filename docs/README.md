@@ -17,6 +17,10 @@
 - What changed per version: [CHANGELOG.md](../CHANGELOG.md).
 - Writing agent skills: [skill_best_practices.md](skill_best_practices.md).
 
+## Research
+
+- [Beads-driven software factories](research/beads-factories.md) compares Yegge’s workflows with vega and proposes a label-driven UAC pilot.
+
 ## Design docs (background)
 
 Decision records and research, written while building vega. They explain why; the CLI guides and `--help` are
