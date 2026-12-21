@@ -321,12 +321,36 @@ pub fn resume_in_place(r: &SpawnRecord, session: &str) -> Result<String, Failure
     if crate::builder::local(false)? {
         crate::builder::core(crate::mux::current()?, None, false)?;
     }
+    #[cfg(unix)]
+    let admission = if let Some(context) = &r.steering {
+        Some(crate::steering::guard::recovery(
+            context,
+            &r.pane,
+            if context.dispatch.is_some() {
+                "recover"
+            } else {
+                "resume"
+            },
+            serde_json::json!({}),
+        )?)
+    } else {
+        None
+    };
     // No caller: a shell gets the bare line, never a tagged message.
     crate::hc::rpc(
         "terminal.send",
         serde_json::json!({"terminal": r.pane, "text": line}),
         crate::DAEMON_CALL_TIMEOUT,
     )?;
+    #[cfg(unix)]
+    if let Some(context) = r.steering.as_ref().filter(|c| c.dispatch.is_some()) {
+        crate::steering::guard::recovery(
+            context,
+            &r.pane,
+            "recovered",
+            serde_json::json!({"pane":r.pane,"nonce":admission.as_ref().and_then(|v|v["dispatch"]["nonce"].as_str())}),
+        )?;
+    }
     Ok(line)
 }
 

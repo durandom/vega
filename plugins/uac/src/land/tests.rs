@@ -133,6 +133,8 @@ struct Fake {
     removed: bool,
     calls: Vec<String>,
     history: Vec<(String, Value)>,
+    steering_block: Option<String>,
+    steering_calls: Vec<String>,
 }
 impl Fake {
     fn call(&mut self, phase: &str) -> Result<()> {
@@ -149,6 +151,14 @@ impl Fake {
     }
 }
 impl Services for Fake {
+    fn steering(&mut self, _: &Path, _: &Receipt, phase: &str) -> Result<()> {
+        self.steering_calls.push(phase.into());
+        if self.steering_block.as_deref() == Some(phase) {
+            Err(Fault::new("Hold arrived; retain the claim"))
+        } else {
+            Ok(())
+        }
+    }
     fn history(&mut self, kind: &str, data: Value) {
         self.history.push((kind.into(), data));
     }
@@ -452,7 +462,7 @@ fn push_failure_and_crash_after_push_are_reconciled() {
     assert_eq!(f.run(&mut Fake::default()).unwrap_err().status, Some(1));
     assert_eq!(remote_head(&f.repo, &f.r.policy).unwrap(), f.r.before);
     fs::remove_file(hook).unwrap();
-    push(&f.repo, &f.r).unwrap();
+    push(&f.repo, &f.r, &mut Fake::default()).unwrap();
     let after = sha(&f.repo, "HEAD").unwrap();
     f.r = read(&f.receipt).unwrap();
     f.run(&mut Fake::default()).unwrap();
@@ -636,6 +646,65 @@ fn push_retries_only_ssh_timeouts_and_verifies_even_success() {
         .unwrap_err();
         assert!(e.message.contains("returned success but remote SHA"));
     }
+}
+
+#[test]
+fn steering_hold_stops_merge_push_and_close_at_their_action_boundaries() {
+    for phase in ["merge", "push", "close"] {
+        let mut f = Fixture::new("no-ff");
+        let mut svc = Fake {
+            steering_block: Some(phase.into()),
+            ..Default::default()
+        };
+        let error = f.run(&mut svc).unwrap_err();
+        assert!(error.message.contains("Hold"));
+        assert!(svc.steering_calls.iter().any(|p| p == phase));
+        assert!(
+            !svc.closed,
+            "a Hold never closes the bead or releases its claim"
+        );
+        if phase == "merge" {
+            assert_eq!(f.count_merges(), 0);
+            assert_eq!(sha(&f.repo, "HEAD").unwrap(), f.r.before);
+        }
+        if phase != "close" {
+            assert_eq!(remote_head(&f.repo, &f.r.policy).unwrap(), f.r.before);
+        }
+    }
+}
+#[test]
+fn a_hold_after_an_ssh_timeout_blocks_the_next_push_attempt() {
+    let mut f = Fixture::new("no-ff");
+    reconcile_merge(&f.repo, &f.receipt, &mut f.r).unwrap();
+    let mut pushes = 0;
+    let mut guards = 0;
+    let error = push_using_guarded(
+        &f.r,
+        |args| {
+            if args[0] == "push" {
+                pushes += 1;
+                return Err(Fault {
+                    message: "SSH timeout".into(),
+                    status: Some(128),
+                    output: "ssh: github.com Connection timed out".into(),
+                });
+            }
+            git(&f.repo, args)
+        },
+        || {
+            guards += 1;
+            if guards == 2 {
+                Err(Fault::new("Hold arrived before retry"))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(error.message.contains("Hold"));
+    assert_eq!(pushes, 1);
+    assert_eq!(guards, 2);
+    assert_eq!(remote_head(&f.repo, &f.r.policy).unwrap(), f.r.before);
 }
 
 #[test]

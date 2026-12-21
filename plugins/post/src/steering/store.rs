@@ -21,7 +21,7 @@ pub struct Event {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(super) db: Connection,
     // All owner API operations serialize, including across vegad processes.
     _lock: Option<File>,
 }
@@ -64,15 +64,27 @@ impl Store {
                 actor TEXT NOT NULL, outcome TEXT NOT NULL, plan TEXT NOT NULL,
                 retired TEXT NOT NULL DEFAULT '[]');
             CREATE INDEX IF NOT EXISTS steering_project ON steer_event(project,seq);
+            CREATE TABLE IF NOT EXISTS steering_epoch(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL);
+            INSERT OR IGNORE INTO steering_epoch VALUES(1,0);
+            CREATE TRIGGER IF NOT EXISTS steering_epoch_insert AFTER INSERT ON steer_event BEGIN UPDATE steering_epoch SET version=version+1; END;
+            CREATE TRIGGER IF NOT EXISTS steering_epoch_update AFTER UPDATE ON steer_event BEGIN UPDATE steering_epoch SET version=version+1; END;
             CREATE TABLE IF NOT EXISTS preview_signal(project TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(project,id));
             CREATE TABLE IF NOT EXISTS preview_scan(seq INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT NOT NULL,success INTEGER NOT NULL,record TEXT NOT NULL);",
         )
         .map_err(|_| error("cannot initialize steering database"))?;
+        super::live_store::init(&db)?;
         Ok(Self { db, _lock: lock })
     }
     #[cfg(test)]
     pub fn memory() -> Self {
         Self::init(Connection::open_in_memory().unwrap(), None).unwrap()
+    }
+    pub fn version(&self) -> Result<i64, ApiError> {
+        self.db
+            .query_row("SELECT version FROM steering_epoch WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .map_err(|_| error("cannot read steering generation"))
     }
     pub fn events(&self, project: &str) -> Result<Vec<Event>, ApiError> {
         let mut stmt = self.db.prepare("SELECT id,seq,at,actor,outcome,plan,retired FROM steer_event WHERE project=? ORDER BY seq")

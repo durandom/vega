@@ -21,6 +21,42 @@ pub fn spawn(
     old: Option<&SpawnRecord>,
 ) -> Result<String, Failure> {
     let mux = mux::current()?;
+    let guard_dir = if machine().is_some() {
+        env::current_dir().unwrap_or_default()
+    } else {
+        cwd.as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_default())
+    };
+    let guard = old
+        .and_then(|r| r.steering.clone())
+        .map(|g| Ok(Some(g)))
+        .unwrap_or_else(|| {
+            vega_herdr::steering::guard::context(
+                &guard_dir,
+                policy
+                    .and_then(|p| p.bead.as_deref())
+                    .or_else(|| old.and_then(|r| r.bead.as_deref())),
+                policy.and_then(|p| p.dispatch.as_deref()),
+            )
+        });
+    let guard = guard?;
+    if guard.as_ref().is_some_and(|g| g.dispatch.is_some())
+        && (no_parent || mode != Mode::Headless || !extra.is_empty())
+    {
+        return Err(Failure::new(
+            "dispatch_policy",
+            "automatic dispatch requires parent tracking, headless mode and the pinned tier model",
+            "use the reserved tier without a model override or --no-parent/--headed",
+        ));
+    }
+    if let Some(guard) = &guard {
+        vega_herdr::steering::guard::check(
+            guard,
+            "check_launch",
+            serde_json::json!({"tier":tier}),
+        )?;
+    }
     if !valid_agent_name(name) {
         return Err(Failure::new(
             "invalid_agent_name",
@@ -194,6 +230,12 @@ pub fn spawn(
     {
         labels["vega.bead"] = bead.into();
     }
+    if let Some(g) = &guard {
+        labels["vega.project"] = g.project.clone().into();
+        if let Some(id) = &g.dispatch {
+            labels["vega.dispatch"] = id.clone().into();
+        }
+    }
     let mut launch_env = serde_json::Map::new();
     for k in ["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"] {
         if let Ok(v) = env::var(k) {
@@ -279,7 +321,29 @@ pub fn spawn(
         Some(ui) => ui.place(&mut spec, &placement, mux)?,
         None => ui::Placed::Unplaced,
     };
-    let v = mux.spawn(&spec).inspect_err(|_| placed.cancel(mux))?;
+    // Recheck after worktree/model/UI preparation and immediately before launch.
+    let launch = match &guard {
+        Some(g) => Some(vega_herdr::steering::guard::check(
+            g,
+            "launch",
+            serde_json::json!({"tier":tier,"name":name,"machine":machine().unwrap_or(vega_herdr::state::post_host().as_str()),"branch":match &place {Place::Worktree{branch,..}=>Some(branch.as_str()),_=>None}}),
+        )?),
+        None => None,
+    };
+    let v = match mux.spawn(&spec) {
+        Ok(v) => v,
+        Err(e) => {
+            placed.cancel(mux);
+            if let Some(g) = guard.as_ref().filter(|g| g.dispatch.is_some()) {
+                let _ = vega_herdr::steering::guard::check(
+                    g,
+                    "failed",
+                    serde_json::json!({"result":e.message}),
+                );
+            }
+            return Err(e);
+        }
+    };
     // Avoid a nice wrapper. direnv exec replaces itself with the harness,
     // preserving its PID. The labels also carry the harness identity.
     // With the toolbox launcher `pid` is the `toolbox` client on the host, not the agent (that
@@ -319,9 +383,14 @@ pub fn spawn(
         effort: selection.effort.clone(),
         tier_why: policy.and_then(|p| p.why.clone()),
         bead: policy.and_then(|p| p.bead.clone()),
+        steering: guard.clone(),
         ..Default::default()
     });
-    record.pane = if v.id.backend == mux::Backend::Rex { v.id.on_owner(&vega_herdr::state::post_host()).to_string() } else { pane.clone() };
+    record.pane = if v.id.backend == mux::Backend::Rex {
+        v.id.on_owner(&vega_herdr::state::post_host()).to_string()
+    } else {
+        pane.clone()
+    };
     record.argv = launch_argv;
     record.env = resume_env;
     record.started_ms = Some(vega_herdr::notes::now_ms());
@@ -345,8 +414,10 @@ pub fn spawn(
         "spawn",
         serde_json::json!({"pane":pane,"backend":mux.backend().to_string(),"kind":kind,"parent":record.parent,"tier":record.tier,"model":record.model,"cwd":cwd,"brief":prompt,"started":true}),
     );
-    let undelivered = prompt.filter(|_| v.first_message_sent == Some(false)
-        || (!mux.caps().first_turn_wait && v.first_message_sent.is_none()));
+    let undelivered = prompt.filter(|_| {
+        v.first_message_sent == Some(false)
+            || (!mux.caps().first_turn_wait && v.first_message_sent.is_none())
+    });
     let mut brief_retained = undelivered.is_some_and(|text| {
         keep_brief(
             &pane,
@@ -363,22 +434,44 @@ pub fn spawn(
         remote_spawn::save(host, &record, undelivered)?;
         brief_retained |= undelivered.is_some();
     }
+    if let Some(g) = guard.as_ref().filter(|g| g.dispatch.is_some()) {
+        if !saved {
+            return Err(Failure::new(
+                "dispatch_receipt",
+                "terminal started but its SpawnRecord was not saved; slot retained",
+                "inspect pane, mail and branch; never start a replacement",
+            ));
+        }
+        vega_herdr::steering::guard::check(
+            g,
+            "receipt",
+            serde_json::json!({"pane":pane,"nonce":launch.as_ref().and_then(|v|v["dispatch"]["nonce"].as_str())}),
+        )?;
+    }
     let recovery = || {
         if brief_retained {
             format!("use `vega mux spawn --resume {pane}`")
         } else {
-            "send the original brief manually if still needed (the brief could not be saved)".to_string()
+            "send the original brief manually if still needed (the brief could not be saved)"
+                .to_string()
         }
     };
     if let Some(dialog) = startup_dialog(mux, &v, kind) {
         let hint = if undelivered.is_some() {
-            format!("inspect `vega mux dialog {pane}` and resolve startup, then {}", recovery())
+            format!(
+                "inspect `vega mux dialog {pane}` and resolve startup, then {}",
+                recovery()
+            )
         } else {
             format!("inspect `vega mux dialog {pane}` and resolve startup in the terminal")
         };
         return Err(Failure::new(
             "startup_dialog",
-            format!("terminal {pane} is waiting at a {} dialog: {}", dialog.kind.as_str(), dialog.title),
+            format!(
+                "terminal {pane} is waiting at a {} dialog: {}",
+                dialog.kind.as_str(),
+                dialog.title
+            ),
             &hint,
         ));
     }
@@ -386,12 +479,16 @@ pub fn spawn(
         return Err(Failure::new(
             "brief_not_delivered",
             format!("terminal {pane} started, but hc did not deliver its first message"),
-            &format!("inspect `vega mux show {pane}` and resolve startup, then {}", recovery()),
+            &format!(
+                "inspect `vega mux show {pane}` and resolve startup, then {}",
+                recovery()
+            ),
         ));
     }
     println!(
         "spawned: {name} ({kind})\npane: {pane}\nbackend: {}\ncwd: {}",
-        mux.backend(), cell(&cwd)
+        mux.backend(),
+        cell(&cwd)
     );
     if prompt.is_some() {
         println!("prompt: passed to harness at launch; use show to inspect startup");
@@ -427,8 +524,15 @@ fn startup_dialog(
     terminal: &mux::Terminal,
     kind: &str,
 ) -> Option<vega_herdr::dialog::Dialog> {
-    let status = terminal.agent.as_ref().map_or("unknown", |a| a.status.as_str());
-    let status = if terminal.first_message_sent == Some(false) { "unknown" } else { status };
+    let status = terminal
+        .agent
+        .as_ref()
+        .map_or("unknown", |a| a.status.as_str());
+    let status = if terminal.first_message_sent == Some(false) {
+        "unknown"
+    } else {
+        status
+    };
     if !matches!(status, "blocked" | "unknown") {
         return None;
     }
@@ -472,8 +576,11 @@ fn prepare_remote(target: &str, kind: &str, cwd: &str, place: &Place) -> Result<
         })?;
     let prepared = exec_output(target, &wrapped)?;
     if target == builder::HOST {
-        if wrapped.signal.is_some() || wrapped.truncated || wrapped.timed_out
-            || prepared["builder_uid"] != builder::UID || prepared["platform"] == "windows"
+        if wrapped.signal.is_some()
+            || wrapped.truncated
+            || wrapped.timed_out
+            || prepared["builder_uid"] != builder::UID
+            || prepared["platform"] == "windows"
             || (!matches!(place, Place::Worktree { .. }) && prepared["cwd"] != cwd)
         {
             return Err(builder::denied());
@@ -574,6 +681,16 @@ fn exec_output(target: &str, wrapped: &ExecOutput) -> Result<Value, Failure> {
 }
 
 pub fn reopen(r: &SpawnRecord, extra: &[String]) -> Result<(), Failure> {
+    if let Some(g) = &r.steering {
+        vega_herdr::steering::guard::check(g, "resume", serde_json::json!({}))?;
+        if g.dispatch.is_some() {
+            return Err(Failure::new(
+                "dispatch_reopen",
+                "a closed dispatch terminal needs UAC receipt reconciliation",
+                "retain the dispatch slot; do not infer a replacement from a missing pane",
+            ));
+        }
+    }
     for target in [&r.name, &r.pane] {
         match backend::info(target) {
             Ok(v) if v.state == State::Live => {
@@ -616,7 +733,10 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
     })?;
     let address = backend::address(pane)?;
     let id = mux::TerminalId::parse(&address);
-    let owner = id.as_ref().and_then(|id| id.machine.as_deref()).or(machine());
+    let owner = id
+        .as_ref()
+        .and_then(|id| id.machine.as_deref())
+        .or(machine());
     let api = mux::current()?;
     let builder_host = builder::endpoint(api, owner)?.is_some();
     if builder_host {
@@ -625,14 +745,22 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
     }
     let a = backend::agent(pane)?;
     let agent = &a["result"]["agent"];
-    if !same_agent(&r, agent) || (builder_host
-        && (str_of(agent, "cwd") != r.cwd || str_of(agent, "agent") != r.kind))
+    if !same_agent(&r, agent)
+        || (builder_host && (str_of(agent, "cwd") != r.cwd || str_of(agent, "agent") != r.kind))
     {
         return Err(Failure::new(
             "pane_reused",
             "terminal no longer matches the saved brief",
             "spawn a new agent",
         ));
+    }
+    if let Some(record) = vega_herdr::state::spawn_records()
+        .into_iter()
+        .find(|saved| saved.pane == address)
+    {
+        if let Some(g) = &record.steering {
+            vega_herdr::steering::guard::check(g, "resume", serde_json::json!({}))?;
+        }
     }
     backend::send(
         pane,
@@ -679,10 +807,11 @@ mod tests {
                 let args = spawn_args(kind, &[("SSH_AUTH_SOCK", socket)], &user, &[]);
                 assert!(!args.iter().any(|v| v.contains("/tmp/caller-agent.sock")));
                 if kind == "codex" {
-                    assert!(args.iter().any(|v| v == &format!(
-                        "shell_environment_policy.set.SSH_AUTH_SOCK={}",
-                        serde_json::to_string(value).unwrap()
-                    )));
+                    assert!(args.iter().any(|v| v
+                        == &format!(
+                            "shell_environment_policy.set.SSH_AUTH_SOCK={}",
+                            serde_json::to_string(value).unwrap()
+                        )));
                 }
             }
         }

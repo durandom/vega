@@ -5,6 +5,16 @@ use std::{fs, io, path::PathBuf};
 
 pub const HEADER: &str = "Vega-Steering-Review";
 pub const ENV: &str = "VEGA_STEERING_REVIEW";
+#[cfg(unix)]
+pub mod guard;
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Context {
+    pub project: String,
+    pub owner: String,
+    pub bead: String,
+    pub dispatch: Option<String>,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -80,6 +90,37 @@ pub fn settings(project: &str) -> io::Result<Settings> {
         .map(|(_, s)| s)
         .unwrap_or_default())
 }
+/// A durable database latch also blocks live work if this config write fails.
+pub fn force_off(project: &str) -> io::Result<()> {
+    let path = crate::platform::config_home()
+        .ok_or_else(|| io::Error::other("no steering config directory"))?
+        .join("vega/steering.toml");
+    let text = fs::read_to_string(&path)?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(io::Error::other)?;
+    if doc
+        .get("projects")
+        .and_then(|v| v.get(project))
+        .and_then(|v| v.get("owner"))
+        .and_then(toml_edit::Item::as_str)
+        != Some(crate::state::post_host().as_str())
+    {
+        return Err(io::Error::other(
+            "steering owner changed; database stop remains in force",
+        ));
+    }
+    doc["projects"][project]["mode"] = toml_edit::value("off");
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no steering config parent"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write;
+    tmp.write_all(doc.to_string().as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
+    fs::File::open(parent)?.sync_all()
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -122,10 +163,10 @@ pub fn queue_dir() -> io::Result<PathBuf> {
         .map(|p| p.join("vega/steering-signals"))
         .ok_or_else(|| io::Error::other("no steering state directory"))
 }
-/// Off/live never queue preview work. Live dispatch is deliberately unavailable.
+/// Off never queues automation hints. Enabled hints authorize no action.
 pub fn enqueue(signal: &Signal) -> io::Result<bool> {
     let cfg = settings(&signal.project)?;
-    if cfg.owner != crate::state::post_host() || cfg.mode != Mode::Preview {
+    if cfg.owner != crate::state::post_host() || !matches!(cfg.mode,Mode::Preview|Mode::Live) {
         return Ok(false);
     };
     static SEEN: std::sync::OnceLock<

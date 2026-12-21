@@ -26,6 +26,7 @@ pub struct Policy {
     pub effort: Effort,
     pub why: Option<String>,
     pub bead: Option<String>,
+    pub dispatch: Option<String>,
 }
 
 fn bd(args: &[&str], cwd: Option<&str>) -> Result<Vec<u8>, Failure> {
@@ -33,7 +34,10 @@ fn bd(args: &[&str], cwd: Option<&str>) -> Result<Vec<u8>, Failure> {
     let dir = checkout(cwd)?;
     if vega_herdr::service_config::central_bd_path().is_none() {
         if let Some(project) = vega_bd_sync::group::coordination(&dir)? {
-            cmd.env("BEADS_DIR", project.beads_dir().expect("validated registration"));
+            cmd.env(
+                "BEADS_DIR",
+                project.beads_dir().expect("validated registration"),
+            );
         }
     }
     cmd.args(args).current_dir(dir);
@@ -150,6 +154,7 @@ pub fn policy(
         effort,
         why: reason,
         bead: bead.map(String::from),
+        dispatch: None,
     })
 }
 
@@ -184,9 +189,9 @@ fn explicit_effort<'a>(kind: &str, extra: &'a [String], model: Option<&'a str>) 
         if arg == "--" {
             break;
         }
-        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(key, value)| {
-            (key, Some(value))
-        });
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(key, value)| (key, Some(value)));
         let value = match (kind, flag) {
             (_, "-m" | "--model") => {
                 if inline.is_none() {
@@ -321,7 +326,11 @@ pub fn select(
         Some(level.into())
     });
     args.extend_from_slice(extra);
-    Ok(Selection { args, model, effort })
+    Ok(Selection {
+        args,
+        model,
+        effort,
+    })
 }
 
 #[cfg(test)]
@@ -428,7 +437,8 @@ mod tests {
             strings(&["-mcustom"]),
         ] {
             for tier in [None, Some("balanced")] {
-                let selected = select("codex", tier, &args, Some("/nonexistent/checkout"), None).unwrap();
+                let selected =
+                    select("codex", tier, &args, Some("/nonexistent/checkout"), None).unwrap();
                 assert_eq!(selected.args, args);
                 assert_eq!(selected.model.as_deref(), Some("custom"));
             }
@@ -543,7 +553,9 @@ mod tests {
         }
         // Non-pi kinds keep their repo pins.
         assert_eq!(
-            select("codex", Some("budget"), &[], None, None).unwrap().model,
+            select("codex", Some("budget"), &[], None, None)
+                .unwrap()
+                .model,
             Some("gpt-6.1-terra".into())
         );
         // An explicit model flag still wins over the overlay.
@@ -583,22 +595,45 @@ mod tests {
     fn native_effort_overrides_spawn_effort_without_an_added_flag() {
         for (kind, args, expected) in [
             ("codex", &["-c", "model_reasoning_effort=high"][..], "high"),
-            ("codex", &["--config=model_reasoning_effort=\"high\""], "high"),
+            (
+                "codex",
+                &["--config=model_reasoning_effort=\"high\""],
+                "high",
+            ),
             ("codex", &["-cmodel_reasoning_effort=high"], "high"),
             ("codex", &["-c=model_reasoning_effort=high"], "high"),
             ("claude", &["--effort=high"], "high"),
             ("agy", &["--effort", "high"], "high"),
             ("pi", &["--thinking", "high"], "high"),
             ("pi", &["--model", "openai/example:high"], "high"),
-            ("pi", &["--model", "openai/example:low", "--thinking", "high"], "high"),
-            ("codex", &["-c", "model_reasoning_effort=low", "--config", "model_reasoning_effort=high"], "high"),
+            (
+                "pi",
+                &["--model", "openai/example:low", "--thinking", "high"],
+                "high",
+            ),
+            (
+                "codex",
+                &[
+                    "-c",
+                    "model_reasoning_effort=low",
+                    "--config",
+                    "model_reasoning_effort=high",
+                ],
+                "high",
+            ),
         ] {
             let args = strings(args);
             let selected = select(kind, None, &args, None, Some(Effort::Low)).unwrap();
             assert_eq!(selected.args, args);
             assert_eq!(selected.effort.as_deref(), Some(expected));
         }
-        let args = strings(&["-c", "other_key=\"model_reasoning_effort=high\"", "--", "-c", "model_reasoning_effort=high"]);
+        let args = strings(&[
+            "-c",
+            "other_key=\"model_reasoning_effort=high\"",
+            "--",
+            "-c",
+            "model_reasoning_effort=high",
+        ]);
         let selected = select("codex", None, &args, None, Some(Effort::Medium)).unwrap();
         assert_eq!(&selected.args[..2], ["-c", "model_reasoning_effort=medium"]);
         assert_eq!(&selected.args[2..], args);

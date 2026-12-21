@@ -1104,6 +1104,9 @@ pub struct SpawnRecord {
     pub tier_why: Option<String>,
     #[serde(default)]
     pub bead: Option<String>,
+    /// Owner guard and dispatch receipt, also retained on remote lanes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<crate::steering::Context>,
     /// Launch argv without the task (harness first), for an in-place resume.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub argv: Vec<String>,

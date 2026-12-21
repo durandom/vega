@@ -141,11 +141,7 @@ fn intake_filters_and_queue_modes_use_only_the_configured_local_owner() {
 
     let live = Arc::new(Mutex::new(crate::ci::LiveState::default()));
     let watch = format!("steering:{project}");
-    for (owner, mode) in [
-        ("fixture", "off"),
-        ("fixture", "live"),
-        ("elsewhere", "preview"),
-    ] {
+    for (owner, mode) in [("fixture", "off"), ("elsewhere", "preview")] {
         configure(owner, mode);
         assert!(!steering::enqueue(&event).unwrap());
         assert!(!steering::queue_dir().unwrap().exists());
@@ -180,6 +176,12 @@ fn intake_filters_and_queue_modes_use_only_the_configured_local_owner() {
             .count(),
         0
     );
+    configure("fixture", "live");
+    assert!(enabled(project));
+    let mut live_event = event.clone();
+    live_event.id = "live".into();
+    assert!(steering::enqueue(&live_event).unwrap());
+    steering::acknowledge(&live_event).unwrap();
     write_claim("elsewhere");
     assert!(!enabled(project));
     assert!(!crate::ci::keep_watch(

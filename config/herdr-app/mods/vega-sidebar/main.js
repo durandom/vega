@@ -1440,6 +1440,17 @@ export default class Agents extends View {
       .child(line("Would start", scan?.start_status))
       .child(line("Triggers", scan ? scan.triggers?.map(e => `${e.kind}: ${e.reference}`).join('; ') || 'none' : null))
       .when(Boolean(scan?.error), el => el.child(div().text_color(t.blocked).child(scan.error))));
+    const state = board.dispatch_state;
+    if (state) body.child(v_flex().id("dispatch-state").p(8).rounded(6).bg(t.surface)
+      .child(div().font_semibold().child("Live dispatch"))
+      .child(line("Stopped", state.stopped || "no"))
+      .child(line("Pending request", state.request ? `${state.request.sequence} · ${state.request.revision}` : "none"))
+      .child(line("Request reason", state.request?.reasons?.join('; ')))
+      .child(line("Delivery", state.request?.delivery))
+      .child(line("Missing acknowledgment", state.request ? String(state.request.missing_ack) : "no"))
+      .child(line("Starts reserved today", String(state.starts_today ?? "unknown")))
+      .children((state.dispatches ?? []).filter(d => !['landed', 'not_started'].includes(d.phase)).map(d =>
+        line("Reservation", `${d.bead} · ${d.id} · ${d.phase} · pane ${d.pane || 'unknown'} · branch ${d.branch || 'unknown'}${d.result ? ` · ${d.result}` : ''}`))));
     if (board.steering_blocked) body.child(line("Steering blocked", board.unresolved_actions?.map(e => `${e.bead}: ${e.outcome} (${e.actor || "unknown"})`).join('; ')));
     if (board.controls_error) body.child(line("Steering unavailable", board.controls_error));
     if (this.steeringResult) body.child(div().id("work-action-result").text_color(t.dim).child(this.steeringResult));

@@ -14,6 +14,8 @@ mod adoption;
 mod audit;
 mod beads;
 #[cfg(unix)]
+mod dispatch;
+#[cfg(unix)]
 mod grants;
 mod group;
 #[cfg(unix)]
@@ -64,6 +66,10 @@ fn run(mode: Mode) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    #[cfg(unix)]
+    if args.first().is_some_and(|a| a == "dispatch") {
+        return match dispatch::run(&args[1..]) {Ok(())=>ExitCode::SUCCESS,Err(f)=>{print_failure(&f);ExitCode::from(if f.code=="usage" {2}else{1})}};
+    }
     if args.first().is_some_and(|a| a == "audit") {
         return match audit::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -626,6 +632,8 @@ fn home(mode: Mode) -> Result<(), Failure> {
     }
     rows.sort_by(|a, b| (a.rank, &a.machine).cmp(&(b.rank, &b.machine)));
 
+    #[cfg(unix)]
+    let dispatch_state=project.as_deref().and_then(dispatch::status);
     if json {
         let grants = vega_herdr::mail_grants::list()
             .map_err(|e| Failure::new("grant_store", e, "inspect vega/mail-grants state files"))?;
@@ -636,6 +644,8 @@ fn home(mode: Mode) -> Result<(), Failure> {
             &unreachable,
             registry.as_ref().err(),
         );
+        #[cfg(unix)]
+        if let Some(dispatch)=dispatch_state {result["dispatch"]=dispatch;}
         if !native.is_empty() {
             let now = unix_now();
             result["native_workers"] = serde_json::Value::Object(
@@ -657,6 +667,11 @@ fn home(mode: Mode) -> Result<(), Failure> {
         return ask(&rows, &host, question, within.as_deref());
     }
 
+    #[cfg(unix)]
+    if let Some(value)=dispatch_state {
+        if let Some(error)=value["error"].as_str() {println!("dispatch: unknown ({})",cell(error));}
+        else {dispatch::print_view(&value);}
+    }
     if !unreachable.is_empty() {
         println!(
             "unreachable[{}]: {}",

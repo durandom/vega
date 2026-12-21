@@ -4,6 +4,13 @@ use std::{fs, process::Command};
 
 #[test]
 fn steering_round_trip_uses_owner_checkout_and_only_target_label_flags() {
+    run_fixture(false);
+}
+#[test]
+fn guarded_live_dispatch_round_trip_reserves_rechecks_and_stops_on_a_lost_hold() {
+    run_fixture(true);
+}
+fn run_fixture(admission: bool) {
     let root = tempfile::tempdir().unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -19,6 +26,10 @@ fn steering_round_trip_uses_owner_checkout_and_only_target_label_flags() {
         .env("PATH", "/usr/bin:/bin")
         .env("VEGA_POST_HOST", "fixture")
         .env("VEGA_STEER_LIVE_FIXTURE", "1")
+        .env(
+            "VEGA_STEER_ADMISSION_FIXTURE",
+            if admission { "1" } else { "0" },
+        )
         .output()
         .unwrap();
     assert!(
@@ -143,7 +154,7 @@ fn isolated_live_fixture() {
         .unwrap();
     assert_eq!(a["effective_intent"], "hold");
     fs::write(
-        config,
+        &config,
         format!("[projects.\"{key}\"]\nowner=\"another-host\"\n"),
     )
     .unwrap();
@@ -161,4 +172,10 @@ fn isolated_live_fixture() {
         1
     );
     assert!(client.call("health", json!({})).unwrap().is_object());
+    if std::env::var("VEGA_STEER_ADMISSION_FIXTURE").as_deref() == Ok("1") {
+        admission::run(&mut client, &key, &root, &repo, &config);
+    }
 }
+
+#[path = "admission_api_test.rs"]
+mod admission;
