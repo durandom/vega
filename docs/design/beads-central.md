@@ -76,12 +76,10 @@ Check each client's DNS and tailnet route. Orrery must verify LAN isolation and 
 hosts before rollout. Other endpoints require `tls = true` and use the system trust
 store. Missing `tls` fails configuration. A TLS failure never selects another mode.
 
-On triton's 32 threads and 124 GiB, start with two logical CPUs reserved for Dolt
-(exclude competing CI and AI workloads from those CPUs), `CPUWeight=500`,
-`MemoryMin=4G`, `MemoryHigh=8G` and `OOMScoreAdjust=-500` in the Quadlet service.
-Orrery must enforce reservations and OOM protection through the host parent units
-where rootless permissions require it. Check the actual server process and
-[cgroup limits](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+Orrery plans **no CPU reservation** at today's [measured runner limit](#rhea-canary).
+Keep `CPUWeight=500`, `MemoryMin=4G`, `MemoryHigh=8G` and `OOMScoreAdjust=-500` as
+proposed service settings. Orrery checks effective limits on the server process
+and its [parent cgroups](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
 
 Render and test one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
 only on assigned databases. Test denial of cross-project access, administrative procedures
@@ -175,6 +173,25 @@ project commands. `vega_bd_client_connection_failures_total` counts timeouts and
 failures with recognized connection, authentication or TLS diagnostics. These are
 command-level estimates. A long command can time out after connecting, and bd can
 change its diagnostics. Check the ratio against server telemetry during the canary.
+
+### Rhea canary
+
+On 2026-12-21 the staged client attached a disposable checkout to Orrery's isolated
+Dolt 2.7.2 database. The [canary notes](vega-bead:vega-w60ws.4.4.9) record exact UTC
+intervals and checks. Each window interleaved 40 calls per operation. Times include
+Vega, credential lookup and bd 1.3.4. Each append was verified at HEAD.
+
+| Wall ms, p50 / p95 | Ready | Show | Append note |
+| --- | ---: | ---: | ---: |
+| Low load during Vega CI | 145.3 / 177.4 | 146.1 / 175.4 | 186.6 / 235.4 |
+| Six windows pooled during the Spellkave trial | 126.8 / 175.3 | 145.6 / 175.3 | 186.0 / 214.8 |
+
+Orrery observed at most two runner pods on triton during four parallel reruns.
+One-minute load rose from 1.1 to 7.23 at 17:40:48 UTC on 32 threads. The nearest
+sample ended at 17:40:47.431 UTC. The UAC judged p95 flat at the current CI ceiling
+(Post 2013 on rhea, Orrery D63). Revisit CPU reservation if the runner cap rises
+or p95 exceeds twice the idle baseline. This small database does not establish
+fleet capacity. Other clients, alert drills and recovery remain separate checks.
 
 ## Backup and restore
 
