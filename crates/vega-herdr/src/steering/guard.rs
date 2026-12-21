@@ -25,9 +25,13 @@ pub fn context(
         }
         return Ok(None);
     };
-    let project = crate::project::resolve(dir, &state::post_host())?
-        .id
-        .to_string();
+    let Some(project) = crate::project::resolve_optional(dir, &state::post_host())? else {
+        if dispatch.is_some() {
+            return Err(unavailable("dispatch requires a project repository"));
+        }
+        return Ok(None);
+    };
+    let project = project.id.to_string();
     let settings = super::settings(&project).map_err(unavailable)?;
     if settings.owner.is_empty() {
         if dispatch.is_some() {
