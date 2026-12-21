@@ -110,7 +110,8 @@ pub fn enabled(project: &str) -> bool {
     })
 }
 static SIGNALS: std::sync::OnceLock<std::sync::mpsc::Sender<Signal>> = std::sync::OnceLock::new();
-/// Relay callbacks only enqueue; filesystem, Git and Beads IO stay on the worker.
+/// Callbacks resolve lineage from local claim/parent files before enqueueing.
+/// The worker handles durable queue writes, Git/Beads reads and preview scans.
 pub fn signal(event: Signal) {
     if let Some(tx) = SIGNALS.get() {
         let _ = tx.send(event);

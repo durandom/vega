@@ -164,7 +164,9 @@ Stagger five-minute checks by a stable hash of project ID modulo 300 seconds.
 Coalesce missed ticks into one scan; do not replay every missed interval. No quiet
 hours. Recheck blocked Go tickets on every scan. The worker runs once per second
 outside the relay loop, reading Beads only for a due tick or queued explicit event.
-A slow read coalesces events on the next pass. A failed project operation leaves
+Intake callbacks read existing local claim/parent files on the relay thread to
+resolve project and lineage; durable queue writes and Git/Beads scans run on the
+worker. A slow read coalesces events on the next pass. A failed project operation leaves
 its hints queued, logs once per changed error and waits five minutes before retry;
 other projects continue. Work exposes `next_check` (the nominal scheduled tick;
 a failure backoff can delay the scan), the latest preview and the last successful
