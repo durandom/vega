@@ -166,9 +166,13 @@ hours. Recheck blocked Go tickets on every scan. The worker runs once per second
 outside the relay loop, reading Beads only for a due tick or queued explicit event.
 Intake callbacks read existing local claim/parent files on the relay thread to
 resolve project and lineage; durable queue writes and Git/Beads scans run on the
-worker. A slow read coalesces events on the next pass. A failed project operation leaves
-its hints queued, logs once per changed error and waits five minutes before retry;
-other projects continue. Work exposes `next_check` (the nominal scheduled tick;
+worker. A slow read coalesces events on the next pass. A failed journal or queue
+operation leaves its hints pending, logs once per changed error and waits five
+minutes before retry; other projects continue. Channel hints whose queue writes
+fail stay in an in-memory retry buffer until persistence succeeds; a daemon crash
+before that first successful write can lose them. Invalid hints are logged and
+rejected individually. A failed Beads read instead records an error scan and
+acknowledges its hints; it does not back off beyond the normal tick schedule. Work exposes `next_check` (the nominal scheduled tick;
 a failure backoff can delay the scan), the latest preview and the last successful
 dispatcher check, separately from card edit time
 and the Work view's own last read. A successful dispatcher check older than ten

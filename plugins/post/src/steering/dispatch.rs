@@ -177,6 +177,46 @@ impl Reviews {
         }
     }
 }
+/// Retain valid channel hints until queue persistence succeeds. Invalid hints
+/// cannot become durable work and are rejected before they enter the buffer.
+#[derive(Default)]
+struct Hints {
+    pending: BTreeMap<(String, String), Signal>,
+    retries: Reviews,
+}
+impl Hints {
+    fn push(&mut self, signal: Signal) -> Result<(), ApiError> {
+        if !signal.valid() {
+            return Err(error("invalid steering review hint"));
+        }
+        self.pending
+            .entry((signal.project.clone(), signal.id.clone()))
+            .or_insert(signal);
+        Ok(())
+    }
+    fn flush(
+        &mut self,
+        now: i64,
+        mut enqueue: impl FnMut(&Signal) -> Result<bool, ApiError>,
+    ) -> Vec<(String, String)> {
+        let mut warnings = vec![];
+        for (key, signal) in std::mem::take(&mut self.pending) {
+            let mut persisted = false;
+            let warning = self.retries.run(&signal.project, now, || {
+                enqueue(&signal)?;
+                persisted = true;
+                Ok(())
+            });
+            if let Some(message) = warning {
+                warnings.push((signal.project.clone(), message));
+            }
+            if !persisted {
+                self.pending.insert(key, signal);
+            }
+        }
+        warnings
+    }
+}
 pub fn spawn() {
     let (tx, rx) = std::sync::mpsc::channel();
     if SIGNALS.set(tx).is_err() {
@@ -187,14 +227,22 @@ pub fn spawn() {
         .spawn(move || {
             let mut schedule = Schedule::default();
             let mut reviews = Reviews::default();
+            let mut hints = Hints::default();
             let mut last_error = String::new();
             loop {
                 let now = vega_ci_watch::unix_now();
-                let result = (|| -> Result<(), ApiError> {
-                    for event in rx.try_iter() {
-                        steering::enqueue(&event)
-                            .map_err(|e| error(format!("cannot record review hint: {e}")))?;
+                for event in rx.try_iter() {
+                    if let Err(e) = hints.push(event) {
+                        crate::log(&format!("steering preview hint rejected: {}", e.message));
                     }
+                }
+                for (project, message) in hints.flush(now, |event| {
+                    steering::enqueue(event)
+                        .map_err(|e| error(format!("cannot record review hint: {e}")))
+                }) {
+                    crate::log(&format!("steering preview queue {project}: {message}"));
+                }
+                let result = (|| -> Result<(), ApiError> {
                     let projects = steering::projects()
                         .map_err(|e| error(format!("steering configuration: {e}")))?;
                     let queued = queued();
@@ -441,6 +489,58 @@ mod tests {
         assert!(schedule.due(p, at + PERIOD * 9 + 2));
         assert!(!schedule.due(p, at + PERIOD * 9 + 2));
         assert_eq!(next_tick(p, at + PERIOD * 9 + 3), at + PERIOD * 10);
+    }
+    #[test]
+    fn failed_hint_queue_writes_retry_without_losing_hints_or_blocking_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, "a file cannot be a queue directory").unwrap();
+        let good = dir.path().join("good");
+        let mut hints = Hints::default();
+        let bad = Signal::now("host/bad", Kind::SentinelDone, "child", "bad");
+        let mut invalid = bad.clone();
+        invalid.id.clear();
+        assert!(hints.push(invalid).is_err());
+        hints.push(bad.clone()).unwrap();
+        hints.push(bad).unwrap();
+        hints
+            .push(Signal::now(
+                "host/good",
+                Kind::SentinelDone,
+                "child",
+                "good",
+            ))
+            .unwrap();
+        assert_eq!(hints.pending.len(), 2);
+        let mut attempts = 0;
+        let mut enqueue = |signal: &Signal| {
+            let path = if signal.project == "host/bad" {
+                attempts += 1;
+                &blocked
+            } else {
+                &good
+            };
+            steering::enqueue_at(path, signal).map_err(|e| error(e.to_string()))
+        };
+        assert_eq!(hints.flush(0, &mut enqueue).len(), 1);
+        assert_eq!(fs::read_dir(&good).unwrap().count(), 1);
+        assert_eq!(hints.pending.len(), 1);
+        hints
+            .push(Signal::now(
+                "host/good",
+                Kind::SentinelBlocked,
+                "child",
+                "good-2",
+            ))
+            .unwrap();
+        assert!(hints.flush(1, &mut enqueue).is_empty());
+        assert_eq!(fs::read_dir(&good).unwrap().count(), 2);
+        assert!(hints.flush(PERIOD - 1, &mut enqueue).is_empty());
+        fs::remove_file(&blocked).unwrap();
+        assert!(hints.flush(PERIOD, &mut enqueue).is_empty());
+        assert!(hints.pending.is_empty());
+        assert_eq!(attempts, 2);
+        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
     }
     #[test]
     fn locked_preview_store_backs_off_one_project_and_keeps_other_reviews_running() {
