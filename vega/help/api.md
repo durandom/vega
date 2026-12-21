@@ -83,7 +83,9 @@ Read model methods:
   attention.get / attention.watch {project?, host?}
   machines.get / machines.watch {}
   project.overview {project}
-  steering.get {project, bead?}  # owner Beads query; read-only Work
+  steering.get {project, bead?}  # owner Beads read and journal reconciliation
+  steering.preview {project, bead, action: go|hold|clear}
+  steering.apply {project, preview: <confirmation ID>}  # Work only; never agents
   notes.list / notes.watch {project?, host?}
   notes.read / notes.clear {upto?: {<host>: <id>}}
 
@@ -104,8 +106,26 @@ Only a toast: true lease offers the projection toast capability; ordinary
 reads/watches do not. Expired/revoked leases and missing acknowledgements make
 the adapter unavailable. Toast acknowledgements do not acknowledge notify asks.
 
-Read-only Work: `steering.get {project, bead?}` requires the full project ID on
+Work reads: `steering.get {project, bead?}` requires the full project ID on
 its owner host. Returns BoardV1 (card and Decisions/Ready/Active/Held) or TicketV1,
 with revision, mode and reasons. Missing facts are unknown; dispatch remains off.
 Reads never update the status cursor, acknowledge mail or wake models.
 Example: vega api call steering.get '{"project":"github.com/durandom/vega"}'
+
+Only the Slayer uses Work's Go/Hold/Clear buttons. Agents never change steer:*
+labels or call steering.apply. The socket trusts Work; it cannot prove who clicked.
+Preview saves a confirmation ID, label diff, children, exclusions, blockers, workers
+and Go that Clear would expose. Confirm applies only that preview; changed revision
+or children returns status changed and a fresh ID requiring another confirmation.
+Responses use SteeringPreviewV1 with preview/changed/pending/conflict/applied status.
+Recheck pending by the same ID; applied retries do not write again. A new explicit
+preview can resolve conflicting labels. Only the target's steer:* labels change.
+
+Set [projects."<full project ID>"] owner = "<host>" in
+$XDG_CONFIG_HOME/vega/steering.toml before steering. The owner must match the saved
+local UAC checkout and Beads must be healthy. The private journal is
+$XDG_STATE_HOME/vega/steering.sqlite. Reads may reconcile it and retire observed
+closed batch members; they never write Beads. No dispatcher is installed; mode
+remains off. Epic Go snapshots direct eligible children, including blocked tasks;
+Hold covers later descendants too. See docs/design/beads-steering.md for Clear
+and the accepted close/reopen-between-scans limit.

@@ -26,3 +26,11 @@ view, so open a new connection to attach again and never replay input.
 See the [terminal attachment contract](../../docs/design/vegad-api.md#live-terminal-attachment-vega-105f38).
 
 Windows transport is deferred to vega-105f.30.
+
+Work uses `steering.get` for BoardV1/TicketV1 and the owner-only
+`steering.preview` / `steering.apply` confirmation protocol. Only the Slayer
+steers through Work: agents never call apply or change `steer:*` labels.
+An apply carries the saved preview ID; changed work returns a fresh preview,
+and pending outcomes are rechecked by the same action ID. No dispatcher is
+installed. Configuration, response fields and journal recovery are described in
+the [steering design](../../docs/design/beads-steering.md).

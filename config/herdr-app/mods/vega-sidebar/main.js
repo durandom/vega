@@ -1298,6 +1298,7 @@ export default class Agents extends View {
     if (source !== this.boardSourceKey) {
       this.boardSourceKey = source;
       this.board = this.boardSig = this.readingBoard = this.lastWork = this.workScanAt = undefined;
+      this.workPreview = null; this.steeringResult = ""; this.steeringBusy = false; this.workActionRequest = null;
     }
     const linked = this.linkedBead = bead ? { id: bead } : null;
     if (linked) cx.spawn(cx => this.readLinkedBead(linked, boardSource ?? this.badgeRow(), cx));
@@ -1416,6 +1417,7 @@ export default class Agents extends View {
     if (failed) body.child(div().text_color(t.blocked).child(`Work unavailable: ${this.board}`));
     if (!board) return body.child(div().child(failed ? "No successful scan." : "Reading Work…"));
     const stale = Date.now() - this.workScanAt >= 30000;
+    const controls = !failed && !stale && board.controls_available === true && !this.steeringBusy;
     const card = board.card;
     const age = at => { const ms = Date.parse(at); return Number.isFinite(ms) ? `${Math.max(0, Math.floor((Date.now() - ms) / 60000))}m ago` : "unknown"; };
     const line = (label, value) => div().text_size(11.5).child(`${label}: ${value || "unknown"}`);
@@ -1427,6 +1429,29 @@ export default class Agents extends View {
       .child(line("Last successful scan", this.workScanAt ? new Date(this.workScanAt).toISOString() : null))
       .child(line("Next check", board.next_check))
       .child(line("Mode", board.mode)));
+    if (board.steering_blocked) body.child(line("Steering blocked", board.unresolved_actions?.map(e => `${e.bead}: ${e.outcome} (${e.actor || "unknown"})`).join('; ')));
+    if (board.controls_error) body.child(line("Steering unavailable", board.controls_error));
+    if (this.steeringResult) body.child(div().id("work-action-result").text_color(t.dim).child(this.steeringResult));
+    const preview = this.workPreview;
+    if (preview) {
+      const p = v_flex().id("work-preview").p(8).rounded(6).bg(t.raised)
+        .child(div().font_semibold().child(`${preview.action} · ${preview.bead}`))
+        .child(line("Remove labels", preview.old_labels?.join(', ') || 'none'))
+        .child(line("Add labels", preview.new_labels?.join(', ') || 'none'))
+        .child(line("Affected children", preview.children?.map(c => c.id).join(', ') || 'none'))
+        .child(line("Exclusions", preview.exclusions?.map(c => `${c.id}: ${c.reason}`).join('; ') || 'none'))
+        .child(line("Blockers", preview.blockers?.map(c => `${c.id}: ${c.blockers?.join(', ')}`).join('; ') || 'none'))
+        .child(line("Running workers", preview.running_workers?.map(c => `${c.id}: ${c.owner || 'unknown'}`).join('; ') || 'none'))
+        .child(line("Go becoming effective", preview.reemerging_go?.map(c => `${c.id} from ${c.source}`).join('; ') || 'none'))
+        .child(line("Unresolved steering", preview.unresolved_actions?.map(e => `${e.bead}: ${e.outcome} (${e.actor || "unknown"})`).join('; ') || 'none'));
+      const confirmable = controls && ['preview', 'changed', 'pending'].includes(preview.status);
+      p.child(div().id("work-confirm").text_color(confirmable ? t.accent : t.dim)
+        .when(confirmable, el => el.cursor_pointer().on_click((_e, cx) => cx.spawn(cx => this.workAction("steering.apply", { preview: preview.id }, cx))))
+        .child(preview.status === 'pending' ? 'Recheck this action' : `Confirm ${preview.action}`))
+        .child(div().id("work-cancel").cursor_pointer().text_color(t.dim).child("Cancel")
+          .on_click((_e, cx) => { if (!this.steeringBusy) { this.workPreview = null; cx.notify(); } }));
+      body.child(p);
+    }
     const inbox = () => openOverlay({ mod: "vega-inbox", kind: "window", key: "vega-inbox", keep: true, width: 620, height: 520, props: { project: props().projectConfig } });
     for (const [i, match] of [...(card?.evidence || "").matchAll(/(?:vega-bead:[a-zA-Z0-9._-]+|https?:\/\/[^\s)]+)/g)].entries()) {
       const url = match[0];
@@ -1443,7 +1468,11 @@ export default class Agents extends View {
       .children([['Description', b.description], ['Status', b.status], ['Owner', b.owner], ['Blockers', b.blockers?.join(', ') || 'none'], ['Branch', b.branch], ['Head', b.head], ['Last action', b.last_action], ['Gate', b.gate_verdict], ['Tested SHA', b.tested_sha], ['Intent', b.effective_intent], ['Intent source', b.intent_source], ['Cannot run', b.reasons?.join('; ')]].map(([label, value]) => line(label, value)))
       .children((b.dependencies || []).map(d => div().cursor_pointer().text_color(t.accent)
         .child(`${d.type || 'Dependency'}: ${d.depends_on_id}`)
-        .on_click((_e, cx) => showTicket(d.depends_on_id, cx))));
+        .on_click((_e, cx) => showTicket(d.depends_on_id, cx))))
+      .when(b.can_steer === true, el => el.child(h_flex().gap(8).children(["go", "hold", "clear"].map(action =>
+        div().id(`steer-${action}-${b.id}`).text_color(controls ? t.accent : t.dim)
+          .when(controls, button => button.cursor_pointer().on_click((_e, cx) => cx.spawn(cx => this.workAction("steering.preview", { bead: b.id, action }, cx))))
+          .child(action[0].toUpperCase() + action.slice(1))))));
     const linked = this.linkedBead;
     if (linked) body.child(div().child(`Linked: ${linked.id}`)).child(linked.data ? ticket(linked.data) : line("Detail", linked.error || "Reading…"));
     for (const [label, key] of [["Decisions", "decisions"], ["Ready", "ready"], ["Active", "active"], ["Held", "held"]]) {
@@ -1454,6 +1483,46 @@ export default class Agents extends View {
       body.children(rows.length ? rows.map(ticket) : [div().text_color(t.dim).child(`No ${label.toLowerCase()} items.`)]);
     }
     return body;
+  }
+
+  async workAction(method, params, cx) {
+    if (this.steeringBusy || typeof this.board === 'string' || this.board?.controls_available !== true || Date.now() - this.workScanAt >= 30000) return;
+    const project = props().projectConfig;
+    const source = props().boardSource ?? this.badgeRow();
+    const sourceKey = JSON.stringify([project, source?.machine, source?.checkout]);
+    if (!source?.checkout) return;
+    if (method === 'steering.apply' && this.workPreview?.sourceKey !== sourceKey) return;
+    const request = this.workActionRequest = {};
+    this.steeringBusy = true; this.steeringResult = ''; cx.notify();
+    try {
+      const r = await inCheckout(source.machine, source.checkout, 'vega', ['api', 'call', method, JSON.stringify({ project, ...params })]);
+      const currentSource = props().boardSource ?? this.badgeRow();
+      if (this.workActionRequest !== request || JSON.stringify([props().projectConfig, currentSource?.machine, currentSource?.checkout]) !== sourceKey) return;
+      if (r.code !== 0) throw new Error(r.stderr || r.stdout || 'Steering unavailable');
+      const value = jsonOf(r.stdout);
+      if (value.kind !== 'SteeringPreviewV1') throw new Error(value.message || 'Invalid steering reply');
+      this.workPreview = { ...value, sourceKey };
+      this.steeringResult = value.status === 'changed' ? 'Work changed. Review the new preview and confirm again.'
+        : value.status === 'applied' ? 'Steering applied and verified.' : value.message || 'Review the preview before confirming.';
+      if (value.status === 'applied') this.workPreview = null;
+      if (method === 'steering.apply') {
+        // Supersede a poll that may have read the state before this action.
+        this.readingBoard = null;
+        await this.readBoard(cx);
+        if (this.workActionRequest !== request || props().projectConfig !== project) return;
+        if (this.linkedBead) {
+          const linked = this.linkedBead = { id: this.linkedBead.id };
+          await this.readLinkedBead(linked, source, cx);
+        }
+      }
+    } catch (e) {
+      if (this.workActionRequest === request) {
+        this.steeringResult = String(e.message ?? e);
+        if (method === 'steering.apply' && this.workPreview) this.workPreview.status = 'pending';
+      }
+    } finally {
+      if (this.workActionRequest === request) { this.steeringBusy = false; cx.notify(); }
+    }
   }
 
   // Answer or dismiss a decision, as vega-inbox does: `vega uac answer` or `bd close --reason`.

@@ -92,6 +92,41 @@ Vega runs on ganymede. Only that vegad dispatches. If the owner is missing or di
 from the [live UAC claim and checkout](../../crates/vega-herdr/src/state.rs), automation is off.
 For relocation switch off, move the closed state file, change the owner and switch on by hand.
 
+For the manual-controls slice, configure the owner explicitly before using Work:
+
+```toml
+[projects."github.com/durandom/vega"]
+owner = "ganymede"
+mode = "off"
+```
+
+Only `SteerEvent` is implemented in this slice; there is no dispatcher and the read
+model reports mode off. Missing owner configuration disables manual controls too.
+Reads can still show the board. The local UAC claim/checkout and registered Beads
+binary are checked on each read/write; the owner is rechecked before a label write.
+One host file lock serializes preview, confirmation and read reconciliation. No
+state or Beads access falls back to another clone.
+
+A preview is a durable event with outcome `preview`. Confirm sends its ID; changed
+revision or membership saves a new preview, without writing labels, and needs
+another confirmation. Pending commits before the write; verification records
+applied, pending or conflict. Recheck uses that same ID. A new explicit confirmation
+on the target may resolve an uncertain/conflicting write; a verified receipt then
+supersedes older uncertainty on that target. The last Hold persists until then.
+Unexpected steering-label edits are saved as `unknown`-actor conflict observations
+in the same journal. Restoring the previous labels does not silently clear that
+conflict or a Hold that was observed. Work reports `steering_blocked` and unresolved
+action IDs for the project until a new explicit confirmation verifies the target.
+These are local journal changes only; a read never changes Beads labels.
+
+
+**Pilot lifecycle limit (UAC accepted):** a scan retires a Go grant when it observes
+the member closed or its `closed_at` changed. Retirement persists across restart
+and reopening. Closing and reopening entirely between scans can escape detection
+if `closed_at` returns to the same value. No Dolt history or extra lifecycle marker
+is read in this pilot. A fresh direct Go on the child is the remedy when it matters.
+
+
 Read and write Beads only in the owner's clone. With [replication](beads-sync.md),
 use the [registered binary](../../crates/vega-bd-sync/src/bd.rs) and check
 [sync health](../../crates/vega-bd-sync/src/store.rs). A claim on another copy cannot

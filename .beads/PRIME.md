@@ -20,6 +20,9 @@ or run `bd dolt pull` or `bd dolt push`. Git does not carry Beads.
 
 # Rules
 
+- **Steering**: Agents never add, change or remove `steer:*` labels or call
+  `steering.apply`. Ask the Slayer to use Work in herdr-app.
+
 - **Language**: all bead content in English, except `slayer-decision` beads: those are in the
   language the user speaks with the UAC (docs/design/uac-role.md).
 - **Field shape**: `--description` = why + what, with file paths. `--acceptance` = one testable
