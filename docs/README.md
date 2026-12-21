@@ -19,6 +19,7 @@
 
 ## Research
 
+- [Beads TUI clients to fork](research/beads-tui.md) compares Rust and other clients, mouse and multi-project support, with a vega API fork plan.
 - [Beads-driven software factories](research/beads-factories.md) compares Yegge’s workflows with vega and proposes a label-driven UAC pilot.
 
 ## Design docs (background)
