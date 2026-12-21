@@ -66,6 +66,7 @@ fn env(cmd: &mut Command, home: &Path, bin: &Path) {
         .env("PATH", format!("{}:{git_dir}:/usr/bin:/bin", bin.display()))
         // A configured broker nobody listens on: refused at once.
         .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
+        .env("VEGA_TEST_NATIVE_HOST", "fixture")
         .env("VEGA_POST_HOST", "testhost")
         .env("FAKE_PID", std::process::id().to_string());
 }

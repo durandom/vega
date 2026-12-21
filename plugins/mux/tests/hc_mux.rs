@@ -40,6 +40,7 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("HC_TERMINAL_ID", "t7")
             .env("TEST_PARENT_PID", std::process::id().to_string())
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "test")
             .env("VEGA_TOKEN_BURN", "/nonexistent/token-burn")
             .env("VEGA_LANISTA_BIN", self.root().join("bin/lanista"))

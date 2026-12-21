@@ -65,6 +65,7 @@ fn real_relay_serves_the_same_snapshot_it_writes_without_a_broker() {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("HC_SESSION", "api-fixture")
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "api-fixture")
             .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
             .env("FAKE_PID", std::process::id().to_string())

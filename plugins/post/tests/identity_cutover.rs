@@ -96,6 +96,7 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Comman
 fn post_command(home: &Path, url: &str, host: &str, args: &[&str]) -> Command {
     let mut cmd = isolated_command(env!("CARGO_BIN_EXE_vega-post"), home);
     cmd.args(args)
+        .env("VEGA_TEST_NATIVE_HOST", "fixture")
         .env("VEGA_POST_HOST", host)
         .env("VEGA_NATS_URL", url)
         // vegad's cadences (identity retry, registry refresh) at 1/20.

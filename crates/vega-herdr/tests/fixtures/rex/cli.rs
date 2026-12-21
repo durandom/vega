@@ -54,6 +54,7 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_STATE_HOME", self.root().join("state"))
             .env("XDG_RUNTIME_DIR", self.root().join("run"))
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "rex-fixture")
             .env("VEGA_NATS_URL", "nats://127.0.0.1:9")
             .env("FAKE_REX_ROOT", self.root())

@@ -17,6 +17,7 @@ fn mux(root: &Path) -> Command {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("HC_TERMINAL_ID", "t7")
         .env("TEST_PARENT_PID", std::process::id().to_string())
+        .env("VEGA_TEST_NATIVE_HOST", "fixture")
         .env("VEGA_POST_HOST", "test")
         .env("VEGA_TOKEN_BURN", "/nonexistent/token-burn")
         .env("VEGA_NATS_URL", "nats://127.0.0.1:1")
@@ -190,6 +191,7 @@ fn lost_agents_resume_in_place_by_reopen_and_boot_pass() {
     std::env::set_var("XDG_STATE_HOME", root.join("state"));
     std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
     std::env::set_var("TEST_PARENT_PID", std::process::id().to_string());
+    std::env::set_var("VEGA_TEST_NATIVE_HOST", "fixture");
     std::env::set_var("VEGA_POST_HOST", "test");
     std::env::remove_var("HC_TERMINAL_ID");
     std::env::set_var("VEGA_BOOT_EPOCH", "boot-1");

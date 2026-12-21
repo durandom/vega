@@ -59,6 +59,8 @@ else:
     let command = |exe: &str, args: &[&str]| {
         let out = Command::new(exe)
             .args(args)
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
+            .env("VEGA_POST_HOST", "fixture")
             .env("HOME", d.path())
             .env("XDG_CONFIG_HOME", &config)
             .env("XDG_STATE_HOME", d.path().join("state"))

@@ -35,8 +35,19 @@ fn native_host() -> Result<String, Failure> {
 
 /// Refuse a sudo-account launch even if its shell selects another Post host.
 pub fn local(required: bool) -> Result<bool, Failure> {
-    let native = native_host()? == HOST;
-    let post = state::post_host();
+    local_on(required, &native_host()?, &state::post_host())
+}
+
+fn local_on(required: bool, native: &str, post: &str) -> Result<bool, Failure> {
+    let native = native == HOST;
+    // Integration tests run the CLI as a separate process, so cfg(test)
+    // alone misses them. Only debug builds recognize the fixture marker.
+    // Never override a required builder check or the Post identity.
+    #[cfg(debug_assertions)]
+    let native = native
+        && (required
+            || post == HOST
+            || env::var("VEGA_TEST_NATIVE_HOST").as_deref() != Ok("fixture"));
     if !native && !required && post != HOST {
         return Ok(false);
     }
@@ -49,7 +60,7 @@ pub fn local(required: bool) -> Result<bool, Failure> {
             libc::getegid(),
         )
     };
-    if !identity(native, ids, &post)
+    if !identity(native, ids, post)
         || mux::current()?.backend() != mux::Backend::Hc
         || env::var_os("HOME").as_deref() != Some(HOME.as_ref())
         || env::var_os("SSH_AUTH_SOCK").is_some()
@@ -314,6 +325,43 @@ fn validate_record(r: &state::SpawnRecord, session: Option<&str>) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_triton_guard_in_debug_and_release() {
+        // Isolate environment changes from parallel tests. Simulate the
+        // kernel hostname even when this test runs on another machine.
+        const PROBE: &str = "VEGA_GUARD_TEST_CASE";
+        const MARKER: &str = "VEGA_TEST_NATIVE_HOST";
+        if let Ok(case) = env::var(PROBE) {
+            let result = local_on(false, HOST, "other");
+            if cfg!(debug_assertions) && case == "fixture" {
+                assert!(!result.unwrap());
+            } else {
+                assert_eq!(result.unwrap_err().code, "builder_required");
+            }
+            assert!(local_on(true, HOST, "other").is_err());
+            assert!(local_on(false, "other", HOST).is_err());
+            return;
+        }
+        for case in ["unset", "invalid", "fixture"] {
+            let mut child = std::process::Command::new(env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "builder::tests::native_triton_guard_in_debug_and_release",
+                ])
+                .env_clear()
+                .env(PROBE, case);
+            if case != "unset" {
+                child.env(MARKER, case);
+            }
+            let out = child.output().unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{case}: {out:?}"
+            );
+        }
+    }
 
     #[test]
     fn triton_builder_requires_kernel_and_post_identity_and_owned_real_path() {

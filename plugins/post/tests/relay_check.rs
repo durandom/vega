@@ -120,6 +120,7 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", h.join("runtime"))
             .env("XDG_CACHE_HOME", h.join("cache"))
             .env("HC_SESSION", h.join("scratch-core"))
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "testhost")
             .env("PATH", format!("{}:/usr/bin:/bin", h.join("bin").display()))
             .current_dir(h);

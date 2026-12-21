@@ -22,7 +22,12 @@ rubric = "rubric"
 pub fn git_env() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let empty = std::env::temp_dir().join("vega-gate-test-empty-gitconfig");
+        // mhild and builder share /tmp on triton. Never truncate another
+        // process's Git config or depend on its ownership.
+        let empty = std::env::temp_dir().join(format!(
+            "vega-gate-test-empty-gitconfig-{}",
+            std::process::id()
+        ));
         fs::write(&empty, "").unwrap();
         for (k, v) in [
             ("GIT_AUTHOR_NAME", "t"),
@@ -227,6 +232,8 @@ esac
             .unwrap()
             .into(),
         ),
+        ("VEGA_TEST_NATIVE_HOST".into(), "fixture".into()),
+        ("VEGA_POST_HOST".into(), "fixture".into()),
         ("VEGA_GATE_BD".into(), bd),
         (
             "VEGA_GATE_HARNESS_PATH".into(),
