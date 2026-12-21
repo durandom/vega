@@ -12,8 +12,18 @@ impl Fixture {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for (name, text) in [("renice","#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/renice-calls\"\n"),("hc",include_str!("fixtures/hc.py")),("herdr-app",include_str!("fixtures/app.py")),("lanista","#!/bin/sh\necho '{\"overlay\":{\"loaded\":false,\"route_count\":0},\"routes\":{}}'\n")] {
-            fs::write(bin.join(name),text).unwrap();fs::set_permissions(bin.join(name),fs::Permissions::from_mode(0o755)).unwrap();
+        // set_machine treats the output of hostname -s as local. Our
+        // controller must be distinct from all simulated targets, including
+        // triton when the suite runs on triton itself.
+        for (name, text) in [
+            ("hostname", "#!/bin/sh\necho fixture\n"),
+            ("renice","#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/renice-calls\"\n"),
+            ("hc",include_str!("fixtures/hc.py")),
+            ("herdr-app",include_str!("fixtures/app.py")),
+            ("lanista","#!/bin/sh\necho '{\"overlay\":{\"loaded\":false,\"route_count\":0},\"routes\":{}}'\n"),
+        ] {
+            fs::write(bin.join(name), text).unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         }
         fs::create_dir_all(d.path().join("config/herdr-app")).unwrap();
         let socket = std::os::unix::net::UnixListener::bind(
