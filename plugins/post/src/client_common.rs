@@ -433,7 +433,41 @@ fn send_headers(
     if let Some(k) = kind {
         headers.insert(h::KIND, k.as_str());
     }
+    // Piggyback an unauthenticated review hint on existing mail; never create mail.
+    if let Ok(raw) = env::var(vega_herdr::steering::ENV) {
+        if let Some(value) = steering_review_header(&raw) {
+            headers.insert(vega_herdr::steering::HEADER, value.as_str());
+        }
+    }
     headers
+}
+
+fn steering_review_header(raw: &str) -> Option<String> {
+    let signal: vega_herdr::steering::Signal = serde_json::from_str(raw).ok()?;
+    signal
+        .valid()
+        .then(|| serde_json::to_string(&signal).ok())
+        .flatten()
+}
+#[cfg(test)]
+mod steering_header_tests {
+    #[test]
+    fn steering_hint_headers_are_typed_and_canonical_not_ordinary_mail() {
+        let event = vega_herdr::steering::Signal::now(
+            "host/project",
+            vega_herdr::steering::Kind::DecisionAnswered,
+            "bead",
+            "answer-id",
+        );
+        let pretty = serde_json::to_string_pretty(&event).unwrap();
+        let compact = super::steering_review_header(&pretty).unwrap();
+        assert!(!compact.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<vega_herdr::steering::Signal>(&compact).unwrap(),
+            event
+        );
+        assert!(super::steering_review_header("ordinary child mail").is_none());
+    }
 }
 
 /// The project of the directory `send` runs in (its UAC key).

@@ -9,6 +9,11 @@ External passing checks alone do not make a head green.
 
 Commands: `vega ci watch`, `vega ci`, `vega ci show`, `vega ci unwatch`.
 
+Steering preview may add a reserved `steering:<project>` observer for main on the
+owner host. It shares the poller and cache, sends no agent mail, and remains
+watched past the idle cutoff until preview is disabled. See
+[Beads steering](../../docs/design/beads-steering.md) for preview evidence.
+
 Design: [ci-watch.md](../../docs/design/ci-watch.md).
 
 Agent guide: `vega skills ci`

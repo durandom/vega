@@ -1565,6 +1565,7 @@ impl Jobs {
             keychain::spawn();
             history::spawn();
             capacity::spawn();
+            steering::dispatch::spawn();
             // The resume worker runs once at startup, then checks the
             // core process on new inventories off the event thread.
             hc_agents::spawn(etx, resume::spawn());
@@ -1672,6 +1673,11 @@ impl Jobs {
                 let now = vega_herdr::notes::now_ms() as i64;
                 let changed = self.waiting.status(&p, &s, now);
                 self.waiting_save(changed);
+                if s == "blocked" {
+                    if let Some(wait) = self.waiting.panes.get(&p) {
+                        steering::dispatch::local_blocked(&p, wait.since);
+                    }
+                }
                 if let Ok(mut l) = self.live.lock() {
                     l.panes.insert(p.clone());
                 }
@@ -1979,6 +1985,7 @@ async fn local(
             // Started by an earlier broker loop: their mail is typed here.
             Some(e) = jobs.ci.recv() => match e {
                 ci::Event::Log(l) => log(&l),
+                ci::Event::Change(c) => steering::dispatch::ci_change(&c),
                 ci::Event::Mail(pane, text) => mail.push((ci::AGENT.to_string(), pane, text)),
             },
             Some(e) = jobs.bd.recv() => match e {
@@ -2276,6 +2283,9 @@ async fn serve(
                         *r = theme::remote_modes(v);
                     }
                 }
+                if let Some(view) = registry.view.as_ref() {
+                    steering::dispatch::blocked_view(view);
+                }
                 slow("registry", t);
             }
             if Instant::now() >= live_theme_next {
@@ -2495,6 +2505,7 @@ async fn serve(
                     let control_from = quarantine::control_sender(&from_host, &host, msg.headers.as_ref()).map(str::to_string);
                     let granted_host = (from_host == host).then(|| hv(quarantine::GRANTED_HOST)).flatten();
                     let from_host = granted_host.unwrap_or(from_host);
+                    if let Some(header)=hv(vega_herdr::steering::HEADER) {steering::dispatch::received_answer(&pane,&header);}
                     let kind = hv(h::KIND);
                     if kind.is_some() {
                         uber_due = true;
@@ -2577,6 +2588,7 @@ async fn serve(
                 Some(e) = jobs.events.recv() => jobs.agent(e, &mut d, &mut sup),
                 Some(e) = jobs.ci.recv() => match e {
                     ci::Event::Log(l) => log(&l),
+                    ci::Event::Change(c) => steering::dispatch::ci_change(&c),
                     ci::Event::Mail(pane, text) => {
                         ci_unsent.push((ci::AGENT.to_string(), pane, text));
                         if up && Instant::now() >= ci_retry_at {
@@ -5019,6 +5031,7 @@ fn supervise_mail(
             let prefix = format!("done ({}): ", outcome.as_str());
             let summary = text.strip_prefix(&prefix).unwrap_or(text).to_string();
             st::save_done(m, &c.pane, &st::Done { outcome, summary });
+            steering::dispatch::done_report(to, from, from_host, sent_ms, outcome.as_str(), text);
             log(&format!("done: {from} ({}) -> {to}", outcome.as_str()));
         }
         st::set_replied(m, &c.pane);

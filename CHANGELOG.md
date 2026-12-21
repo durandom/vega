@@ -5,6 +5,15 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 360 · 2026-12-21
+
+- feature: Set `mode = "preview"` under the project in `vega/steering.toml`
+  on its owner host to record five-minute queue checks and explicit decision,
+  red-main CI and sentinel done/blocked events. Work shows qualifications, reasons,
+  the next check and what would request review. Preview sends no extra mail, writes
+  no Beads, claims nothing and starts nobody. The default is `off`; `live` remains
+  unavailable. Would-start results stay unknown until live guards are implemented.
+
 ## 359 · 2026-12-21
 
 - feature: Vega's Work view adds Go, Hold and Clear with preview and a separate

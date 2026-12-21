@@ -49,12 +49,15 @@ impl LiveState {
 /// A live worker can register before its creation event arrives, or the
 /// stream may miss it entirely. Before removing a local watch, confirm
 /// absence with one complete list per poll cycle, outside the relay lock.
-fn keep_watch(
+pub(super) fn keep_watch(
     live: &Live,
     pane: &str,
     inventory: &OnceCell<Option<HashSet<String>>>,
     read: impl FnOnce() -> Option<HashSet<String>>,
 ) -> bool {
+    if let Some(project) = pane.strip_prefix("steering:") {
+        return crate::steering::dispatch::enabled(project);
+    }
     if !crate::terminals::is_terminal(pane) {
         return false;
     }
@@ -80,6 +83,7 @@ fn local_live() -> Option<HashSet<String>> {
 
 /// (pane, text) mails and log lines for the relay loop.
 pub enum Event {
+    Change(poll::Change),
     Mail(String, String),
     Log(String),
 }
@@ -99,6 +103,11 @@ pub fn spawn(tx: UnboundedSender<Event>, live: Live) {
             Ok(r)
         };
         let out = poll::cycle(now, &alive, &mut fetch);
+        for change in out.changes {
+            if tx.send(Event::Change(change)).is_err() {
+                return;
+            }
+        }
         for l in out.log {
             if tx.send(Event::Log(l)).is_err() {
                 return;

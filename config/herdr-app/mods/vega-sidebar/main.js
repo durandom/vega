@@ -1427,8 +1427,19 @@ export default class Agents extends View {
       .children([['ELI5', card?.eli5], ['TLDR', card?.tldr], ['Evidence', card?.evidence], ['Next decision', card?.next_decision], ['Editor', card?.editor], ['Edited', card ? age(card.edited_at) : null]].map(([label, value]) => line(label, value)))
       .when(Boolean(board.card_error), el => el.child(div().text_color(t.blocked).child(board.card_error)))
       .child(line("Last successful scan", this.workScanAt ? new Date(this.workScanAt).toISOString() : null))
-      .child(line("Next check", board.next_check))
-      .child(line("Mode", board.mode)));
+      .child(line("Next check", board.next_check ? new Date(board.next_check).toISOString() : null))
+      .child(line("Mode", board.mode))
+      .child(line("Dispatch", board.dispatch_reason)));
+    const scan = board.dispatch_preview;
+    body.child(v_flex().id("dispatch-preview").p(8).rounded(6).bg(t.surface)
+      .child(div().font_semibold().child(`Dispatcher preview${board.dispatch_stale ? " · stale" : ""}`))
+      .child(line("Last record", scan?.at_ms ? new Date(scan.at_ms).toISOString() : null))
+      .child(line("Last successful check", board.last_dispatch_success ? new Date(board.last_dispatch_success).toISOString() : null))
+      .child(line("Qualified", scan && !scan.error ? scan.qualified?.join(', ') || 'none' : null))
+      .child(line("Would request review", scan ? String(scan.would_wake) : null))
+      .child(line("Would start", scan?.start_status))
+      .child(line("Triggers", scan ? scan.triggers?.map(e => `${e.kind}: ${e.reference}`).join('; ') || 'none' : null))
+      .when(Boolean(scan?.error), el => el.child(div().text_color(t.blocked).child(scan.error))));
     if (board.steering_blocked) body.child(line("Steering blocked", board.unresolved_actions?.map(e => `${e.bead}: ${e.outcome} (${e.actor || "unknown"})`).join('; ')));
     if (board.controls_error) body.child(line("Steering unavailable", board.controls_error));
     if (this.steeringResult) body.child(div().id("work-action-result").text_color(t.dim).child(this.steeringResult));
@@ -1465,7 +1476,7 @@ export default class Agents extends View {
     };
     const ticket = b => v_flex().id(`work-ticket-${b.id}`).px(8).py(4).gap(3)
       .child(div().cursor_pointer().on_click((_e, cx) => showTicket(b.id, cx)).child(`P${b.priority ?? "?"} · ${b.id} · ${b.title || "unknown"}`))
-      .children([['Description', b.description], ['Status', b.status], ['Owner', b.owner], ['Blockers', b.blockers?.join(', ') || 'none'], ['Branch', b.branch], ['Head', b.head], ['Last action', b.last_action], ['Gate', b.gate_verdict], ['Tested SHA', b.tested_sha], ['Intent', b.effective_intent], ['Intent source', b.intent_source], ['Cannot run', b.reasons?.join('; ')]].map(([label, value]) => line(label, value)))
+      .children([['Description', b.description], ['Status', b.status], ['Owner', b.owner], ['Blockers', b.blockers?.join(', ') || 'none'], ['Branch', b.branch], ['Head', b.head], ['Last action', b.last_action], ['Gate', b.gate_verdict], ['Tested SHA', b.tested_sha], ['Queue qualified', b.qualified == null ? 'unknown' : b.qualified ? 'yes' : 'no'], ['Selection', b.selection_reasons?.join('; ') || 'none'], ['Intent', b.effective_intent], ['Intent source', b.intent_source], ['Cannot run', b.reasons?.join('; ')]].map(([label, value]) => line(label, value)))
       .children((b.dependencies || []).map(d => div().cursor_pointer().text_color(t.accent)
         .child(`${d.type || 'Dependency'}: ${d.depends_on_id}`)
         .on_click((_e, cx) => showTicket(d.depends_on_id, cx))))

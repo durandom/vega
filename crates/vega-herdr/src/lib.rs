@@ -18,6 +18,7 @@ pub mod hc;
 pub mod hosts;
 pub mod launch;
 pub mod platform;
+pub mod steering;
 pub(crate) use hc::{own_terminal, Terminal};
 pub mod lanes;
 pub mod mail;

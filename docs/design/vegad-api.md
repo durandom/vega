@@ -469,14 +469,27 @@ runtime probe, terminal input or live app operation was used.
   read-only Beads query. BoardV1 includes the one open tracker card, Decisions,
   Ready, Active and Held. Optional bead ID returns TicketV1, including blocked,
   closed and epic tickets. Both carry schema, revision, mode and reasons. Missing
-  evidence is unknown. Mode remains off without a dispatcher; labels alone cannot
+  evidence is unknown. `configured_mode` is off (default), preview or live;
+  effective `mode` is preview only on the configured owner, otherwise off. Live is
+  reserved and `dispatch_reason` explains why it remains off. Labels alone cannot
   authorize dispatch. Reads reconcile pending receipts and retire observed closures
   in the local journal, but never write Beads. Unexpected label changes persist as
   unknown-actor conflicts even if labels later revert. `steering_blocked` and
   `unresolved_actions` expose project-wide pending/conflicting intent. No status cursor, mail acknowledgement or model wake changes on read.
   Missing/duplicate trackers and read errors fail explicitly. Work retains its last
   card and marks it stale 30 seconds after the last successful scan, on render. Card edit time is
-  independent of scan time; next dispatcher check is unknown in this slice.
+  independent of scan time. `qualified` lists ready Go tasks in priority/creation/ID
+  order; each ticket has `qualified` and `selection_reasons` from the same pure
+  selector the preview worker uses. `dispatch_preview` is the latest recorded
+  scan, including triggers, qualification reasons, `would_wake` and any read error.
+  `would_start` is empty with unknown `start_status` until live guards exist.
+  `last_dispatch_success` and `next_check` are UTC epoch milliseconds or null;
+  `next_check` is the nominal tick (a failure backoff may delay the scan).
+  `dispatch_stale` marks a prior successful check older than ten minutes while
+  preview is enabled. These are separate from Work's 30-second scan freshness.
+  Preview scans run off the relay loop every staggered five minutes or on explicit
+  decision-answer, red-main, sentinel-done/blocked events. They only record local
+  evidence; they send no new mail, write no Beads, claim nothing and start nobody.
 - `steering.preview {project, bead, action}` and `steering.apply {project, preview}`
   are Work's manual Slayer controls. Agents never call apply or change steer:*.
   The socket trusts the mod; it cannot authenticate a human click. The configured

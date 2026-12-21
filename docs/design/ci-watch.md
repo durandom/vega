@@ -93,7 +93,13 @@ sentinel ──vega ci──► reads the cache, no API call
 | issue `owner/repo#n` or `--issue n` | `issues/n`, `actions/runs?event=issues&created=>=<start>`, `actions/runs?event=issue_comment&created=>=<start>`, `issues/n/comments?since=<start>`; each match is polled as a run until complete | the issue closes |
 
 Every target also ends when no watcher is left (pane gone, `vega ci unwatch`) or after three days without a
-change. ETags are kept per URL; a new head sha starts new URLs.
+change. A configured steering preview adds a reserved `steering:<project>` observer
+for main. It shares the same poll cycle and cache, but receives no mail and keeps
+the target past the idle cutoff while preview is enabled on its owner. The poll
+outcome includes head/verdict changes and a persisted transition timestamp for
+deduplicated preview review hints; it does not create agent wakes. Disabling
+preview drops this observer on the next CI cycle. ETags are kept per URL; a new
+head sha starts new URLs.
 
 Buckets as in gh-axi (`repos/gh-axi/src/commands/pr.ts`): `pass` (success, neutral), `fail` (failure,
 timed_out, action_required, startup_failure, error), `skip` (skipped), `cancel` (cancelled), `pending`

@@ -140,12 +140,18 @@ pub fn decisions(cwd: &Path) -> Option<Vec<Bead>> {
 
 /// One bead's title and whether it is open; `None` if bd does not know it.
 pub fn show(cwd: &Path, id: &str) -> Option<(String, bool)> {
+    show_with_decision(cwd, id).map(|(title, open, _)| (title, open))
+}
+pub fn show_with_decision(cwd: &Path, id: &str) -> Option<(String, bool, bool)> {
     let json = run(cwd, "bd", &["show", id, "--json"])?;
     let v: Value = serde_json::from_str(&json).ok()?;
     let b = v.as_array()?.first()?;
     Some((
         b["title"].as_str().unwrap_or("").to_string(),
         b["status"] != "closed",
+        b["labels"]
+            .as_array()
+            .is_some_and(|ls| ls.iter().any(|l| l == "slayer-decision")),
     ))
 }
 
