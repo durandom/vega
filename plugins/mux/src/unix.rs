@@ -69,6 +69,8 @@ struct Cli {
 const SKILL: &str = include_str!("../SKILL.md");
 
 #[derive(Subcommand)]
+// Clap owns one parsed command; keep spawn arguments together without another allocation.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Start a background program, optionally in a tab on its host
     #[command(after_help = include_str!("../help/run.md"))]
@@ -1852,6 +1854,9 @@ mod tests {
     #[test]
     fn spawn_flags_parse_and_conflict() {
         let parse = |args: &[&str]| Cli::try_parse_from([&["vega mux"], args].concat());
+        assert!(parse(&["spawn","a","--kind","codex","--dispatch","d1"]).is_err());
+        assert!(parse(&["spawn","a","--kind","codex","--bead","a","--dispatch","d1"]).is_ok());
+        assert!(parse(&["spawn","--resume","t9","--bead","a","--dispatch","d1"]).is_err());
         assert!(parse(&[
             "spawn",
             "a",

@@ -2757,32 +2757,48 @@ async fn deliver_tool_mail(
 
 /// A stored request precedes this one publish. Only proven refusal is retried;
 /// timeouts/broken connections retain unknown delivery and never start a replacement.
-async fn publish_steering_mail(js: &jetstream::Context, host: &str, request: steering::dispatch::Mail) {
-    if st::project_uac_of(&request.project).is_none_or(|(pane,owner)|owner!=host || pane!=request.pane)
-        || local_pane_open(&request.pane)==Some(false) {
-        steering::dispatch::delivery(request,"failed");
+async fn publish_steering_mail(
+    js: &jetstream::Context,
+    host: &str,
+    request: steering::dispatch::Mail,
+) {
+    if (!request.stop_notice && (!steering::dispatch::enabled(&request.project)
+        || !vega_herdr::steering::settings(&request.project).is_ok_and(|s|s.mode==vega_herdr::steering::Mode::Live)))
+        || st::project_uac_of(&request.project)
+            .is_none_or(|(pane, owner)| owner != host || pane != request.pane)
+        || local_pane_open(&request.pane) == Some(false)
+    {
+        steering::dispatch::delivery(request, "failed");
         return;
     }
-    let mut headers=HeaderMap::new();
-    headers.insert("Nats-Msg-Id",request.id.as_str());
-    headers.insert(h::FROM_AGENT,"tool vega-steering");
-    headers.insert(h::FROM_CWD,"vegad");
-    headers.insert(h::SENT_MS,now_ms().to_string().as_str());
-    let subject=inbox_subject(host,&request.pane,host);
-    let sent=tokio::time::timeout(outage::CALL,async {
-        match history::mail(js,subject,headers,request.text.clone()).await {
-            Ok(ack)=>ack.await.map(|_|()),Err(e)=>Err(e),
+    let mut headers = HeaderMap::new();
+    headers.insert("Nats-Msg-Id", request.id.as_str());
+    headers.insert(h::FROM_AGENT, "tool vega-steering");
+    headers.insert(h::FROM_CWD, "vegad");
+    headers.insert(h::SENT_MS, now_ms().to_string().as_str());
+    let subject = inbox_subject(host, &request.pane, host);
+    let sent = tokio::time::timeout(outage::CALL, async {
+        match history::mail(js, subject, headers, request.text.clone()).await {
+            Ok(ack) => ack.await.map(|_| ()),
+            Err(e) => Err(e),
         }
-    }).await;
-    let outcome=match sent {
-        Ok(Ok(()))=>"accepted",
-        Ok(Err(e))=>{
+    })
+    .await;
+    let outcome = match sent {
+        Ok(Ok(())) => "accepted",
+        Ok(Err(e)) => {
             use async_nats::jetstream::context::PublishErrorKind as K;
-            match e.kind() {K::StreamNotFound|K::WrongLastMessageId|K::WrongLastSequence|K::MaxPayloadExceeded=>"failed",_=>"unknown"}
+            match e.kind() {
+                K::StreamNotFound
+                | K::WrongLastMessageId
+                | K::WrongLastSequence
+                | K::MaxPayloadExceeded => "failed",
+                _ => "unknown",
+            }
         }
-        Err(_)=>"unknown",
+        Err(_) => "unknown",
     };
-    steering::dispatch::delivery(request,outcome);
+    steering::dispatch::delivery(request, outcome);
 }
 
 /// Publishes tool mails (CI watch, ci.rs; beads sync, bdsync.rs) into the

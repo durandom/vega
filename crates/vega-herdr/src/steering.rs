@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::PathBuf};
 
+mod tier;
+pub use tier::bead_tier;
 pub const HEADER: &str = "Vega-Steering-Review";
 pub const ENV: &str = "VEGA_STEERING_REVIEW";
 #[cfg(unix)]
@@ -125,6 +127,7 @@ pub fn force_off(project: &str) -> io::Result<()> {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     DecisionAnswered,
+    SteeringChanged,
     SentinelDone,
     SentinelBlocked,
     MainRed,
@@ -166,7 +169,7 @@ pub fn queue_dir() -> io::Result<PathBuf> {
 /// Off never queues automation hints. Enabled hints authorize no action.
 pub fn enqueue(signal: &Signal) -> io::Result<bool> {
     let cfg = settings(&signal.project)?;
-    if cfg.owner != crate::state::post_host() || !matches!(cfg.mode,Mode::Preview|Mode::Live) {
+    if cfg.owner != crate::state::post_host() || !matches!(cfg.mode, Mode::Preview | Mode::Live) {
         return Ok(false);
     };
     static SEEN: std::sync::OnceLock<

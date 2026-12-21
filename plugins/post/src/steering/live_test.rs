@@ -15,7 +15,6 @@ fn sample(left: f64, observed_at: Option<i64>) -> capacity::Sample {
             runs_out_at: None,
             observed_at,
         }],
-        ..Default::default()
     }
 }
 fn world() -> (Store, Vec<Value>, Vec<Event>) {
@@ -45,9 +44,9 @@ fn unrounded_fresh_codex_capacity_and_explicit_flagship_label_are_required() {
         assert!(headroom(&sample(left, at), now).is_err());
     }
     assert!(headroom(&capacity::Sample::default(), 100).is_err());
-    assert!(tier(&json!({"labels":[]}), "flagship").is_err());
+    assert!(tier(&json!({"issue_type":"task","labels":[]}), "flagship").is_err());
     assert!(tier(&json!({"labels":["tier:flagship"]}), "flagship").is_ok());
-    assert!(tier(&json!({"labels":[]}), "balanced").is_ok());
+    assert!(tier(&json!({"issue_type":"task","labels":[]}), "balanced").is_ok());
     assert!(tier(&json!({"labels":["tier:flagship"]}), "unknown").is_err());
 }
 #[test]
@@ -145,6 +144,7 @@ fn only_confirmed_delivery_failure_retries_after_five_ten_twenty_minutes() {
     let store = Store::memory();
     let request = pending(&store, &["a"], 0);
     let mut previous = 0;
+    let mut message_id = None;
     for (attempt, at) in [0, 300, 900, 2100].into_iter().enumerate() {
         if at > 0 {
             assert!(mail(&store, "host/project", at - 1).unwrap().is_none());
@@ -152,6 +152,11 @@ fn only_confirmed_delivery_failure_retries_after_five_ten_twenty_minutes() {
         let sent = mail(&store, "host/project", at).unwrap().unwrap();
         assert_eq!(sent.sequence, request.sequence);
         assert_eq!(sent.revision, request.revision);
+        if let Some(id) = &message_id {
+            assert_eq!(&sent.id, id);
+        } else {
+            message_id = Some(sent.id.clone());
+        }
         assert_eq!(sent.attempt, attempt + 1);
         assert!(at >= previous);
         delivered(
@@ -262,4 +267,37 @@ fn acks_consume_canonical_events_and_reservations_match_work_selection() {
             .phase,
         "reserved"
     );
+}
+
+#[test]
+fn acknowledged_refusal_stays_quiet_until_authoritative_work_changes() {
+    let (store, mut rows, events) = world();
+    let first = review(&store, "host/project", "t1", &rows, &events, vec![], 1)
+        .unwrap()
+        .unwrap();
+    store
+        .acknowledge(
+            "host/project",
+            first.sequence,
+            &first.revision,
+            Ack {
+                action: "refuse".into(),
+                bead: None,
+                tier: None,
+                reason: Some("reviewed".into()),
+                dispatch: None,
+            },
+            2,
+        )
+        .unwrap();
+    assert!(
+        review(&store, "host/project", "t1", &rows, &events, vec![], 301)
+            .unwrap()
+            .is_none()
+    );
+    rows[0]["priority"] = json!(0);
+    let next = review(&store, "host/project", "t1", &rows, &events, vec![], 601)
+        .unwrap()
+        .unwrap();
+    assert!(next.sequence > first.sequence);
 }

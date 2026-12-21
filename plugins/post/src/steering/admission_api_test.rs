@@ -311,5 +311,55 @@ pub fn run(client: &mut vega_api::Client, key: &str, root: &Path, repo: &Path, c
         client.call("steering.get", json!({"project":key})).unwrap()["mode"],
         "off"
     );
+    mode("live");
+    terminal(root, repo, "t9", "worker", &id, "b");
+    assert!(guard(
+        client,
+        key,
+        "b",
+        &id,
+        "receipt",
+        json!({"pane":"t99","nonce":recovery["dispatch"]["nonce"]})
+    )
+    .is_err());
+    assert!(
+        client
+            .call("steering.dispatch", json!({"project":key}))
+            .unwrap()["stopped"]
+            .is_null(),
+        "an unverified pane never proves a duplicate"
+    );
+    terminal(root, repo, "t99", "worker", &id, "b");
+    assert!(guard(
+        client,
+        key,
+        "b",
+        &id,
+        "receipt",
+        json!({"pane":"t99","nonce":recovery["dispatch"]["nonce"]})
+    )
+    .is_err());
+    let duplicate = client
+        .call("steering.dispatch", json!({"project":key}))
+        .unwrap();
+    assert!(duplicate["stopped"].as_str().unwrap().contains("duplicate"));
+    assert_eq!(duplicate["dispatches"][0]["pane"], "t9");
+    assert!(duplicate["dispatches"][0]["result"]
+        .as_str()
+        .unwrap()
+        .contains("t99"));
+    client.call("steering.reset",json!({"project":key,"caller":{"host":"fixture","pane":"t1"},"reason":"both panes inspected"})).unwrap();
+    mode("live");
+    {
+        let db = rusqlite::Connection::open(root.join("state/vega/steering.sqlite")).unwrap();
+        db.execute("UPDATE live_day SET starts=9 WHERE project=?", [key])
+            .unwrap();
+    }
+    assert!(guard(client, key, "b", &id, "resume", json!({})).is_err());
+    let invariant = client
+        .call("steering.dispatch", json!({"project":key}))
+        .unwrap();
+    assert!(invariant["stopped"].as_str().unwrap().contains("invariant"));
+    assert_eq!(invariant["starts_today"], 9);
     assert!(client.call("health", json!({})).unwrap().is_object());
 }

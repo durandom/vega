@@ -41,6 +41,7 @@ pub fn headroom(sample: &capacity::Sample, now: i64) -> Result<f64, ApiError> {
     Ok(left)
 }
 pub fn tier(row: &Value, requested: &str) -> Result<(), ApiError> {
+    vega_herdr::steering::bead_tier(row).map_err(|e| error(e.message))?;
     if !["budget", "balanced", "flagship"].contains(&requested) {
         return Err(error("unknown dispatch tier"));
     }
@@ -162,6 +163,21 @@ pub fn review(
     }
     incoming.sort_by(|a, b| a.id.cmp(&b.id));
     let old = store.request(project, None)?;
+    let admission = store.latest_scan(project,false)?.map(|s| json!({
+        "would_start":s["would_start"],"start_status":s["start_status"],"launch_reasons":s["launch_reasons"]
+    })).unwrap_or(Value::Null);
+    if old.is_none()
+        && incoming.is_empty()
+        && store.latest_request(project)?.is_some_and(|last| {
+            last.state == "acknowledged"
+                && last.owner == owner
+                && last.source_revision == source_revision
+                && last.candidates == candidates
+                && last.admission == admission
+        })
+    {
+        return Ok(None);
+    }
     if candidates.is_empty() && incoming.is_empty() {
         if let Some(mut old) = old {
             old.state = "withdrawn".into();
@@ -180,6 +196,7 @@ pub fn review(
         reasons: vec![],
         events: vec![],
         source_revision: String::new(),
+        admission: Value::Null,
         created: now,
         updated: now,
         delivery: "unsent".into(),
@@ -188,7 +205,8 @@ pub fn review(
         missing_ack: false,
         ack: None,
     });
-    if request.source_revision != source_revision
+    if request.admission != admission
+        || request.source_revision != source_revision
         || request.candidates != candidates
         || request.events.iter().map(|s| &s.id).collect::<Vec<_>>()
             != incoming.iter().map(|s| &s.id).collect::<Vec<_>>()
@@ -204,6 +222,7 @@ pub fn review(
         request.owner = owner.into();
         request.candidates = candidates;
         request.source_revision = source_revision;
+        request.admission = admission;
         request.events = incoming;
         request.reasons = if request.candidates.is_empty() {
             vec!["Explicit authoritative event needs UAC review".into()]
@@ -223,6 +242,7 @@ pub struct Mail {
     pub id: String,
     pub text: String,
     pub attempt: usize,
+    pub stop_notice: bool,
 }
 pub fn mail(store: &Store, project: &str, now: i64) -> Result<Option<Mail>, ApiError> {
     let Some(mut request) = store.request(project, None)? else {
@@ -253,7 +273,7 @@ pub fn mail(store: &Store, project: &str, now: i64) -> Result<Option<Mail>, ApiE
     request.delivery = "attempting".into();
     request.attempts += 1;
     request.retry_at = RETRIES.get(request.attempts - 1).map(|delay| now + delay);
-    let mail = Mail {attempt:request.attempts,project:project.into(),sequence:request.sequence,revision:request.revision.clone(),pane:request.owner.clone(),id:format!("steering:{project}:{}:{}",request.sequence,request.revision),text:format!("Steering review {} revision {}: {}\nRun vega uac dispatch, reread the authoritative ticket, then ack the current sequence/revision with a start or refusal reason. Inbox reads are not acknowledgments. This review request neither claims nor starts work.",request.sequence,request.revision,request.reasons.join("; "))};
+    let mail = Mail {stop_notice: request.source_revision=="stop",attempt:request.attempts,project:project.into(),sequence:request.sequence,revision:request.revision.clone(),pane:request.owner.clone(),id:format!("steering:{project}:{}:{}",request.sequence,request.revision),text:format!("Steering review {} revision {}: {}\nRun vega uac dispatch, reread the authoritative ticket, then ack the current sequence/revision with a start or refusal reason. Inbox reads are not acknowledgments. This review request neither claims nor starts work.",request.sequence,request.revision,request.reasons.join("; "))};
     store.save_request(request)?;
     Ok(Some(mail))
 }

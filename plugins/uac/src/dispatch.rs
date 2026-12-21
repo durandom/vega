@@ -174,3 +174,35 @@ pub fn print_view(value: &Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dispatch_arguments_reject_ambiguous_or_incomplete_acknowledgments() {
+        assert_eq!(parse(&[]).unwrap().0, "steering.dispatch");
+        assert!(parse(&[
+            "ack", "1", "r", "--action", "start", "--bead", "a", "--tier", "balanced"
+        ])
+        .is_ok());
+        assert!(parse(&["ack", "1", "r", "--action", "refuse", "--reason", "reviewed"]).is_ok());
+        for args in [
+            vec!["ack"],
+            vec!["ack", "0", "r", "--action", "refuse", "--reason", "why"],
+            vec!["ack", "1", "r", "--action", "start", "--bead", "a"],
+            vec!["ack", "1", "r", "--action", "refuse", "--reason", ""],
+            vec![
+                "ack", "1", "r", "--action", "start", "--bead", "a", "--tier", "balanced",
+                "--reason", "why",
+            ],
+            vec![
+                "ack", "1", "r", "--action", "start", "--bead", "a", "--tier", "balanced",
+                "--tier", "budget",
+            ],
+            vec!["reset"],
+            vec!["stop", ""],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+}

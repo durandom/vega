@@ -102,7 +102,7 @@ pub fn ensure_stop_request(
         pending.updated = now;
         store.save_request(pending)?;
     }
-    let request=store.save_request(Request {sequence:0,project:project.into(),revision:nuid::next().to_string(),state:"pending".into(),owner:owner.into(),candidates:vec![],reasons:vec![format!("Automation stopped: {reason}. Preserve claims and inspect dispatch receipts before resetting.")],events:vec![],source_revision:"stop".into(),created:now,updated:now,delivery:"unsent".into(),attempts:0,retry_at:None,missing_ack:false,ack:None})?;
+    let request=store.save_request(Request {sequence:0,project:project.into(),revision:nuid::next().to_string(),state:"pending".into(),owner:owner.into(),candidates:vec![],reasons:vec![format!("Automation stopped: {reason}. Preserve claims and inspect dispatch receipts before resetting.")],events:vec![],source_revision:"stop".into(),admission:Value::Null,created:now,updated:now,delivery:"unsent".into(),attempts:0,retry_at:None,missing_ack:false,ack:None})?;
     store.set_stop_sequence(project, request.sequence)
 }
 pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
@@ -295,7 +295,20 @@ pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
         if !valid_phase || d.nonce.is_none() || params["nonce"].as_str() != d.nonce.as_deref() {
             return Err(error("receipt nonce changed; retain the uncertain slot"));
         }
+        if let Err(e) = verify_receipt(d, pane) {
+            if e.code == "steering_violation" {
+                d.result = Some(format!("{}: reported pane {pane}", e.message));
+                store.save_dispatch(d)?;
+                kill(&store, project, &owner, &e.message, now)?;
+            }
+            return Err(e);
+        }
         if d.pane.as_ref().is_some_and(|old| old != pane) {
+            d.result = Some(format!(
+                "Duplicate receipt: existing {}, reported {pane}",
+                d.pane.as_deref().unwrap_or("unknown")
+            ));
+            store.save_dispatch(d)?;
             kill(
                 &store,
                 project,
@@ -306,12 +319,6 @@ pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
             return Err(error(
                 "duplicate launch observed; automation stopped and both panes require inspection",
             ));
-        }
-        if let Err(e) = verify_receipt(d, pane) {
-            if e.code == "steering_violation" {
-                kill(&store, project, &owner, &e.message, now)?;
-            }
-            return Err(e);
         }
         d.pane = Some(pane.into());
         d.phase = "running".into();
@@ -460,6 +467,13 @@ fn verify_receipt(dispatch: &Dispatch, pane: &str) -> Result<(), ApiError> {
                 .filter(|host| *host != state::post_host()),
         )
         .map_err(|_| error("pane receipt is unverified; retain the slot"))?;
+    if vega_herdr::mux::TerminalId::parse(pane)
+        .is_none_or(|id| id.backend != terminal.id.backend || id.id != terminal.id.id)
+    {
+        return Err(error(
+            "native pane response does not match the requested receipt; retain the slot",
+        ));
+    }
     if Some(terminal.name.as_str()) != dispatch.name.as_deref()
         || terminal.meta.get("vega.dispatch").map(String::as_str) != Some(dispatch.id.as_str())
         || terminal.meta.get("vega.bead").map(String::as_str) != Some(dispatch.bead.as_str())

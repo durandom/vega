@@ -287,8 +287,15 @@ pub(super) fn install_result(r: &Receipt) -> &str {
 }
 impl Services for Live {
     fn steering(&mut self, dir: &Path, r: &Receipt, phase: &str) -> Result<()> {
-        if let Some(context) = vega_herdr::steering::guard::context(dir,Some(&r.bead),None).map_err(|e|error(e.message))? {
-            vega_herdr::steering::guard::check(&context,phase,json!({"result":r.integrated.clone()})).map_err(|e|error(e.message))?;
+        if let Some(context) = vega_herdr::steering::guard::context(dir, Some(&r.bead), None)
+            .map_err(|e| error(e.message))?
+        {
+            vega_herdr::steering::guard::check(
+                &context,
+                phase,
+                json!({"result":r.integrated.clone()}),
+            )
+            .map_err(|e| error(e.message))?;
         }
         Ok(())
     }

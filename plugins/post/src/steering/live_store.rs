@@ -21,6 +21,8 @@ pub struct Request {
     pub reasons: Vec<String>,
     pub events: Vec<Signal>,
     pub source_revision: String,
+    #[serde(default)]
+    pub admission: Value,
     pub created: i64,
     pub updated: i64,
     pub delivery: String,
@@ -147,6 +149,18 @@ impl Store {
         }
         .optional()
         .map_err(|_| error("cannot read live request"))?;
+        text.map(|s| decode(&s)).transpose()
+    }
+    pub fn latest_request(&self, project: &str) -> Result<Option<Request>, ApiError> {
+        let text: Option<String> = self
+            .db
+            .query_row(
+                "SELECT body FROM live_request WHERE project=? ORDER BY sequence DESC LIMIT 1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| error("cannot read latest live request"))?;
         text.map(|s| decode(&s)).transpose()
     }
     fn save_request_inner(&self, request: &Request) -> Result<(), ApiError> {
@@ -367,7 +381,11 @@ impl Store {
     pub fn begin_recovery(&self, mut dispatch: Dispatch, now: i64) -> Result<Dispatch, ApiError> {
         self.atomic(|| {
             let old = self.dispatch(&dispatch.project, &dispatch.id)?;
-            if !matches!(old.phase.as_str(), "running" | "parked") || old.pane.is_none() {
+            if !matches!(
+                old.phase.as_str(),
+                "running" | "parked" | "checkpoint_pending"
+            ) || old.pane.is_none()
+            {
                 return Err(error(
                     "recovery already attempted or launch receipt missing; retain the slot",
                 ));
@@ -423,8 +441,12 @@ impl Store {
         })
     }
     pub fn live_view(&self, project: &str, now: i64) -> Result<Value, ApiError> {
+        let mut request = self.request(project, None)?;
+        if let Some(request) = &mut request {
+            request.missing_ack = now.saturating_sub(request.created) >= 600;
+        }
         Ok(
-            serde_json::json!({"request":self.request(project,None)?,"dispatches":self.dispatches(project)?,"starts_today":self.day_starts(project,now)?,"stopped":self.stopped(project)?}),
+            serde_json::json!({"request":request,"dispatches":self.dispatches(project)?,"starts_today":self.day_starts(project,now)?,"stopped":self.stopped(project)?}),
         )
     }
 }
@@ -444,6 +466,7 @@ pub(super) mod tests {
                 reasons: vec![],
                 events: vec![],
                 source_revision: "source".into(),
+                admission: Value::Null,
                 created: now,
                 updated: now,
                 delivery: "unsent".into(),
@@ -477,6 +500,27 @@ pub(super) mod tests {
         store
             .dispatch("host/project", ack.dispatch.as_deref().unwrap())
             .unwrap()
+    }
+    #[test]
+    fn resetting_a_stop_audits_the_review_without_freeing_slots_or_counts() {
+        let store = Store::memory();
+        let d = reserve(&store, "a", 100);
+        store.stop("host/project", "duplicate", 100).unwrap();
+        store
+            .reset_stop("host/project", "inspected panes and branches", 101)
+            .unwrap();
+        assert!(store.stopped("host/project").unwrap().is_none());
+        assert_eq!(store.dispatch("host/project", &d.id).unwrap(), d);
+        assert_eq!(store.day_starts("host/project", 101).unwrap(), 1);
+        let reason: String = store
+            .db
+            .query_row(
+                "SELECT reason FROM live_admin WHERE project='host/project'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "inspected panes and branches");
     }
     #[test]
     fn acknowledgment_replay_survives_restart_without_a_second_slot_or_start() {

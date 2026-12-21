@@ -86,6 +86,11 @@ Read model methods:
   steering.get {project, bead?}  # owner Beads read and journal reconciliation
   steering.preview {project, bead, action: go|hold|clear}
   steering.apply {project, preview: <confirmation ID>}  # Work only; never agents
+  steering.dispatch {project}  # read requests, reservations, counts and stop reason
+  steering.ack {project, caller, sequence, revision, ack}  # current UAC; reserve/refuse
+  steering.guard {project, bead, dispatch?, phase, caller, ...}  # mux/landing checks
+  steering.stop {project, caller, reason}   # current UAC; durable off + review
+  steering.reset {project, caller, reason}  # audited reset; mode must already be off
   notes.list / notes.watch {project?, host?}
   notes.read / notes.clear {upto?: {<host>: <id>}}
 
@@ -110,10 +115,13 @@ Work reads: `steering.get {project, bead?}` requires the full project ID on
 its owner host. Returns BoardV1 (card and Decisions/Ready/Active/Held) or TicketV1,
 with revision, mode and reasons. Missing facts are unknown. The shared selector
 adds qualified IDs and per-ticket qualification reasons. dispatch_preview holds
-the latest scan (triggers, reasons, would_wake, error); would_start is empty with
-unknown start_status until live guards exist. last_dispatch_success and next_check
+the latest scan (triggers, reasons, would_wake, error). would_start is provisional
+under slots, daily counts, fresh capacity and default tiers; unknown capacity
+leaves it empty. launch_reasons explains exclusions. dispatch_state exposes the
+pending sequence/revision, reservations, starts_today and stop reason.
+last_dispatch_success and next_check
 are UTC epoch milliseconds or null. dispatch_stale marks a prior successful check
-older than ten minutes in preview, separately from Work's 30-second freshness.
+older than ten minutes in preview/live, separately from Work's 30-second freshness.
 Reads never update the status cursor, acknowledge mail or wake models.
 Example: vega api call steering.get '{"project":"github.com/durandom/vega"}'
 
@@ -133,8 +141,12 @@ $XDG_STATE_HOME/vega/steering.sqlite. Reads may reconcile it and retire observed
 closed batch members; they never write Beads. mode defaults to off. Set mode =
 "preview" in the project table to record staggered five-minute checks and explicit
 decision-answer, red-main CI and sentinel done/blocked events. Preview sends no
-extra mail, writes no Beads, claims nothing and starts nobody. configured_mode
-may be live, but effective mode stays off until live guards exist. Ordinary child
-mail is not a dispatcher event. Epic Go snapshots direct eligible children, including blocked tasks;
+extra mail, writes no Beads, claims nothing and starts nobody. Live requests UAC
+review after revalidating authoritative events; hints never authorize starts.
+Ack reserves an ID; the UAC claims and mux launches with --dispatch ID after fresh
+guards. Only the current UAC may ack, stop or reset. Mode defaults off; live is a
+manual step after seven preview days. Stop retains claims and uncertain slots.
+Scans release the journal lock during Beads reads and reject concurrent changes.
+Ordinary child mail is not a dispatcher event. Epic Go snapshots direct eligible children, including blocked tasks;
 Hold covers later descendants too. See docs/design/beads-steering.md for Clear
 and the accepted close/reopen-between-scans limit.

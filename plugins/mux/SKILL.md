@@ -27,6 +27,8 @@ description: Lists, inspects, messages and spawns coding agents in hc or Rex ter
   chore budget. Override with `--tier … --why …`; flagship needs a reason.
   Without a bead choose a tier, or supply explicit `-m`/`--model` after `--`.
   `--effort low|medium|high` defaults to medium.
+- Live steering: `spawn --bead ID --dispatch ID` follows a UAC reservation and claim.
+  Fresh admission/Hold guards apply; uncertain receipts retain slots. `spawn --help`.
 - `--worktree <branch> --base <ref>` uses Worktrunk; without an app it uses worktree cwd.
   `close <target>` prints a local hc recovery receipt. `closed` lists saved sessions.
   `reopen <target>` can restore a removed worktree from its saved local branch.

@@ -42,7 +42,10 @@ pub fn spawn(
         });
     let guard = guard?;
     if guard.as_ref().is_some_and(|g| g.dispatch.is_some())
-        && (no_parent || mode != Mode::Headless || !extra.is_empty())
+        && (no_parent
+            || mode != Mode::Headless
+            || !extra.is_empty()
+            || !["codex", "claude", "pi", "agy"].contains(&kind))
     {
         return Err(Failure::new(
             "dispatch_policy",
@@ -232,6 +235,7 @@ pub fn spawn(
     }
     if let Some(g) = &guard {
         labels["vega.project"] = g.project.clone().into();
+        labels["vega.owner"] = g.owner.clone().into();
         if let Some(id) = &g.dispatch {
             labels["vega.dispatch"] = id.clone().into();
         }
@@ -754,13 +758,17 @@ pub fn resume(pane: &str) -> Result<(), Failure> {
             "spawn a new agent",
         ));
     }
-    if let Some(record) = vega_herdr::state::spawn_records()
+    let saved = vega_herdr::state::spawn_records()
         .into_iter()
-        .find(|saved| saved.pane == address)
-    {
-        if let Some(g) = &record.steering {
-            vega_herdr::steering::guard::check(g, "resume", serde_json::json!({}))?;
-        }
+        .find(|saved| saved.pane == address);
+    if let Some(g) = saved.as_ref().and_then(|r| r.steering.as_ref()) {
+        vega_herdr::steering::guard::check(g, "resume", serde_json::json!({}))?;
+    } else if api.resolve(pane, owner)?.meta.contains_key("vega.dispatch") {
+        return Err(Failure::new(
+            "dispatch_receipt_missing",
+            "dispatch launch record is missing",
+            "retain its slot and inspect the pane, mail and branch with the UAC",
+        ));
     }
     backend::send(
         pane,

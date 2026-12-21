@@ -474,6 +474,17 @@ fn captured(
             ..Default::default()
         }
     };
+    if r.steering.is_none() {
+        let meta = &t["labels"];
+        if let Some(dispatch) = meta["vega.dispatch"].as_str() {
+            r.steering = Some(crate::steering::Context {
+                project: meta["vega.project"].as_str()?.into(),
+                owner: meta["vega.owner"].as_str()?.into(),
+                bead: meta["vega.bead"].as_str()?.into(),
+                dispatch: Some(dispatch.into()),
+            });
+        }
+    }
     r.session = session;
     Some(r)
 }
@@ -767,6 +778,20 @@ mod tests {
         assert!(!recovery.waiting(now, &pending, &[]));
         assert!(!recovery.waiting(now, &pending, &[record("codex", "peer/t2", Some("s"))]));
         assert!(!recovery.waiting(now, &pending, &[record("codex", "t2", None)]));
+    }
+
+    #[test]
+    fn captured_dispatch_requires_complete_native_identity() {
+        let mut t = json!({"address":"t1","name":"fix","state":"live","keep":true,
+            "foreground":{"argv":["claude","--resume","explicit"],"cwd":"/work"},
+            "labels":{"vega.dispatch":"d1"}});
+        assert!(captured(&t, None, None, None).is_none());
+        t["labels"] = json!({"vega.project":"host/repo","vega.owner":"owner","vega.bead":"a","vega.dispatch":"d1"});
+        let r = captured(&t, None, None, None).unwrap();
+        let context = r.steering.unwrap();
+        assert_eq!(context.dispatch.as_deref(), Some("d1"));
+        assert_eq!(context.bead, "a");
+        assert_eq!(context.owner, "owner");
     }
 
     #[test]

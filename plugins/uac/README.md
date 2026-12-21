@@ -9,12 +9,21 @@ age, or `unknown` without mail metadata. Unknown does not prove an empty inbox;
 inspect `vega post log --pane <pane>` on the owning host for broker read status.
 
 Commands: `vega uac`, `claim`, `release`, `adopt`, `ask`, `status`, `answer`, `land`, `prune`,
-`grant`, `revoke`, `grants`, `group`, `park`, `hold`, `unpark`, `card set`.
+`grant`, `revoke`, `grants`, `group`, `park`, `hold`, `unpark`, `card set`, `dispatch`.
 
 `vega uac card set < card.json` publishes the pinned Work update on the tracker.
 Use JSON strings `eli5`, `tldr`, `evidence`, `next_decision`; editor and UTC edit
 time are stamped by the command. Publishing verifies the stored card and preserves
 the status cursor, description and notes.
+
+`vega uac dispatch` reads live review requests and retained reservations. Explicit
+`dispatch ack SEQUENCE REVISION --action start --bead ID --tier T` reserves an ID;
+`--action refuse --reason TEXT` records refusal. Ack never claims or launches.
+The UAC claims, renews with `bd heartbeat ID`, and uses `vega mux spawn --dispatch
+ID --bead ID`. `dispatch stop "reason"` persists off; reset requires off and records
+review evidence without enabling live or freeing slots. Live activation stays
+manual after seven preview days. See `dispatch --help` and
+[Beads steering](../../docs/design/beads-steering.md) for limits and recovery.
 
 `vega uac adopt hc:<host>/<pane>` records parent, mode and briefing time on the
 lane host, with checked persistence and a confirmed reply before success or mail.

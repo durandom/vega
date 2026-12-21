@@ -9,7 +9,7 @@ sentinel finishes its current step, commits on its branch and waits.
 The owning vegad checks every five minutes. It asks the UAC to act only when there
 is work. Run vega in preview for seven days, then enable one lane with an off switch.
 
-**Proposed design, 2026-12-21.** [Pilot decision](vega-bead:vega-kpk7f.2) ·
+**Guarded implementation, 2026-12-21; live activation remains manual after the pilot.** [Pilot decision](vega-bead:vega-kpk7f.2) ·
 [Research](../research/beads-factories.md#staged-proposal-for-the-slayer)
 
 ## Work in the sidebar
@@ -38,7 +38,7 @@ intact. Neither reading nor publishing calls `vega uac status` or changes `metad
 
 Store those four fields, editor and UTC edit time in `ProjectCardV1`. Show edit age,
 last successful scan and next check separately. On read failure show the error and
-disable controls. After two missed checks mark the last displayed card **stale**.
+disable controls. Mark the last displayed card **stale** 30 seconds after the last successful Work read, on render.
 A successful scan never advances the edit time.
 
 * **Decisions** shows open `slayer-decision` items. Open [VegaInbox](../../config/herdr-app/mods/vega-inbox/main.js)
@@ -100,14 +100,18 @@ owner = "ganymede"
 mode = "off"
 ```
 
-The implemented dispatcher accepts `off`, `preview` and `live`; only `preview`
-records scans. `live` is reserved for task 4 and reports effective mode `off` with
-an explicit reason. To begin measuring, set `mode = "preview"` on the owner.
+The dispatcher accepts `off`, `preview` and `live`. Preview records evidence;
+live also requests UAC review. To begin measuring, set `mode = "preview"` on the owner.
+After seven preview days and a successful stop drill, the UAC enables live by hand.
 Missing owner configuration disables manual controls too. Reads can still show
 the board. The local UAC claim/checkout and registered Beads binary are checked on
 each read/write; the owner is rechecked before a label write and after a preview
-scan's Beads read. One host file lock serializes scans, confirmation and read
-reconciliation. No state or Beads access falls back to another clone.
+scan's Beads read. Scans release the journal file lock during the time-bounded
+Beads read, reacquire it and reject the snapshot if a steering event changed in
+between. Journal reconciliation and admission then serialize under the lock.
+Manual preview/confirmation still hold the lock during their own Beads operations;
+a concurrent read may return `steering operation already running; retry`.
+No state or Beads access falls back to another clone.
 
 A preview is a durable event with outcome `preview`. Confirm sends its ID; changed
 revision or membership saves a new preview, without writing labels, and needs
@@ -143,8 +147,8 @@ uniquely records project/event IDs across restarts; `preview_scan` appends the
 scan time, revision, triggers, qualification reasons and would-wake result,
 including failed reads. Review hints wait durably in `vega/steering-signals`
 beside the database until a scan is recorded. Reads reconcile only the local
-journal. The following request/dispatch tables and live actions are planned for
-task 4:
+journal. Live adds request, dispatch, UTC-day counter, consumed event and stop/reset
+audit tables in the same file:
 
 * `SteerEvent` records action ID, UTC time, project, bead, Slayer via Work, old and new
   labels, revision, child IDs and outcome. Record pending before writing labels and
@@ -155,7 +159,9 @@ task 4:
 * `Request` stores sequence, revision, candidates, reasons, timestamps and ack. Allow one pending
   request per project. Increase the sequence for each new request across restarts.
 * `Dispatch` stores ID, project, bead, start time, phase, pane, branch and result.
-  Allow at most one unsettled dispatch per bead. Count starts from these rows.
+  Allow at most one unsettled dispatch per bead. Reserve a concurrent slot and
+  UTC-day start atomically with the ack. A launch on a later UTC day consumes a
+  start on that day too. Reservations and uncertain launches keep their counts.
 
 ## When vegad acts
 
@@ -172,18 +178,21 @@ minutes before retry; other projects continue. Channel hints whose queue writes
 fail stay in an in-memory retry buffer until persistence succeeds; a daemon crash
 before that first successful write can lose them. Invalid hints are logged and
 rejected individually. A failed Beads read instead records an error scan and
-acknowledges its hints; it does not back off beyond the normal tick schedule. Work exposes `next_check` (the nominal scheduled tick;
-a failure backoff can delay the scan), the latest preview and the last successful
-dispatcher check, separately from card edit time
-and the Work view's own last read. A successful dispatcher check older than ten
+acknowledges its hints in preview; live retains them and backs off five minutes.
+
+Work exposes `next_check` (the nominal scheduled tick; a failure backoff can delay
+the scan), the latest scan and the last successful dispatcher check, separately
+from card edit time and the Work view's own last read. A successful dispatcher check older than ten
 minutes is marked stale; before the first success its timestamp is unknown.
 
 Select open, unassigned [ready work](../research/beads-factories.md#beads-supplies-the-queue)
 with effective Go. The implemented pure selector skips epics, trackers, decisions,
 holds, conflicts, unresolved blockers, owned work, and unknown priority or creation
 time. Sort by priority, oldest UTC creation time first, then ID. Work and preview
-use the same selector and per-ticket reasons. Unsettled dispatches and the launch
-limits below are task 4 guards; preview does not predict starts without them.
+use the same selector and per-ticket reasons, excluding unsettled dispatches.
+Preview's provisional `would_start` applies current slots, UTC-day counts, fresh
+Codex headroom and default bead tiers. Unknown capacity leaves it empty/unknown.
+This evidence never reserves a slot or authorizes a launch.
 
 Review these explicit events immediately, without waiting for the next tick.
 Deduplicate by event ID across restart. In preview this records evidence only;
@@ -193,37 +202,66 @@ existing mail already wakes the UAC and gets no second wake.
   or [verified Uber answer](../../plugins/post/src/uber.rs). The local answer queues
   a hint; remote answers piggyback a typed but unauthenticated review hint on
   their existing mail. Any sender can supply that header: it proves neither a
-  Slayer answer nor permission to act. Task 4 must revalidate authoritative
-  decision state before using such hints for live requests or starts.
+  Slayer answer nor permission to act. Live rereads comments in the owner checkout:
+  the current last comment must be a nonempty Slayer answer on an open decision.
+  The canonical event ID comes from that fact, not the sender's hint ID.
 * Red CI on main. A silent `steering:<project>` [Watch](../../crates/vega-ci-watch/src/store.rs)
   follows head/verdict changes from [poll::Outcome](../../crates/vega-ci-watch/src/poll.rs)
   through [ci::Event](../../plugins/post/src/ci.rs). It sends no agent mail and remains
-  watched beyond the ordinary idle cutoff while preview is enabled. Head and
+  watched beyond the ordinary idle cutoff while preview or live is enabled. Head and
   transition time identify an event; cached red state is recovered after restart.
 * A validated sentinel done report, with any outcome, or explicit blocked status
   from the local waiting ledger or fresh registry lineage. Ordinary child mail is
   not a dispatcher event. Keep [one wake per report](vegad.md#supervision-from-orca-orchestration).
 
+* A successful Work action queues an immediate review hint. Live revalidates the
+  latest applied Slayer-via-Work event and current labels. A Hold can therefore
+  request a UAC checkpoint even when the ready queue becomes empty.
+
+Live also revalidates red main against fresh cached CI, and done/blocked events
+against the done ledger, parent records and fresh native or registry state.
+Canonical event IDs deduplicate repeated hints across restart.
+
 **Preview** records what qualifies and why, plus whether an immediate review event
-or a nonempty qualified queue would request review. `would_start` remains empty
-and `start_status` unknown until task 4's live guards exist. Failed reads record an
+or a nonempty qualified queue would request review. `would_start` is provisional
+under current admission evidence and default tiers; fresh launch guards still apply. Failed reads record an
 error and unknown queue evidence. Preview sends no mail, changes no beads, claims
 nothing and starts nobody. Existing mail and explicit Slayer actions continue.
 Real Holds still apply.
 
-**Live** saves a request before mailing the UAC its sequence. Coalesce changes on that
-sequence and bump the revision. Require `vega uac dispatch ack` from the current UAC
-with sequence, revision and action or refusal reason. Ignore duplicate acks and reject
-stale ones. Inbox reads do not count. Withdraw empty requests without another wake.
-After five minutes check [delivery](../../plugins/post/src/delivery.rs). Retry confirmed
-failures after 5, 10 and 20 minutes on the same sequence. Flag missing ack after two ticks.
-Never start a replacement on uncertain delivery.
+**Live** saves a request before mailing the current UAC its sequence/revision.
+Coalesce candidate, authoritative event and admission changes on that sequence.
+`vega uac dispatch` reads it; `vega uac dispatch ack SEQUENCE REVISION --action start
+--bead ID --tier T` reserves an ID, or `--action refuse --reason TEXT` records refusal.
+The current owner UAC must acknowledge explicitly. Exact replay returns the same
+receipt; stale or different acks fail. Inbox reads do not count. After refusal,
+unchanged work and admission evidence stay quiet until a fresh fact arrives.
+Withdraw empty requests without another wake. Missing ack becomes visible after
+ten minutes, including when a later Beads read fails.
 
-The UAC rereads the ticket and checks Hold before claiming that ID with `--claim`.
-It renews the lease and writes notes for workers without bd. Reserve the slot and
-daily count in one transaction before [mux spawn](../../plugins/mux/src/hc_spawn.rs). Carry the
-dispatch ID in the brief and [SpawnRecord](../../crates/vega-herdr/src/state.rs).
-On a missing receipt inspect pane, mail and branch before retrying. Keep uncertain slots.
+Mail has a stable project/sequence/revision ID. Confirmed broker rejection or a
+known closed destination may retry after 5, 10 and 20 minutes. Accepted, queued,
+timeout and uncertain delivery never trigger an extra dispatcher send. Existing
+decision/done/blocked wakes expose the pending request without a second wake.
+A crash before delivery evidence is saved leaves `attempting` and requires review.
+
+**Ack never claims or spawns.** The UAC rereads the ticket, claims it with `bd update
+ID --claim`, and launches through `vega mux spawn ... --bead ID --dispatch ID`.
+It renews the lease with `bd heartbeat ID` and writes notes for workers without bd.
+Mux checks owner, mode, effective Go/Hold, blockers, UAC claim, tier, limits and fresh
+capacity immediately before launch. It persists a launch nonce first, then carries
+the dispatch ID in the brief, native labels and
+[SpawnRecord](../../crates/vega-herdr/src/state.rs). Automatic launches require a
+tracked parent, a supported harness, headless mode and pinned model; trailing
+harness arguments are refused.
+
+A receipt needs the launch nonce and a native live pane with matching name,
+dispatch and bead labels. Missing/failed receipts retain the slot: inspect pane,
+mail and branch; never infer a replacement from a timeout. Dispatch terminal reopen
+is refused pending UAC reconciliation. Kept-brief delivery rechecks Hold, while
+in-place harness recovery also consumes another daily start, checks fresh admission
+and retains an uncertain recovery slot if input confirmation is lost. A closed
+bead with recorded landing result settles the dispatch after the landing guards.
 
 * Cap automatic work at **two concurrent sentinels per project** and **eight starts per UTC day**.
 * Require `tier:flagship` for flagship in [tier::Policy](../../plugins/mux/src/tier.rs).
@@ -235,8 +273,13 @@ commit on its feature branch, report the SHA and wait. Show checkpoint pending u
 confirmed. Retain the claim and [park the pane](uac-role.md#keep-the-state-in-beads).
 Recheck Hold before launch, resume, merge and each push attempt, including retries in
 [push_using](../../plugins/uac/src/land.rs). Keep the [current-head gate](uac-rules.md#landing).
-Record landing evidence before closing. A duplicate start, lost Hold, exceeded limit or
-unauthorized action switches automation off. Preserve claims and notify the UAC for review.
+Record merge evidence before closing and settle the ledger after the closed-bead
+receipt. A verified duplicate pane, changed receipt identity, accounting invariant
+violation or Hold arriving during launch persists a stop latch, writes mode off
+and queues a UAC review notice. Ordinary denied attempts do not turn off automation.
+Claims and uncertain slots remain. `vega uac dispatch stop "reason"` uses the same
+path. Only the current UAC can `dispatch reset "review evidence"`, with mode already
+off; the reset is audited and neither enables live nor frees retained slots.
 
 ## Vega pilot
 

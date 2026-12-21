@@ -1,4 +1,4 @@
-//! Read-only preview worker. Its dependency is a read closure, never a writer/spawner.
+//! Owner worker: record scans and request UAC review; never claim or spawn.
 #[cfg(test)]
 use super::selection;
 use super::{error, intent, operations, store::Store};
@@ -54,10 +54,13 @@ pub struct Scan {
     pub would_wake: bool,
     pub would_start: Vec<String>,
     pub start_status: String,
+    pub provisional: bool,
+    pub launch_reasons: Vec<String>,
     pub next_check: i64,
     pub error: Option<String>,
 }
 /// This boundary has no Beads write, mail, claim or spawn capability.
+#[cfg(test)]
 pub fn record(
     mode: Mode,
     store: &Store,
@@ -65,6 +68,17 @@ pub fn record(
     triggers: Vec<Signal>,
     now: i64,
     read: &mut dyn FnMut() -> Result<Vec<Value>, ApiError>,
+) -> Result<bool, ApiError> {
+    record_assessed(mode, store, project, triggers, now, read, None)
+}
+pub(super) fn record_assessed(
+    mode: Mode,
+    store: &Store,
+    project: &str,
+    triggers: Vec<Signal>,
+    now: i64,
+    read: &mut dyn FnMut() -> Result<Vec<Value>, ApiError>,
+    capacity: Option<&vega_herdr::capacity::Sample>,
 ) -> Result<bool, ApiError> {
     if !matches!(mode, Mode::Preview | Mode::Live) {
         return Ok(false);
@@ -81,7 +95,9 @@ pub fn record(
         triggers,
         would_wake: false,
         would_start: vec![],
-        start_status: "unknown until live guards are implemented".into(),
+        start_status: "unknown: scan evidence is unavailable".into(),
+        provisional: true,
+        launch_reasons: vec![],
         next_check: next_tick(project, now + 1) * 1000,
         error: None,
     };
@@ -91,6 +107,8 @@ pub fn record(
             let selection = super::live::qualified(store, project, &rows, &events)?;
             scan.revision = intent::revision(&rows, &events);
             scan.qualified = selection.qualified;
+            scan.would_wake =
+                !scan.qualified.is_empty() || scan.triggers.iter().any(|e| e.kind != Kind::Tick);
             scan.reasons = selection
                 .tickets
                 .into_iter()
@@ -99,10 +117,76 @@ pub fn record(
                         .any(|r| r["id"] == id.as_str() && super::open(r))
                 })
                 .collect();
+            assess(&mut scan, store, &rows, capacity, now)?;
         }
         Err(e) => scan.error = Some(e.message),
     }
     store.record_scan(scan)
+}
+fn assess(
+    scan: &mut Scan,
+    store: &Store,
+    rows: &[Value],
+    capacity: Option<&vega_herdr::capacity::Sample>,
+    now: i64,
+) -> Result<(), ApiError> {
+    let Some(capacity) = capacity else {
+        scan.start_status = "unknown: fresh Codex capacity is unavailable".into();
+        return Ok(());
+    };
+    if let Err(e) = super::live::headroom(capacity, now) {
+        scan.start_status = format!(
+            "{}: {}",
+            if e.message.contains("unknown") {
+                "unknown"
+            } else {
+                "provisional, blocked"
+            },
+            e.message
+        );
+        scan.launch_reasons.push(e.message);
+        return Ok(());
+    }
+    if let Some(reason) = store.stopped(&scan.project)? {
+        scan.start_status = "provisional, blocked: automation is stopped".into();
+        scan.launch_reasons.push(reason);
+        return Ok(());
+    }
+    let active = store
+        .dispatches(&scan.project)?
+        .iter()
+        .filter(|d| d.unsettled())
+        .count();
+    let daily = store.day_starts(&scan.project, now)?;
+    let slots = super::live_store::CONCURRENT.saturating_sub(active);
+    let remaining = super::live_store::DAILY.saturating_sub(daily).max(0) as usize;
+    if slots == 0 {
+        scan.launch_reasons
+            .push("Two unsettled automatic sentinel slots already occupied".into());
+    }
+    if remaining == 0 {
+        scan.launch_reasons
+            .push("Eight automatic starts already reserved for this UTC day".into());
+    }
+    for id in &scan.qualified {
+        let Some(row) = rows.iter().find(|r| r["id"] == id.as_str()) else {
+            continue;
+        };
+        let tier = vega_herdr::steering::bead_tier(row)
+            .map_err(|e| e.message)
+            .and_then(|(tier, _, _)| super::live::tier(row, tier).map_err(|e| e.message));
+        if let Err(reason) = tier {
+            scan.launch_reasons.push(format!("{id}: {reason}"));
+            continue;
+        }
+        if scan.would_start.len() < slots.min(remaining) {
+            scan.would_start.push(id.clone());
+        }
+    }
+    scan.start_status =
+        "provisional under default bead tiers; UAC admission and fresh launch guards required"
+            .into();
+    Ok(())
 }
 pub fn enabled(project: &str) -> bool {
     steering::settings(project).is_ok_and(|s| {
@@ -369,6 +453,7 @@ pub fn spawn(out: tokio::sync::mpsc::UnboundedSender<Mail>) {
                             if triggers.is_empty() {
                                 return Ok(());
                             }
+                            let capacity = vega_herdr::capacity::read().ok();
                             let (mut store, rows) = super::scan(&project)?;
                             if !enabled(&project) {
                                 return Ok(());
@@ -377,13 +462,14 @@ pub fn spawn(out: tokio::sync::mpsc::UnboundedSender<Mail>) {
                                 Ok(rows) => rows,
                                 Err(e) => {
                                     let message = e.message;
-                                    record(
+                                    record_assessed(
                                         cfg.mode,
                                         &store,
                                         &project,
                                         triggers.clone(),
                                         now,
                                         &mut || Err(error(message.clone())),
+                                        capacity.as_ref(),
                                     )?;
                                     if cfg.mode == Mode::Live {
                                         return Err(error(message));
@@ -417,13 +503,14 @@ pub fn spawn(out: tokio::sync::mpsc::UnboundedSender<Mail>) {
                             if !enabled(&project) || store.stopped(&project)?.is_some() {
                                 return Ok(());
                             }
-                            record(
+                            record_assessed(
                                 cfg.mode,
                                 &store,
                                 &project,
                                 triggers.clone(),
                                 now,
                                 &mut || Ok(rows.clone()),
+                                capacity.as_ref(),
                             )?;
                             if cfg.mode == Mode::Live {
                                 let events = store.events(&project)?;
@@ -624,6 +711,101 @@ mod tests {
             store.applied(&e).unwrap();
         }
         store
+    }
+    #[test]
+    fn provisional_admission_requires_capacity_and_obeys_slots_daily_counts_and_default_tiers() {
+        let (rows, events) = world();
+        let store = seeded(&events);
+        let now = 100;
+        let sample = |left| vega_herdr::capacity::Sample {
+            readings: vec![vega_herdr::capacity::Reading {
+                provider: "codex".into(),
+                account_id: "account".into(),
+                credits: None,
+                resets: None,
+                window: "week".into(),
+                scope: vega_herdr::capacity::Scope::Account,
+                left,
+                reset_at: None,
+                runs_out_at: None,
+                observed_at: Some(now),
+            }],
+        };
+        let sequence = std::cell::Cell::new(0);
+        let record = |rows: &Vec<Value>, cap: Option<&vega_herdr::capacity::Sample>| {
+            sequence.set(sequence.get() + 1);
+            record_assessed(
+                Mode::Preview,
+                &store,
+                "host/project",
+                vec![Signal::now(
+                    "host/project",
+                    Kind::Tick,
+                    "fixture",
+                    &format!("tick-{}", sequence.get()),
+                )],
+                now,
+                &mut || Ok(rows.clone()),
+                cap,
+            )
+            .unwrap();
+            store.latest_scan("host/project", false).unwrap().unwrap()
+        };
+        let unknown = record(&rows, None);
+        assert_eq!(unknown["would_start"], serde_json::json!([]));
+        assert!(unknown["start_status"]
+            .as_str()
+            .unwrap()
+            .contains("unknown"));
+        assert_eq!(
+            record(&rows, Some(&sample(19.999999)))["would_start"],
+            serde_json::json!([])
+        );
+        let good = record(&rows, Some(&sample(20.0)));
+        assert_eq!(good["would_start"], serde_json::json!(["b", "a"]));
+        assert_eq!(good["provisional"], true);
+        let mut invalid = rows.clone();
+        invalid[2]["issue_type"] = serde_json::json!("custom");
+        assert_eq!(
+            record(&invalid, Some(&sample(20.0)))["would_start"],
+            serde_json::json!(["b"])
+        );
+        for (i, id) in ["other-1", "other-2"].into_iter().enumerate() {
+            let request = super::super::live_store::tests::pending(&store, &[id], now + i as i64);
+            store
+                .acknowledge(
+                    "host/project",
+                    request.sequence,
+                    &request.revision,
+                    super::super::live_store::tests::start(id),
+                    now,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            record(&rows, Some(&sample(20.0)))["would_start"],
+            serde_json::json!([])
+        );
+        // Daily reservations remain binding even after their worker slots settle.
+        for d in store.dispatches("host/project").unwrap() {
+            let mut d = d;
+            d.phase = "landed".into();
+            store.save_dispatch(&d).unwrap();
+        }
+        store
+            .db
+            .execute(
+                "UPDATE live_day SET starts=8 WHERE project='host/project'",
+                [],
+            )
+            .unwrap();
+        let day = record(&rows, Some(&sample(20.0)));
+        assert_eq!(day["would_start"], serde_json::json!([]));
+        assert!(day["launch_reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r.as_str().unwrap().contains("Eight")));
     }
     #[test]
     fn staggered_clock_is_stable_and_missed_ticks_coalesce() {
@@ -836,9 +1018,9 @@ mod tests {
     #[test]
     fn off_has_zero_scan_or_record_effects_and_errors_stay_unknown() {
         let store = Store::memory();
-        for mode in [Mode::Off] {
+        {
             assert!(!record(
-                mode,
+                Mode::Off,
                 &store,
                 "host/project",
                 vec![tick("host/project", 1)],

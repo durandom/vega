@@ -330,12 +330,23 @@ pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
             params["bead"].as_str().unwrap_or(""),
             intent::Action::parse(params["action"].as_str().unwrap_or(""))?,
         ),
-        "steering.apply" => operations::apply(
-            &store,
-            &mut live,
-            project,
-            params["preview"].as_str().unwrap_or(""),
-        ),
+        "steering.apply" => {
+            let result = operations::apply(
+                &store,
+                &mut live,
+                project,
+                params["preview"].as_str().unwrap_or(""),
+            )?;
+            if result["status"] == "applied" {
+                dispatch::signal(vega_herdr::steering::Signal::now(
+                    project,
+                    vega_herdr::steering::Kind::SteeringChanged,
+                    result["bead"].as_str().unwrap_or(""),
+                    result["id"].as_str().unwrap_or(""),
+                ));
+            }
+            Ok(result)
+        }
         _ => Err(error("unknown steering method")),
     }
 }

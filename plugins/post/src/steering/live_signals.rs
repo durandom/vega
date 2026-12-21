@@ -72,6 +72,24 @@ fn comments(project: &str, bead: &str) -> Result<Value, ApiError> {
     )))
     .map_err(|_| error("invalid decision comments"))
 }
+fn steering_change(
+    hint: &Signal,
+    rows: &[Value],
+    events: &[super::store::Event],
+) -> Result<Option<Signal>, ApiError> {
+    let Some(event) = super::intent::latest(events, &hint.reference)
+        .filter(|e| e.outcome == "applied" && e.actor == "Slayer via Work")
+    else {
+        return Ok(None);
+    };
+    if !rows
+        .iter()
+        .any(|r| r["id"] == hint.reference && super::intent::labels(r) == event.plan.new_labels)
+    {
+        return Ok(None);
+    }
+    canonical(hint, (&hint.project, &event.id, &event.plan.new_labels)).map(Some)
+}
 pub fn validate(
     project: &str,
     rows: &[Value],
@@ -89,6 +107,9 @@ pub fn validate(
         }
         let fact = match hint.kind {
             Kind::Tick => None,
+            Kind::SteeringChanged => {
+                steering_change(hint, rows, &super::state_store()?.events(project)?)?
+            }
             Kind::DecisionAnswered => decision(hint, rows, &comments(project, &hint.reference)?)?,
             Kind::MainRed => {
                 let Some((host, repo)) = project.split_once('/') else {
@@ -215,6 +236,45 @@ pub fn validate(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn steering_hints_require_the_latest_applied_work_event_and_matching_labels() {
+        let store = super::super::store::Store::memory();
+        let mut rows =
+            vec![serde_json::json!({"id":"a","status":"open","issue_type":"task","labels":[]})];
+        let event = store
+            .preview(
+                super::super::intent::prepare(
+                    "host/project",
+                    "a",
+                    super::super::intent::Action::Hold,
+                    &rows,
+                    &[],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let hint = Signal::now("host/project", Kind::SteeringChanged, "a", "untrusted-id");
+        assert!(
+            steering_change(&hint, &rows, &store.events("host/project").unwrap())
+                .unwrap()
+                .is_none()
+        );
+        rows[0]["labels"] = serde_json::json!(["steer:hold"]);
+        store.applied(&event).unwrap();
+        let events = store.events("host/project").unwrap();
+        let one = steering_change(&hint, &rows, &events).unwrap().unwrap();
+        let mut another = hint.clone();
+        another.id = "another-id".into();
+        assert_eq!(
+            one.id,
+            steering_change(&another, &rows, &events)
+                .unwrap()
+                .unwrap()
+                .id
+        );
+        rows[0]["labels"] = serde_json::json!([]);
+        assert!(steering_change(&hint, &rows, &events).unwrap().is_none());
+    }
     #[test]
     fn sender_hint_ids_cannot_invent_answers_or_repeat_one_authoritative_comment() {
         let rows = vec![json!({"id":"decision","status":"open","labels":["slayer-decision"]})];

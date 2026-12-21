@@ -132,3 +132,11 @@ The command stamps editor and UTC edit time, writes only metadata.vega_card on
 one open uac-tracker epic and verifies it by reading back. Publish on first claim
 and after a material landing, failure, blocker, decision or handover. Reads and
 publishing leave the status cursor unchanged.
+
+Live dispatch: vega uac dispatch [--json] reads review requests and reservations.
+Use dispatch ack SEQUENCE REVISION --action start --bead ID --tier T to reserve an
+ID, or --action refuse --reason TEXT. Ack never claims or spawns. The UAC claims,
+renews with bd heartbeat ID and uses mux spawn --dispatch ID --bead ID. Dispatch
+stop "reason" persists off; reset "review evidence" requires off and never frees
+slots or enables live. Live activation is manual after seven preview days.
+See vega uac dispatch --help for admission, delivery evidence and recovery limits.

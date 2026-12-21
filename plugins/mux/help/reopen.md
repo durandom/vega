@@ -59,3 +59,9 @@ Examples:
   vega mux closed
   vega mux reopen fix-login
   vega mux reopen t1b t2c
+
+Steering dispatch terminals cannot reopen automatically while their dispatch is
+unsettled. Retain the claim and slot, and ask the UAC to inspect pane, mail and
+branch. A missing terminal is not proof that its launch failed. Kept-brief resume
+rechecks Hold; in-place harness recovery also checks live admission and consumes
+another daily start before sending resume input. Uncertain recovery keeps its slot.

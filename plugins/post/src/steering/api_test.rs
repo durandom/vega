@@ -99,19 +99,19 @@ fn isolated_live_fixture() {
     )
     .unwrap();
     let rows = vec![
-        json!({"id":"tracker","issue_type":"epic","status":"open","labels":["uac-tracker"],"metadata":{"last_status":"cursor"}}),
+        json!({"id":"tracker","issue_type":"epic","status":"open","labels":["uac-tracker"],"metadata":{"last_status":"cursor","vega_card":"{\"schema\":1,\"eli5\":\"Plain\",\"tldr\":\"Summary\",\"evidence\":\"Test\",\"next_decision\":\"None\",\"editor\":\"fixture\",\"edited_at\":\"2026-01-01T00:00:00Z\"}"}}),
         json!({"id":"epic","issue_type":"epic","status":"open","labels":["keep"]}),
         json!({"id":"a","issue_type":"task","status":"open","labels":["keep","steer:hold"],"parent":"epic"}),
         json!({"id":"b","issue_type":"task","status":"open","labels":["keep"],"parent":"epic"}),
     ];
     fs::write(root.join("rows.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let signals = crate::steering::dispatch::test_channel();
     let (_dir, path, _, _server) = super::tests::fixture();
     let mut client = vega_api::Client::connect(&path).unwrap();
     for _ in 0..2 {
-        assert_eq!(
-            client.call("steering.get", json!({"project":key})).unwrap()["controls_available"],
-            true
-        );
+        let board = client.call("steering.get", json!({"project":key})).unwrap();
+        assert_eq!(board["controls_available"], true);
+        assert_eq!(board["card"]["eli5"], "Plain");
     }
     let preview = client
         .call(
@@ -139,6 +139,11 @@ fn isolated_live_fixture() {
             .count(),
         1
     );
+    let hints = signals.try_iter().collect::<Vec<_>>();
+    assert_eq!(hints.len(), 2);
+    assert!(hints
+        .iter()
+        .all(|s| s.kind == vega_herdr::steering::Kind::SteeringChanged && s.reference == "epic"));
     let after: Vec<Value> =
         serde_json::from_slice(&fs::read(root.join("rows.json")).unwrap()).unwrap();
     assert_eq!(after[0], rows[0]);

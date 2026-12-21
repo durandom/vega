@@ -38,6 +38,17 @@ abort the spawn. The brief names the bead, even without --prompt. Spawn records 
 bead, tier, model, effort and reason for show/reopen. hc includes them in its labels.
 Local --cwd selects the project; remote spawns use the caller's project pins.
 
+For live steering, pass --dispatch ID with --bead ID after the current UAC has
+reserved the ID through vega uac dispatch ack and claimed the bead. Ack never
+spawns. Mux rechecks owner, live mode, Go/Hold, blockers, claim, tier, two concurrent
+slots, eight starts per UTC day and at least 20% fresh unrounded Codex headroom
+immediately before launch. Unknown capacity blocks. Automatic flagship requires
+the tier:flagship label. Automatic launches require a tracked parent, headless
+mode, codex/claude/pi/agy and pinned model; trailing harness args are refused.
+The brief, native labels and SpawnRecord retain the dispatch ID. Missing launch
+receipts retain their slot; inspect pane, mail and branch instead of retrying.
+Configured steering also checks Hold before manual bead launches and resumes.
+
 Spawns are headless by default: the child's in-pane questions go to its parent. Add
 --headed (alias --interactive) for an interactive child whose user answers in the pane;
 --headless is still accepted. Every spawn

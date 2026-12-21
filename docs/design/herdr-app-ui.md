@@ -427,10 +427,14 @@ not proof of a human click. Agents never call apply or change steering labels.
 Work also shows read-only dispatcher preview evidence: mode/reason, next check,
 last record and last successful check, qualified IDs, whether review would be
 requested, explicit trigger references and read failures. Would-start stays
-unknown until live guards exist. The worker and Work use identical qualification
+provisional under current slots, UTC-day counts, fresh capacity and default tiers;
+unknown capacity leaves candidates empty. The worker and Work use identical qualification
 and per-ticket selection reasons. A successful dispatcher check older than ten
 minutes is marked stale, separately from the card's 30-second Work-read freshness.
-Mode defaults off; preview records only and live remains unavailable.
+Mode defaults off. Preview records only; live requests current-UAC review after
+manual activation following seven preview days. Work's read-only Live dispatch
+block shows pending sequence/revision, delivery, missing ack, daily count and
+retained pane/branch/result receipts. Reads never acknowledge a request.
 
 For other projects, the link opens Board in the same window as the footer's Beads
 segment. The Board reads `bd show <id> --readonly --json` in the resolved checkout

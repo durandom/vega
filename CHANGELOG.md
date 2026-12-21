@@ -5,6 +5,18 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 361 · 2026-12-21
+
+- feature: Guarded live steering adds `vega uac dispatch` for persisted review
+  requests and explicit acknowledgments. Ack reserves a dispatch ID; the UAC
+  claims and runs `vega mux spawn --bead ID --dispatch ID`. Launch and recovery
+  enforce two concurrent slots, eight starts per UTC day, explicit flagship
+  labels and fresh unrounded Codex headroom of at least 20%. Hold guards launch,
+  resume and landing, including push retries. Stop persists off and retains claims
+  and uncertain receipts. Preview now shows provisional candidates under those
+  admission checks. Mode still defaults off; live activation is a manual UAC step
+  after seven preview days and a stop drill.
+
 ## 360 · 2026-12-21
 
 - feature: Set `mode = "preview"` under the project in `vega/steering.toml`
