@@ -31,8 +31,7 @@ pub struct LiveState {
 
 impl LiveState {
     pub fn snapshot(&mut self, panes: impl Iterator<Item = String>) {
-        self.panes
-            .retain(|p| !crate::terminals::is_local_terminal(p));
+        self.panes.retain(|p| !crate::terminals::is_local_terminal(p));
         self.panes.extend(panes);
         self.hc = true;
     }
@@ -50,7 +49,7 @@ impl LiveState {
 /// A live worker can register before its creation event arrives, or the
 /// stream may miss it entirely. Before removing a local watch, confirm
 /// absence with one complete list per poll cycle, outside the relay lock.
-fn keep_watch(
+pub(super) fn keep_watch(
     live: &Live,
     pane: &str,
     inventory: &OnceCell<Option<HashSet<String>>>,
@@ -144,20 +143,14 @@ mod tests {
         live.lock().unwrap().snapshot(["t1".into()].into_iter());
         let inventory = OnceCell::new();
         for pane in ["t1", "hc:rhea/t34"] {
-            assert!(keep_watch(&live, pane, &inventory, || panic!(
-                "unexpected list"
-            )));
+            assert!(keep_watch(&live, pane, &inventory, || panic!("unexpected list")));
         }
-        assert!(!keep_watch(&live, "w1:p1", &inventory, || panic!(
-            "obsolete id"
-        )));
+        assert!(!keep_watch(&live, "w1:p1", &inventory, || panic!("obsolete id")));
         assert!(keep_watch(&live, "hc:t34", &inventory, || {
             assert!(live.try_lock().is_ok());
             Some(HashSet::from(["t34".into()]))
         }));
-        assert!(!keep_watch(&live, "t2", &inventory, || panic!(
-            "second list"
-        )));
+        assert!(!keep_watch(&live, "t2", &inventory, || panic!("second list")));
         assert!(keep_watch(&live, "t2", &OnceCell::new(), || None));
     }
 

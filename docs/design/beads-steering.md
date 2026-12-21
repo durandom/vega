@@ -182,7 +182,10 @@ existing mail already wakes the UAC and gets no second wake.
 
 * An open `slayer-decision` answered successfully via [UAC answer](../../plugins/uac/src/main.rs)
   or [verified Uber answer](../../plugins/post/src/uber.rs). The local answer queues
-  a hint; remote answers piggyback a typed hint on their existing mail.
+  a hint; remote answers piggyback a typed but unauthenticated review hint on
+  their existing mail. Any sender can supply that header: it proves neither a
+  Slayer answer nor permission to act. Task 4 must revalidate authoritative
+  decision state before using such hints for live requests or starts.
 * Red CI on main. A silent `steering:<project>` [Watch](../../crates/vega-ci-watch/src/store.rs)
   follows head/verdict changes from [poll::Outcome](../../crates/vega-ci-watch/src/poll.rs)
   through [ci::Event](../../plugins/post/src/ci.rs). It sends no agent mail and remains

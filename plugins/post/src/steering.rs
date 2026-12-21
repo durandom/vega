@@ -181,7 +181,33 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
     }
     let cfg = vega_herdr::steering::settings(project).unwrap_or_default();
     let policy = owner_config(project);
-    let preview_enabled = cfg.mode == vega_herdr::steering::Mode::Preview && policy.is_ok();
+    project_dispatch(
+        &mut value,
+        project,
+        &cfg,
+        policy.is_ok(),
+        &store,
+        crate::now_ms() as i64,
+    )?;
+    let available = policy.is_ok();
+    value["controls_available"] = json!(available);
+    if let Err(e) = policy {
+        value["controls_error"] = json!(e.message);
+    }
+    if value["kind"] == "TicketV1" {
+        value["can_steer"] = json!(available && intent::steerable(&value));
+    }
+    Ok(value)
+}
+fn project_dispatch(
+    value: &mut Value,
+    project: &str,
+    cfg: &vega_herdr::steering::Settings,
+    owner_matches: bool,
+    store: &store::Store,
+    now: i64,
+) -> Result<(), ApiError> {
+    let preview_enabled = cfg.mode == vega_herdr::steering::Mode::Preview && owner_matches;
     value["configured_mode"] = json!(cfg.mode.as_str());
     value["mode"] = json!(if preview_enabled { "preview" } else { "off" });
     value["dispatch_reason"] = json!(match cfg.mode {
@@ -195,7 +221,7 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
         .latest_scan(project, true)?
         .map(|s| s["at_ms"].clone()));
     value["next_check"] = json!(if preview_enabled {
-        Some(dispatch::next_tick(project, crate::now_ms() as i64 / 1000 + 1) * 1000)
+        Some(dispatch::next_tick(project, now / 1000 + 1) * 1000)
     } else {
         None
     });
@@ -203,17 +229,9 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
         preview_enabled
             && value["last_dispatch_success"]
                 .as_i64()
-                .is_some_and(|at| crate::now_ms().saturating_sub(at.max(0) as u128) > 600_000)
+                .is_some_and(|at| now.saturating_sub(at) > 600_000)
     );
-    let available = policy.is_ok();
-    value["controls_available"] = json!(available);
-    if let Err(e) = policy {
-        value["controls_error"] = json!(e.message);
-    }
-    if value["kind"] == "TicketV1" {
-        value["can_steer"] = json!(available && intent::steerable(&value));
-    }
-    Ok(value)
+    Ok(())
 }
 pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
     if method == "steering.get" {
@@ -475,5 +493,68 @@ mod tests {
         assert!(configured_owner(&doc, "full/project", "owner-host").is_ok());
         assert!(configured_owner(&doc, "full/project", "other-host").is_err());
         assert!(configured_owner(&doc, "other/project", "owner-host").is_err());
+    }
+    #[test]
+    fn dispatcher_projection_keeps_live_off_and_staleness_at_ten_minutes() {
+        use vega_herdr::steering::{Mode, Settings};
+        let store = store::Store::memory();
+        let project = "host/project";
+        let mut v = json!({});
+        let mut cfg = Settings {
+            owner: "host".into(),
+            mode: Mode::Preview,
+        };
+        project_dispatch(&mut v, project, &cfg, true, &store, 1_000_000).unwrap();
+        assert_eq!(v["mode"], "preview");
+        assert_eq!(v["configured_mode"], "preview");
+        assert!(v["last_dispatch_success"].is_null());
+        assert!(v["dispatch_preview"].is_null());
+        assert_eq!(v["dispatch_stale"], false);
+        assert_eq!(v["next_check"], dispatch::next_tick(project, 1001) * 1000);
+        let event = vega_herdr::steering::Signal::now(
+            project,
+            vega_herdr::steering::Kind::Tick,
+            "tick",
+            "projection",
+        );
+        dispatch::record(
+            Mode::Preview,
+            &store,
+            project,
+            vec![event],
+            1000,
+            &mut || Ok(vec![]),
+        )
+        .unwrap();
+        for (now, stale) in [(1_600_000, false), (1_600_001, true)] {
+            project_dispatch(&mut v, project, &cfg, true, &store, now).unwrap();
+            assert_eq!(v["last_dispatch_success"], 1_000_000);
+            assert_eq!(v["dispatch_preview"]["at_ms"], 1_000_000);
+            assert_eq!(v["dispatch_stale"], stale);
+        }
+        for mode in [Mode::Off, Mode::Live, Mode::Preview] {
+            cfg.mode = mode;
+            project_dispatch(
+                &mut v,
+                project,
+                &cfg,
+                mode != Mode::Preview,
+                &store,
+                2_000_000,
+            )
+            .unwrap();
+            assert_eq!(v["configured_mode"], mode.as_str());
+            assert_eq!(v["mode"], "off");
+            assert!(v["next_check"].is_null());
+            assert_eq!(v["dispatch_stale"], false);
+            if mode == Mode::Live {
+                assert_eq!(
+                    v["dispatch_reason"],
+                    "Live dispatch is unavailable; automation remains off"
+                );
+            } else {
+                assert_eq!(v["dispatch_reason"], "Automation is off");
+            }
+        }
     }
 }

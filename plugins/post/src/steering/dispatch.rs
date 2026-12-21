@@ -284,9 +284,12 @@ pub fn ci_change(change: &vega_ci_watch::poll::Change) {
         ),
     ));
 }
+/// Unauthenticated review hint piggybacked on ordinary mail. It never authorizes
+/// an answer, a wake or a start. Live dispatch must revalidate decision state.
 pub fn received_answer(to: &str, header: &str) {
     if let Ok(e) = serde_json::from_str::<Signal>(header) {
-        if e.kind == Kind::DecisionAnswered
+        if e.valid()
+            && e.kind == Kind::DecisionAnswered
             && vega_herdr::state::project_uac_of(&e.project)
                 .is_some_and(|(pane, host)| host == vega_herdr::state::post_host() && pane == to)
         {
@@ -352,6 +355,10 @@ pub fn blocked_view(view: &vega_registry::View) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_intake_test.rs"]
+mod intake_tests;
 
 #[cfg(test)]
 mod tests {

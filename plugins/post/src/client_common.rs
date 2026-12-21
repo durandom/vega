@@ -433,7 +433,7 @@ fn send_headers(
     if let Some(k) = kind {
         headers.insert(h::KIND, k.as_str());
     }
-    // Piggyback the verified answer hint on the existing mail; never create mail.
+    // Piggyback an unauthenticated review hint on existing mail; never create mail.
     if let Ok(raw) = env::var(vega_herdr::steering::ENV) {
         if let Some(value) = steering_review_header(&raw) {
             headers.insert(vega_herdr::steering::HEADER, value.as_str());

@@ -1428,8 +1428,8 @@ export default class Agents extends View {
       .when(Boolean(board.card_error), el => el.child(div().text_color(t.blocked).child(board.card_error)))
       .child(line("Last successful scan", this.workScanAt ? new Date(this.workScanAt).toISOString() : null))
       .child(line("Next check", board.next_check ? new Date(board.next_check).toISOString() : null))
-      .child(line("Mode", board.mode)))
-      .child(line("Dispatch", board.dispatch_reason));
+      .child(line("Mode", board.mode))
+      .child(line("Dispatch", board.dispatch_reason)));
     const scan = board.dispatch_preview;
     body.child(v_flex().id("dispatch-preview").p(8).rounded(6).bg(t.surface)
       .child(div().font_semibold().child(`Dispatcher preview${board.dispatch_stale ? " · stale" : ""}`))

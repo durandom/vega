@@ -182,7 +182,10 @@ receipt; it does not invent a replacement action.
 Mode defaults to `off`. Set `mode = "preview"` in the same project table to run
 staggered five-minute checks outside the relay loop. Explicit successful decision
 answers, red-main CI changes and sentinel done/blocked events also request a
-preview scan. Ordinary child mail does not. A silent CI observer emits no extra
+preview scan. Remote answer headers are unauthenticated review hints; any sender
+can provide one. They prove no Slayer action or permission. Live dispatch must
+revalidate authoritative decision state before acting on them. Ordinary child mail
+without a hint does not request a scan. A silent CI observer emits no extra
 mail. Event IDs and preview scans persist across restart in the local journal;
 Work shows qualification reasons, would-review evidence, next check and last
 successful check. Preview writes no Beads, sends no new mail, claims nothing and
