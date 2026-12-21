@@ -4335,3 +4335,18 @@ test('Work shows preview-only scan evidence and qualification without advancing 
   assert.equal(h.mod.board.card.edited_at,'2026-01-01T00:00:00Z');
   assert.equal(h.calls.length,0);
 });
+
+test('Work renders live reservations and provisional admission without sending a command',()=>{
+  const h=load('vega-sidebar');h.setProps({projectConfig:'github.com/durandom/vega',tab:'board'});
+  h.mod.workScanAt=Date.now();
+  h.mod.board={kind:'BoardV1',mode:'live',card:{edited_at:'2026-01-01T00:00:00Z'},
+    dispatch_preview:{provisional:true,would_start:['a'],qualified:['a'],start_status:'provisional',launch_reasons:['capacity checked'],triggers:[]},
+    dispatch_state:{starts_today:2,request:{sequence:7,revision:'r7',reasons:['Hold checkpoint'],delivery:'accepted',missing_ack:true},
+      dispatches:[{id:'d1',bead:'a',phase:'checkpoint_pending',pane:'t9',branch:'work-a',result:'waiting for checkpoint'}]}};
+  const view=h.mod.boardTab({}), text=texts(view);
+  assert(withId(view,'dispatch-state'));
+  for(const s of ['Dispatcher scan','Provisional candidates: a','Launch reasons: capacity checked','Pending request: 7 · r7','Missing acknowledgment: true','Starts reserved today: 2'])assert(text.includes(s),s);
+  assert(text.some(s=>s.includes('a · d1 · checkpoint_pending · pane t9 · branch work-a')));
+  assert.equal(h.mod.board.card.edited_at,'2026-01-01T00:00:00Z');
+  assert.equal(h.calls.length,0);
+});

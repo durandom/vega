@@ -3183,6 +3183,77 @@ fn fake_bd(f: &Fixture) {
 }
 
 #[test]
+fn bead_spawn_project_discovery_distinguishes_non_repository_from_broken_repository() {
+    // Force /tmp so a caller's TMPDIR inside a checkout cannot supply a parent
+    // repository accidentally. The fake bd supports manual tasks outside Git.
+    let f = Fixture::new();
+    fake_bd(&f);
+    let outside = tempfile::Builder::new()
+        .prefix("vega-mux-nonrepo-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let output = f
+        .cmd()
+        .current_dir(outside.path())
+        .args([
+            "spawn", "manual", "--kind", "codex", "--bead", "work-1", "--", "-m", "chosen",
+        ])
+        .output()
+        .unwrap();
+    success(output);
+    let calls = f.calls();
+    assert!(calls.iter().any(|c| c[0] == "run"));
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(outside.path())
+        .status()
+        .unwrap()
+        .success());
+    fs::write(outside.path().join(".git/config"), "[broken\n").unwrap();
+    let output = f
+        .cmd()
+        .current_dir(outside.path())
+        .args([
+            "spawn", "broken", "--kind", "codex", "--bead", "work-1", "--", "-m", "chosen",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("project_git_failed"));
+    assert_eq!(
+        f.calls().iter().filter(|c| c[0] == "run").count(),
+        calls.iter().filter(|c| c[0] == "run").count()
+    );
+    fs::remove_dir_all(outside.path().join(".git")).unwrap();
+    let output = f
+        .cmd()
+        .current_dir(outside.path())
+        .args([
+            "spawn",
+            "automatic",
+            "--kind",
+            "codex",
+            "--bead",
+            "work-1",
+            "--dispatch",
+            "d1",
+            "--",
+            "-m",
+            "chosen",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("dispatch requires a project repository")
+    );
+    assert_eq!(
+        f.calls().iter().filter(|c| c[0] == "run").count(),
+        calls.iter().filter(|c| c[0] == "run").count()
+    );
+}
+
+#[test]
 fn bead_policy_types_labels_overrides_notes_and_show() {
     for (kind, labels, explicit, why, expected, reason) in [
         ("task", "[]", None, None, "balanced", "bead type task"),

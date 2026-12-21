@@ -619,7 +619,7 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
-                    "steering.get" | "steering.preview" | "steering.apply" => {
+                    "steering.get" | "steering.preview" | "steering.apply" | "steering.dispatch" | "steering.ack" | "steering.guard" | "steering.stop" | "steering.reset" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
                         } else {

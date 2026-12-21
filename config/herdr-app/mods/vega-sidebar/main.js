@@ -1432,14 +1432,27 @@ export default class Agents extends View {
       .child(line("Dispatch", board.dispatch_reason)));
     const scan = board.dispatch_preview;
     body.child(v_flex().id("dispatch-preview").p(8).rounded(6).bg(t.surface)
-      .child(div().font_semibold().child(`Dispatcher preview${board.dispatch_stale ? " · stale" : ""}`))
+      .child(div().font_semibold().child(`${board.mode === 'live' ? 'Dispatcher scan' : 'Dispatcher preview'}${board.dispatch_stale ? " · stale" : ""}`))
       .child(line("Last record", scan?.at_ms ? new Date(scan.at_ms).toISOString() : null))
       .child(line("Last successful check", board.last_dispatch_success ? new Date(board.last_dispatch_success).toISOString() : null))
       .child(line("Qualified", scan && !scan.error ? scan.qualified?.join(', ') || 'none' : null))
       .child(line("Would request review", scan ? String(scan.would_wake) : null))
       .child(line("Would start", scan?.start_status))
+      .when(Boolean(scan?.provisional), el => el.child(line("Provisional candidates", scan?.would_start?.join(', ') || 'none')))
+      .when(Boolean(scan?.launch_reasons?.length), el => el.child(line("Launch reasons", scan.launch_reasons.join('; '))))
       .child(line("Triggers", scan ? scan.triggers?.map(e => `${e.kind}: ${e.reference}`).join('; ') || 'none' : null))
       .when(Boolean(scan?.error), el => el.child(div().text_color(t.blocked).child(scan.error))));
+    const state = board.dispatch_state;
+    if (state) body.child(v_flex().id("dispatch-state").p(8).rounded(6).bg(t.surface)
+      .child(div().font_semibold().child("Live dispatch"))
+      .child(line("Stopped", state.stopped || "no"))
+      .child(line("Pending request", state.request ? `${state.request.sequence} · ${state.request.revision}` : "none"))
+      .child(line("Request reason", state.request?.reasons?.join('; ')))
+      .child(line("Delivery", state.request?.delivery))
+      .child(line("Missing acknowledgment", state.request ? String(state.request.missing_ack) : "no"))
+      .child(line("Starts reserved today", String(state.starts_today ?? "unknown")))
+      .children((state.dispatches ?? []).filter(d => !['landed', 'not_started'].includes(d.phase)).map(d =>
+        line("Reservation", `${d.bead} · ${d.id} · ${d.phase} · pane ${d.pane || 'unknown'} · branch ${d.branch || 'unknown'}${d.result ? ` · ${d.result}` : ''}`))));
     if (board.steering_blocked) body.child(line("Steering blocked", board.unresolved_actions?.map(e => `${e.bead}: ${e.outcome} (${e.actor || "unknown"})`).join('; ')));
     if (board.controls_error) body.child(line("Steering unavailable", board.controls_error));
     if (this.steeringResult) body.child(div().id("work-action-result").text_color(t.dim).child(this.steeringResult));

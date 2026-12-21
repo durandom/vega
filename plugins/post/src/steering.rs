@@ -1,6 +1,10 @@
 //! Manual Work steering and shared projection with a record-only preview worker.
 pub mod dispatch;
 mod intent;
+mod live;
+mod live_api;
+mod live_signals;
+mod live_store;
 mod operations;
 mod selection;
 mod store;
@@ -144,19 +148,56 @@ fn configured_owner(
     }
     Ok(())
 }
-fn state_store() -> Result<store::Store, ApiError> {
-    let file = vega_herdr::platform::state_home()
+fn state_path() -> Result<std::path::PathBuf, ApiError> {
+    Ok(vega_herdr::platform::state_home()
         .ok_or_else(|| error("no steering state directory"))?
-        .join("vega/steering.sqlite");
-    store::Store::open(&file)
+        .join("vega/steering.sqlite"))
+}
+fn state_store() -> Result<store::Store, ApiError> {
+    store::Store::open(&state_path()?)
+}
+/// Keep the lock only while taking/checking the journal generation. A manual
+/// action during the read invalidates its snapshot instead of inventing conflicts.
+type Snapshot = (store::Store, Result<Vec<Value>, ApiError>);
+fn read_without_lock(
+    mut open: impl FnMut() -> Result<store::Store, ApiError>,
+    mut read: impl FnMut() -> Result<Vec<Value>, ApiError>,
+) -> Result<Snapshot, ApiError> {
+    let version = open()?.version()?;
+    let rows = read();
+    let store = open()?;
+    if store.version()? != version {
+        return Err(error("steering changed during Beads read; retry"));
+    }
+    Ok((store, rows))
+}
+fn scan(project: &str) -> Result<Snapshot, ApiError> {
+    use operations::Beads;
+    read_without_lock(state_store, || Live(project).read())
+}
+#[cfg(test)]
+pub(crate) fn test_live_review(project: &str, now: i64) -> Result<Value, ApiError> {
+    let (store, rows) = scan(project)?;
+    let rows = rows?;
+    let events = operations::reconcile(&store, &rows, project)?;
+    let owner = vega_herdr::state::project_uac_of(project)
+        .ok_or_else(|| error("no UAC"))?
+        .0;
+    Ok(json!(live::review(
+        &store,
+        project,
+        &owner,
+        &rows,
+        &events,
+        vec![],
+        now
+    )?))
 }
 pub fn get(params: &Value) -> Result<Value, ApiError> {
-    use operations::Beads;
     let project = project_param(params)?;
     let _ = local_owner(project)?;
-    let mut live = Live(project);
-    let store = state_store()?;
-    let rows = live.read()?;
+    let (store, rows) = scan(project)?;
+    let rows = rows?;
     let events = operations::reconcile(&store, &rows, project)?;
     let mut value = project_board(
         project,
@@ -164,6 +205,7 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
         params["bead"].as_str(),
         crate::now_ms() as u64,
         &events,
+        Some(live::qualified(&store, project, &rows, &events)?),
     )?;
     let unresolved: Vec<_> = events
         .iter()
@@ -207,26 +249,31 @@ fn project_dispatch(
     store: &store::Store,
     now: i64,
 ) -> Result<(), ApiError> {
-    let preview_enabled = cfg.mode == vega_herdr::steering::Mode::Preview && owner_matches;
+    let stopped = store.stopped(project)?;
+    let enabled = cfg.mode != vega_herdr::steering::Mode::Off && owner_matches && stopped.is_none();
     value["configured_mode"] = json!(cfg.mode.as_str());
-    value["mode"] = json!(if preview_enabled { "preview" } else { "off" });
-    value["dispatch_reason"] = json!(match cfg.mode {
-        vega_herdr::steering::Mode::Live => "Live dispatch is unavailable; automation remains off",
-        vega_herdr::steering::Mode::Preview if preview_enabled =>
-            "Preview records only; no automatic starts",
-        _ => "Automation is off",
+    value["mode"] = json!(if enabled { cfg.mode.as_str() } else { "off" });
+    value["dispatch_reason"] = json!(if let Some(reason) = stopped {
+        format!("Automation stopped: {reason}")
+    } else if enabled && cfg.mode == vega_herdr::steering::Mode::Live {
+        "Guarded live: UAC ack reserves; claims and launches stay explicit".into()
+    } else if enabled {
+        "Preview records only; no automatic starts".into()
+    } else {
+        "Automation is off".into()
     });
+    value["dispatch_state"] = store.live_view(project, now / 1000)?;
     value["dispatch_preview"] = json!(store.latest_scan(project, false)?);
     value["last_dispatch_success"] = json!(store
         .latest_scan(project, true)?
         .map(|s| s["at_ms"].clone()));
-    value["next_check"] = json!(if preview_enabled {
+    value["next_check"] = json!(if enabled {
         Some(dispatch::next_tick(project, now / 1000 + 1) * 1000)
     } else {
         None
     });
     value["dispatch_stale"] = json!(
-        preview_enabled
+        enabled
             && value["last_dispatch_success"]
                 .as_i64()
                 .is_some_and(|at| now.saturating_sub(at) > 600_000)
@@ -234,6 +281,16 @@ fn project_dispatch(
     Ok(())
 }
 pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
+    if matches!(
+        method,
+        "steering.dispatch"
+            | "steering.ack"
+            | "steering.guard"
+            | "steering.stop"
+            | "steering.reset"
+    ) {
+        return live_api::request(method, params);
+    }
     if method == "steering.get" {
         return get(params);
     }
@@ -273,12 +330,23 @@ pub fn request(method: &str, params: &Value) -> Result<Value, ApiError> {
             params["bead"].as_str().unwrap_or(""),
             intent::Action::parse(params["action"].as_str().unwrap_or(""))?,
         ),
-        "steering.apply" => operations::apply(
-            &store,
-            &mut live,
-            project,
-            params["preview"].as_str().unwrap_or(""),
-        ),
+        "steering.apply" => {
+            let result = operations::apply(
+                &store,
+                &mut live,
+                project,
+                params["preview"].as_str().unwrap_or(""),
+            )?;
+            if result["status"] == "applied" {
+                dispatch::signal(vega_herdr::steering::Signal::now(
+                    project,
+                    vega_herdr::steering::Kind::SteeringChanged,
+                    result["bead"].as_str().unwrap_or(""),
+                    result["id"].as_str().unwrap_or(""),
+                ));
+            }
+            Ok(result)
+        }
         _ => Err(error("unknown steering method")),
     }
 }
@@ -306,7 +374,7 @@ fn open(row: &Value) -> bool {
 }
 #[cfg(test)]
 fn board(project: &str, rows: &[Value], bead: Option<&str>, now: u64) -> Result<Value, ApiError> {
-    project_board(project, rows, bead, now, &[])
+    project_board(project, rows, bead, now, &[], None)
 }
 fn project_board(
     project: &str,
@@ -314,10 +382,11 @@ fn project_board(
     bead: Option<&str>,
     now: u64,
     events: &[store::Event],
+    selected: Option<selection::Selection>,
 ) -> Result<Value, ApiError> {
     let revision = intent::revision(rows, events);
     let tracker = tracker(rows)?;
-    let selected = selection::select(rows, events);
+    let selected = selected.unwrap_or_else(|| selection::select(rows, events));
     let tickets: Vec<Value> = rows
         .iter()
         .map(|r| ticket(r, rows, &revision, events, &selected))
@@ -354,7 +423,7 @@ fn project_board(
     let card = vega_api::ProjectCardV1::from_metadata(&tracker["metadata"]["vega_card"]);
     Ok(
         json!({"schema":1,"kind":"BoardV1","project":project,"revision":revision,"mode":"off",
-        "reasons":["Live dispatch is unavailable"],"tracker":tracker["id"],"card":card,
+        "reasons":["Queue eligibility never authorizes a launch"],"tracker":tracker["id"],"card":card,
         "card_error":if card.is_none() {Some("Project card missing or invalid")} else {None},
         "last_successful_scan":now,"next_check":null,"decisions":decisions,"ready":ready,"active":active,"held":held,"qualified":selected.qualified}),
     )
@@ -369,7 +438,7 @@ fn ticket(
     let effective = intent::effective(row, rows, events);
     let blockers = intent::blockers(row, rows);
     let mut reasons = effective.reasons;
-    reasons.push("Live dispatch is unavailable".into());
+    reasons.push("Queue eligibility never authorizes a launch".into());
     if !blockers.is_empty() {
         reasons.push("Unresolved blockers".into());
     }
@@ -415,6 +484,52 @@ fn ticket(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scans_release_the_journal_lock_during_beads_io_and_detect_manual_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("steering.sqlite");
+        let (store, rows) = read_without_lock(
+            || store::Store::open(&file),
+            || {
+                // A concurrent Work reader can take the journal lock while this
+                // simulated Beads read is still in progress.
+                let other = store::Store::open(&file).unwrap();
+                assert_eq!(other.version().unwrap(), 0);
+                Ok(vec![])
+            },
+        )
+        .unwrap();
+        assert!(rows.unwrap().is_empty());
+        drop(store);
+        let rows = vec![json!({"id":"a","status":"open","issue_type":"task","labels":[]})];
+        let result = read_without_lock(
+            || store::Store::open(&file),
+            || {
+                let other = store::Store::open(&file).unwrap();
+                other
+                    .preview(
+                        intent::prepare("host/project", "a", intent::Action::Go, &rows, &[])
+                            .unwrap(),
+                    )
+                    .unwrap();
+                Ok(rows.clone())
+            },
+        );
+        assert!(
+            matches!(result, Err(e) if e.message == "steering changed during Beads read; retry")
+        );
+        let store = store::Store::open(&file).unwrap();
+        let events = store.events("host/project").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].outcome, "preview",
+            "a stale scan must not invent a label conflict"
+        );
+        drop(store);
+        let (_, failed) =
+            read_without_lock(|| store::Store::open(&file), || Err(error("read failed"))).unwrap();
+        assert_eq!(failed.unwrap_err().message, "read failed");
+    }
     #[test]
     fn reads_preserve_card_cursor_and_separate_holds() {
         let rows = vec![
@@ -492,7 +607,7 @@ mod tests {
         assert!(configured_owner(&doc, "other/project", "owner-host").is_err());
     }
     #[test]
-    fn dispatcher_projection_keeps_live_off_and_staleness_at_ten_minutes() {
+    fn dispatcher_projection_checks_owner_modes_stop_and_staleness_at_ten_minutes() {
         use vega_herdr::steering::{Mode, Settings};
         let store = store::Store::memory();
         let project = "host/project";
@@ -531,27 +646,21 @@ mod tests {
         }
         for mode in [Mode::Off, Mode::Live, Mode::Preview] {
             cfg.mode = mode;
-            project_dispatch(
-                &mut v,
-                project,
-                &cfg,
-                mode != Mode::Preview,
-                &store,
-                2_000_000,
-            )
-            .unwrap();
+            project_dispatch(&mut v, project, &cfg, mode == Mode::Off, &store, 2_000_000).unwrap();
             assert_eq!(v["configured_mode"], mode.as_str());
             assert_eq!(v["mode"], "off");
             assert!(v["next_check"].is_null());
             assert_eq!(v["dispatch_stale"], false);
-            if mode == Mode::Live {
-                assert_eq!(
-                    v["dispatch_reason"],
-                    "Live dispatch is unavailable; automation remains off"
-                );
-            } else {
-                assert_eq!(v["dispatch_reason"], "Automation is off");
-            }
+            assert_eq!(v["dispatch_reason"], "Automation is off");
         }
+        cfg.mode = Mode::Live;
+        project_dispatch(&mut v, project, &cfg, true, &store, 2_000_000).unwrap();
+        assert_eq!(v["mode"], "live");
+        assert!(v["next_check"].is_number());
+        store.stop(project, "test violation", 2000).unwrap();
+        project_dispatch(&mut v, project, &cfg, true, &store, 2_000_000).unwrap();
+        assert_eq!(v["mode"], "off");
+        assert!(v["next_check"].is_null());
+        assert_eq!(v["dispatch_state"]["stopped"], "test violation");
     }
 }

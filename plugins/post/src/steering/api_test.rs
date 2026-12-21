@@ -4,6 +4,13 @@ use std::{fs, process::Command};
 
 #[test]
 fn steering_round_trip_uses_owner_checkout_and_only_target_label_flags() {
+    run_fixture(false);
+}
+#[test]
+fn guarded_live_dispatch_round_trip_reserves_rechecks_and_stops_on_a_lost_hold() {
+    run_fixture(true);
+}
+fn run_fixture(admission: bool) {
     let root = tempfile::tempdir().unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -19,6 +26,10 @@ fn steering_round_trip_uses_owner_checkout_and_only_target_label_flags() {
         .env("PATH", "/usr/bin:/bin")
         .env("VEGA_POST_HOST", "fixture")
         .env("VEGA_STEER_LIVE_FIXTURE", "1")
+        .env(
+            "VEGA_STEER_ADMISSION_FIXTURE",
+            if admission { "1" } else { "0" },
+        )
         .output()
         .unwrap();
     assert!(
@@ -88,19 +99,19 @@ fn isolated_live_fixture() {
     )
     .unwrap();
     let rows = vec![
-        json!({"id":"tracker","issue_type":"epic","status":"open","labels":["uac-tracker"],"metadata":{"last_status":"cursor"}}),
+        json!({"id":"tracker","issue_type":"epic","status":"open","labels":["uac-tracker"],"metadata":{"last_status":"cursor","vega_card":"{\"schema\":1,\"eli5\":\"Plain\",\"tldr\":\"Summary\",\"evidence\":\"Test\",\"next_decision\":\"None\",\"editor\":\"fixture\",\"edited_at\":\"2026-01-01T00:00:00Z\"}"}}),
         json!({"id":"epic","issue_type":"epic","status":"open","labels":["keep"]}),
         json!({"id":"a","issue_type":"task","status":"open","labels":["keep","steer:hold"],"parent":"epic"}),
         json!({"id":"b","issue_type":"task","status":"open","labels":["keep"],"parent":"epic"}),
     ];
     fs::write(root.join("rows.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let signals = crate::steering::dispatch::test_channel();
     let (_dir, path, _, _server) = super::tests::fixture();
     let mut client = vega_api::Client::connect(&path).unwrap();
     for _ in 0..2 {
-        assert_eq!(
-            client.call("steering.get", json!({"project":key})).unwrap()["controls_available"],
-            true
-        );
+        let board = client.call("steering.get", json!({"project":key})).unwrap();
+        assert_eq!(board["controls_available"], true);
+        assert_eq!(board["card"]["eli5"], "Plain");
     }
     let preview = client
         .call(
@@ -128,6 +139,11 @@ fn isolated_live_fixture() {
             .count(),
         1
     );
+    let hints = signals.try_iter().collect::<Vec<_>>();
+    assert_eq!(hints.len(), 2);
+    assert!(hints
+        .iter()
+        .all(|s| s.kind == vega_herdr::steering::Kind::SteeringChanged && s.reference == "epic"));
     let after: Vec<Value> =
         serde_json::from_slice(&fs::read(root.join("rows.json")).unwrap()).unwrap();
     assert_eq!(after[0], rows[0]);
@@ -143,7 +159,7 @@ fn isolated_live_fixture() {
         .unwrap();
     assert_eq!(a["effective_intent"], "hold");
     fs::write(
-        config,
+        &config,
         format!("[projects.\"{key}\"]\nowner=\"another-host\"\n"),
     )
     .unwrap();
@@ -161,4 +177,10 @@ fn isolated_live_fixture() {
         1
     );
     assert!(client.call("health", json!({})).unwrap().is_object());
+    if std::env::var("VEGA_STEER_ADMISSION_FIXTURE").as_deref() == Ok("1") {
+        admission::run(&mut client, &key, &root, &repo, &config);
+    }
 }
+
+#[path = "admission_api_test.rs"]
+mod admission;

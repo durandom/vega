@@ -286,6 +286,19 @@ pub(super) fn install_result(r: &Receipt) -> &str {
     }
 }
 impl Services for Live {
+    fn steering(&mut self, dir: &Path, r: &Receipt, phase: &str) -> Result<()> {
+        if let Some(context) = vega_herdr::steering::guard::context(dir, Some(&r.bead), None)
+            .map_err(|e| error(e.message))?
+        {
+            vega_herdr::steering::guard::check(
+                &context,
+                phase,
+                json!({"result":r.integrated.clone()}),
+            )
+            .map_err(|e| error(e.message))?;
+        }
+        Ok(())
+    }
     fn authority(&mut self, dir: &Path, target: &str) -> Result<()> {
         checkout_authority(dir, target)?;
         let key = lanes::project_key(dir).map_err(|e| error(e.message))?;

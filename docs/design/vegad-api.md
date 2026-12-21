@@ -70,6 +70,7 @@ serves the old and the new number for one release.
 | Attention | `attention.get`, `attention.watch` (badges, decisions, waiting panes, per project and host), `decision.answer` | the badge folder, `vega uac answer` |
 | Notes | `notes.list`, `notes.read`, `notes.clear`, `notes.watch` | `vega post notes` |
 | Work | `steering.get {project, bead?}`, `steering.preview {project, bead, action}`, `steering.apply {project, preview}` | owner Beads checkout and steering journal |
+| Dispatch | `steering.dispatch {project}`, `steering.ack`, `steering.guard`, `steering.stop`, `steering.reset` | owner admission journal; current UAC for control |
 | Project | `project.overview` (asks, CI, capacity, beads sync, UAC in one reply), `project.config.get/set` | 5 to 10 commands per 15 s |
 | Machines | `machines.get`, `machines.watch` (label, mux backend, vegad state, paused, keychain state) | `hc machine ls`, `keychains.json`, `paused-machines` |
 | UI | `ui.register`, `ui.event`, `ui.toast.ack`, `ui.owner_tab` and events to the UI (below) | the `Ui` trait in the CLI |
@@ -470,8 +471,8 @@ runtime probe, terminal input or live app operation was used.
   Ready, Active and Held. Optional bead ID returns TicketV1, including blocked,
   closed and epic tickets. Both carry schema, revision, mode and reasons. Missing
   evidence is unknown. `configured_mode` is off (default), preview or live;
-  effective `mode` is preview only on the configured owner, otherwise off. Live is
-  reserved and `dispatch_reason` explains why it remains off. Labels alone cannot
+  effective `mode` follows preview/live only on the configured owner without a
+  durable stop latch, otherwise off. `dispatch_reason` explains the result. Labels alone cannot
   authorize dispatch. Reads reconcile pending receipts and retire observed closures
   in the local journal, but never write Beads. Unexpected label changes persist as
   unknown-actor conflicts even if labels later revert. `steering_blocked` and
@@ -482,14 +483,20 @@ runtime probe, terminal input or live app operation was used.
   order; each ticket has `qualified` and `selection_reasons` from the same pure
   selector the preview worker uses. `dispatch_preview` is the latest recorded
   scan, including triggers, qualification reasons, `would_wake` and any read error.
-  `would_start` is empty with unknown `start_status` until live guards exist.
+  `would_start` is explicitly provisional under current slots, UTC-day counts,
+  fresh Codex capacity and default bead tiers; unknown capacity leaves it empty.
+  `launch_reasons` explains exclusions; no scan authorizes a start.
+  `dispatch_state` exposes the pending request, retained dispatches, daily count
+  and stop reason. Reading it never acknowledges a request.
   `last_dispatch_success` and `next_check` are UTC epoch milliseconds or null;
   `next_check` is the nominal tick (a failure backoff may delay the scan).
   `dispatch_stale` marks a prior successful check older than ten minutes while
-  preview is enabled. These are separate from Work's 30-second scan freshness.
+  preview or live is enabled. These are separate from Work's 30-second scan freshness.
   Preview scans run off the relay loop every staggered five minutes or on explicit
-  decision-answer, red-main, sentinel-done/blocked events. They only record local
-  evidence; they send no new mail, write no Beads, claim nothing and start nobody.
+  decision-answer, red-main, sentinel-done/blocked and Work-action events. Preview
+  only records local evidence. Live revalidates authoritative facts and requests
+  UAC review; it never claims or starts anyone. Scans release the journal lock
+  while reading Beads and reject snapshots changed by concurrent steering actions.
 - `steering.preview {project, bead, action}` and `steering.apply {project, preview}`
   are Work's manual Slayer controls. Agents never call apply or change steer:*.
   The socket trusts the mod; it cannot authenticate a human click. The configured
@@ -920,3 +927,28 @@ The Slayer approved these on 2026-12-14.
 7. The health check is the first step, before any switch.
 8. Order of the epic: health check, vegad login service (vega-105f.14) and this API, then Rex, then the
    single binary.
+
+Live dispatch methods use the same box-level socket trust as Work. CLI callers
+supply the verified current terminal identity; this is not a human authentication
+boundary. All mutations require the configured owner and healthy owner checkout.
+
+- `steering.dispatch {project}` reads request, dispatches, starts_today and stopped.
+- `steering.ack {project, caller:{host,pane}, sequence, revision, ack}` accepts
+  `{action:"start",bead,tier}` or `{action:"refuse",reason}`. Optional unused fields
+  are null. A start reserves a dispatch ID atomically; it neither claims nor spawns.
+  Exact replay returns its original receipt, while stale/different acks fail.
+- `steering.guard {project,bead,dispatch?,phase,caller,...}` supports check_launch,
+  launch, receipt, failed, resume, recover, recovered, merge, push, close and landed.
+  Launch also takes tier/name/machine/branch; receipts require pane/nonce; failure
+  and landed results take result. Dispatch ID is mandatory for an unsettled bead
+  except landing, which resolves it from the bead. Fresh owner facts, effective
+  intent and admission are checked on launch/recovery; landing rechecks Hold on
+  merge, each push attempt and close. Unknown receipts retain slots.
+- `steering.stop {project,caller,reason}` persists the stop latch, writes mode off
+  and queues review. `steering.reset` uses the same shape, requires mode off and
+  audits the review without enabling live or clearing dispatches. Both require
+  the current UAC. A stopped project still delivers its stop notice.
+
+See [Beads steering](beads-steering.md) for admission, delivery evidence, seven-day
+preview activation and recovery limits. All methods return structured errors;
+steering failures leave the API connection usable.

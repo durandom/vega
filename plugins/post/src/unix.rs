@@ -1538,6 +1538,7 @@ struct Jobs {
     /// The CI watch and beads sync: started with the first broker loop,
     /// then kept across outages (their mail waits or is typed locally).
     ci: mpsc::UnboundedReceiver<ci::Event>,
+    steering: mpsc::UnboundedReceiver<steering::dispatch::Mail>,
     bd: mpsc::UnboundedReceiver<bdsync::Event>,
     broker_jobs: Option<(
         mpsc::UnboundedSender<ci::Event>,
@@ -1561,11 +1562,12 @@ impl Jobs {
         let theme_remote: theme::Remote = Default::default();
         let (ctx, ci) = mpsc::unbounded_channel();
         let (btx, bd) = mpsc::unbounded_channel();
+        let (stx, steering) = mpsc::unbounded_channel();
         if !once {
             keychain::spawn();
             history::spawn();
             capacity::spawn();
-            steering::dispatch::spawn();
+            steering::dispatch::spawn(stx);
             // The resume worker runs once at startup, then checks the
             // core process on new inventories off the event thread.
             hc_agents::spawn(etx, resume::spawn());
@@ -1596,6 +1598,7 @@ impl Jobs {
             waiting: vega_herdr::waiting::read(),
             waiting_changed: false,
             ci,
+            steering,
             bd,
             broker_jobs: (!once).then_some((ctx, btx)),
             backoff: outage::Backoff::new(pace::of(PROBE_EVERY)),
@@ -1987,6 +1990,11 @@ async fn local(
                 ci::Event::Log(l) => log(&l),
                 ci::Event::Change(c) => steering::dispatch::ci_change(&c),
                 ci::Event::Mail(pane, text) => mail.push((ci::AGENT.to_string(), pane, text)),
+            },
+            Some(request) = jobs.steering.recv() => {
+                // The existing local tool queue carries it until guarded delivery.
+                mail.push(("tool vega-steering".into(),request.pane.clone(),request.text.clone()));
+                steering::dispatch::delivery(request,"unknown");
             },
             Some(e) = jobs.bd.recv() => match e {
                 bdsync::Event::Log(l) => log(&l),
@@ -2598,6 +2606,14 @@ async fn serve(
                     }
                 },
                 Some(e) = jobs.theme.recv() => theme_event(e, &mut live_theme_next),
+                Some(request) = jobs.steering.recv() => {
+                    if up && !st::is_inbox_only(&host) {
+                        publish_steering_mail(&js,&host,request).await;
+                    } else {
+                        ci_unsent.push(("tool vega-steering".into(),request.pane.clone(),request.text.clone()));
+                        steering::dispatch::delivery(request,"unknown");
+                    }
+                },
                 Some(e) = jobs.bd.recv() => match e {
                     bdsync::Event::Log(l) => log(&l),
                     bdsync::Event::Mail(pane, text) => {
@@ -2737,6 +2753,52 @@ async fn deliver_tool_mail(
     } else {
         publish_tool_mail(js, host, mails).await
     }
+}
+
+/// A stored request precedes this one publish. Only proven refusal is retried;
+/// timeouts/broken connections retain unknown delivery and never start a replacement.
+async fn publish_steering_mail(
+    js: &jetstream::Context,
+    host: &str,
+    request: steering::dispatch::Mail,
+) {
+    if (!request.stop_notice && (!steering::dispatch::enabled(&request.project)
+        || !vega_herdr::steering::settings(&request.project).is_ok_and(|s|s.mode==vega_herdr::steering::Mode::Live)))
+        || st::project_uac_of(&request.project)
+            .is_none_or(|(pane, owner)| owner != host || pane != request.pane)
+        || local_pane_open(&request.pane) == Some(false)
+    {
+        steering::dispatch::delivery(request, "failed");
+        return;
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert("Nats-Msg-Id", request.id.as_str());
+    headers.insert(h::FROM_AGENT, "tool vega-steering");
+    headers.insert(h::FROM_CWD, "vegad");
+    headers.insert(h::SENT_MS, now_ms().to_string().as_str());
+    let subject = inbox_subject(host, &request.pane, host);
+    let sent = tokio::time::timeout(outage::CALL, async {
+        match history::mail(js, subject, headers, request.text.clone()).await {
+            Ok(ack) => ack.await.map(|_| ()),
+            Err(e) => Err(e),
+        }
+    })
+    .await;
+    let outcome = match sent {
+        Ok(Ok(())) => "accepted",
+        Ok(Err(e)) => {
+            use async_nats::jetstream::context::PublishErrorKind as K;
+            match e.kind() {
+                K::StreamNotFound
+                | K::WrongLastMessageId
+                | K::WrongLastSequence
+                | K::MaxPayloadExceeded => "failed",
+                _ => "unknown",
+            }
+        }
+        Err(_) => "unknown",
+    };
+    steering::dispatch::delivery(request, outcome);
 }
 
 /// Publishes tool mails (CI watch, ci.rs; beads sync, bdsync.rs) into the

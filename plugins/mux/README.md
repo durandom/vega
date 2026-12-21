@@ -177,3 +177,12 @@ Design: [vega-mux-mvp.md](../../docs/design/vega-mux-mvp.md), [pane-control.md](
 [mux-next.md](../../docs/design/mux-next.md), [hc migration](../../docs/design/hc-migration.md).
 
 Agent guide: `vega skills mux`
+
+Live steering launches use `spawn --bead ID --dispatch ID` after an explicit UAC
+reservation and claim. Mux rechecks owner, mode, intent, claim, tier, limits and
+fresh capacity immediately before launch. Automatic launches require a tracked
+parent, headless mode and pinned model with no trailing harness args. Dispatch
+identity persists in the brief, native labels and SpawnRecord. Hold guards resume;
+in-place recovery consumes another daily start, while dispatch reopen is refused
+pending receipt reconciliation. Uncertain launches retain their slots. See
+[Beads steering](../../docs/design/beads-steering.md) and `spawn --help`.

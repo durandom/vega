@@ -183,12 +183,23 @@ Mode defaults to `off`. Set `mode = "preview"` in the same project table to run
 staggered five-minute checks outside the relay loop. Explicit successful decision
 answers, red-main CI changes and sentinel done/blocked events also request a
 preview scan. Remote answer headers are unauthenticated review hints; any sender
-can provide one. They prove no Slayer action or permission. Live dispatch must
-revalidate authoritative decision state before acting on them. Ordinary child mail
+can provide one. They prove no Slayer action or permission. Live rereads the owner
+checkout's current decision and Slayer comment before creating a canonical event. Ordinary child mail
 without a hint does not request a scan. A silent CI observer emits no extra
 mail. Event IDs and preview scans persist across restart in the local journal;
 Work shows qualification reasons, would-review evidence, next check and last
 successful check. Preview writes no Beads, sends no new mail, claims nothing and
-spawns nobody. `would_start` is empty/unknown until live guards exist; configuring
-`live` currently keeps effective mode off. See [Beads steering](../../docs/design/beads-steering.md)
+spawns nobody. `would_start` is provisional under current slots, UTC-day counts,
+fresh capacity and default tiers; unknown capacity leaves it empty.
+
+After seven preview days, the UAC can enable live by hand. Live persists one review
+request per project, with sequence/revision and explicit `vega uac dispatch ack`.
+Ack reserves an ID, never claims or spawns. The UAC claims, then mux checks fresh
+admission before launch. The journal retains uncertain launches and supports
+current-UAC stop/reset. Hold is checked on launch/resume and each landing step,
+including push retries. Scan reads release the journal lock during Beads IO;
+manual confirmations still serialize their Beads write and verification.
+`steering.dispatch`, `.ack`, `.guard`, `.stop` and `.reset` expose that owner path.
+Live hints are revalidated against owner Beads/journal, CI and lineage facts;
+accepted/unknown delivery never triggers a replacement send. See [Beads steering](../../docs/design/beads-steering.md)
 for the preview evidence, owner checks, batch and Hold rules.

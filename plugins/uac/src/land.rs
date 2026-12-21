@@ -217,6 +217,9 @@ impl Receipt {
 
 /// Only services with separate owners are abstracted; Git in fixtures is real.
 trait Services {
+    fn steering(&mut self, _dir: &Path, _r: &Receipt, _phase: &str) -> Result<()> {
+        Ok(())
+    }
     fn history(&mut self, kind: &str, data: Value) {
         vega_herdr::history::emit(kind, data);
     }
@@ -530,10 +533,18 @@ fn ssh_timeout(e: &Fault) -> bool {
     (t.contains("github.com") || t.contains("ssh:"))
         && (t.contains("connection timed out") || t.contains("operation timed out"))
 }
-fn push(dir: &Path, r: &Receipt) -> Result<()> {
-    push_using(r, |args| git(dir, args))
+fn push(dir: &Path, r: &Receipt, svc: &mut impl Services) -> Result<()> {
+    push_using_guarded(r, |args| git(dir, args), || svc.steering(dir, r, "push"))
 }
-fn push_using(r: &Receipt, mut run: impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
+#[cfg(test)]
+fn push_using(r: &Receipt, run: impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
+    push_using_guarded(r, run, || Ok(()))
+}
+fn push_using_guarded(
+    r: &Receipt,
+    mut run: impl FnMut(&[&str]) -> Result<String>,
+    mut guard: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let head = r.integrated_head()?;
     for attempt in 0..3 {
         let remote = remote_head_using(&r.policy, &mut run)?;
@@ -545,6 +556,7 @@ fn push_using(r: &Receipt, mut run: impl FnMut(&[&str]) -> Result<String>) -> Re
                 "remote target moved; do not overwrite it; reconcile with UAC",
             ));
         }
+        guard()?;
         match run(&[
             "push",
             &r.policy.remote,
@@ -612,6 +624,7 @@ fn step_inner(
         return Err(Fault::new("target branch changed"));
     }
     trace.next("merge", r);
+    svc.steering(dir, r, "merge")?;
     reconcile_merge(dir, path, r)?;
     trace.next("check", r);
     r.phase = "check".into();
@@ -632,7 +645,7 @@ fn step_inner(
     r.phase = "push".into();
     save(path, r)?;
     svc.validate(dir, r)?;
-    push(dir, r)?;
+    push(dir, r, svc)?;
     current(dir, r)?;
     trace.next("install", r);
     r.phase = "install".into();
@@ -657,7 +670,9 @@ fn step_inner(
     trace.next("close", r);
     r.phase = "close".into();
     save(path, r)?;
+    svc.steering(dir, r, "close")?;
     svc.close(dir, r)?;
+    svc.steering(dir, r, "landed")?;
     current(dir, r)?;
     if !r.keep && r.sentinel.is_some() {
         trace.next("pane", r);
