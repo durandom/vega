@@ -1296,7 +1296,7 @@ export default class Agents extends View {
     const source = JSON.stringify([projectConfig, boardSource]);
     if (source !== this.boardSourceKey) {
       this.boardSourceKey = source;
-      this.board = this.boardSig = this.readingBoard = undefined;
+      this.board = this.boardSig = this.readingBoard = this.lastWork = this.workScanAt = undefined;
     }
     const linked = this.linkedBead = bead ? { id: bead } : null;
     if (linked) cx.spawn(cx => this.readLinkedBead(linked, boardSource ?? this.badgeRow(), cx));
@@ -1305,8 +1305,16 @@ export default class Agents extends View {
 
   async readLinkedBead(linked, source, cx) {
     try {
-      const beads = await readBoardJson(source, ["show", linked.id, "--readonly"]);
-      linked.data = beads.find(bead => bead.id === linked.id);
+      if (props().projectConfig === "github.com/durandom/vega") {
+        if (!source?.checkout) throw new Error("No owner checkout known for this project.");
+        const r = await inCheckout(source.machine, source.checkout, "vega", ["api", "call", "steering.get", JSON.stringify({ project: props().projectConfig, bead: linked.id })]);
+        if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Ticket unavailable");
+        linked.data = jsonOf(r.stdout);
+        if (linked.data.kind !== "TicketV1") throw new Error("Invalid ticket response");
+      } else {
+        const beads = await readBoardJson(source, ["show", linked.id, "--readonly"]);
+        linked.data = beads.find(bead => bead.id === linked.id);
+      }
       if (!linked.data) throw new Error("Issue not found");
     } catch (e) { linked.error = String(e.message ?? e); }
     if (this.linkedBead === linked) cx.notify();
@@ -1315,20 +1323,33 @@ export default class Agents extends View {
   async readBoard(cx) {
     if (this.readingBoard) return;
     const request = this.readingBoard = {};
+    const project = props()?.projectConfig;
     const source = props()?.boardSource ?? this.badgeRow();
     const bd = args => readBoardJson(source, args);
     let board;
     try {
-      const [progress, ready, blocked] = await Promise.all([bd(["list", "--status", "in_progress"]), bd(["ready", "--limit", "50"]), bd(["blocked"])]);
-      board = { progress, ready, blocked };
+      if (props().projectConfig === "github.com/durandom/vega") {
+        if (!source?.checkout) throw new Error("No owner checkout known for this project.");
+        const r = await inCheckout(source.machine, source.checkout, "vega", ["api", "call", "steering.get", JSON.stringify({ project: props().projectConfig })]);
+        if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Work unavailable");
+        board = jsonOf(r.stdout);
+        if (board.kind !== "BoardV1") throw new Error(board.error?.message || "Invalid Work response");
+      } else {
+        const [progress, ready, blocked] = await Promise.all([bd(["list", "--status", "in_progress"]), bd(["ready", "--limit", "50"]), bd(["blocked"])]);
+        board = { progress, ready, blocked };
+      }
     } catch (e) { board = String(e.message ?? e); }
     if (this.readingBoard !== request) return;
+    if (props()?.projectConfig !== project) { this.readingBoard = false; return; }
     this.readingBoard = false;
+    if (board?.kind === "BoardV1") { this.lastWork = board; this.workScanAt = Date.now(); }
     const sig = JSON.stringify(board);
     if (sig !== this.boardSig) { this.boardSig = sig; this.board = board; cx.notify(); }
+    else if (project === "github.com/durandom/vega") cx.notify();
   }
 
   boardTab(t) {
+    if (props().projectConfig === "github.com/durandom/vega") return this.workTab(t);
     const section = (label, n) => h_flex().gap(8).items_center().pt(4)
       .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()}${n === undefined ? "" : ` ${n}`}`))
       .child(div().flex_1().h(1).bg(t.border));
@@ -1385,6 +1406,53 @@ export default class Agents extends View {
         .on_click((_e, cx) => { this.readyLimit += 20; cx.notify(); }).child(`Show more (${ready.length - shown.length})`)))
       .child(section("Blocked", blocked.length))
       .children(blocked.slice(0, 20).map(b => bead(b, `← ${(b.blocked_by ?? []).slice(0, 2).join(", ")}`, t.blocked)));
+  }
+
+  workTab(t) {
+    const body = v_flex().id("work-body").gap(8);
+    const failed = typeof this.board === "string";
+    const board = failed ? this.lastWork : this.board;
+    if (failed) body.child(div().text_color(t.blocked).child(`Work unavailable: ${this.board}`));
+    if (!board) return body.child(div().child(failed ? "No successful scan." : "Reading Work…"));
+    const stale = Date.now() - this.workScanAt >= 30000;
+    const card = board.card;
+    const age = at => { const ms = Date.parse(at); return Number.isFinite(ms) ? `${Math.max(0, Math.floor((Date.now() - ms) / 60000))}m ago` : "unknown"; };
+    const line = (label, value) => div().text_size(11.5).child(`${label}: ${value || "unknown"}`);
+    body.child(v_flex().id("project-card").p(8).rounded(6).bg(t.surface)
+      .child(div().font_semibold().child(`Project update${stale ? " · stale" : ""}`))
+      .child(line("Tracker", board.tracker))
+      .children([['ELI5', card?.eli5], ['TLDR', card?.tldr], ['Evidence', card?.evidence], ['Next decision', card?.next_decision], ['Editor', card?.editor], ['Edited', card ? age(card.edited_at) : null]].map(([label, value]) => line(label, value)))
+      .when(Boolean(board.card_error), el => el.child(div().text_color(t.blocked).child(board.card_error)))
+      .child(line("Last successful scan", this.workScanAt ? new Date(this.workScanAt).toISOString() : null))
+      .child(line("Next check", board.next_check))
+      .child(line("Mode", board.mode)));
+    const inbox = () => openOverlay({ mod: "vega-inbox", kind: "window", key: "vega-inbox", keep: true, width: 620, height: 520, props: { project: props().projectConfig } });
+    for (const [i, match] of [...(card?.evidence || "").matchAll(/(?:vega-bead:[a-zA-Z0-9._-]+|https?:\/\/[^\s)]+)/g)].entries()) {
+      const url = match[0];
+      body.child(div().id(`work-evidence-${i}`).cursor_pointer().text_color(t.accent).child(url)
+        .on_click((_e, cx) => cx.open_url(url)));
+    }
+    const showTicket = (id, cx) => {
+      const linked = this.linkedBead = { id };
+      cx.spawn(cx => this.readLinkedBead(linked, props().boardSource ?? this.badgeRow(), cx));
+      cx.notify();
+    };
+    const ticket = b => v_flex().id(`work-ticket-${b.id}`).px(8).py(4).gap(3)
+      .child(div().cursor_pointer().on_click((_e, cx) => showTicket(b.id, cx)).child(`P${b.priority ?? "?"} · ${b.id} · ${b.title || "unknown"}`))
+      .children([['Description', b.description], ['Status', b.status], ['Owner', b.owner], ['Blockers', b.blockers?.join(', ') || 'none'], ['Branch', b.branch], ['Head', b.head], ['Last action', b.last_action], ['Gate', b.gate_verdict], ['Tested SHA', b.tested_sha], ['Intent', b.effective_intent], ['Intent source', b.intent_source], ['Cannot run', b.reasons?.join('; ')]].map(([label, value]) => line(label, value)))
+      .children((b.dependencies || []).map(d => div().cursor_pointer().text_color(t.accent)
+        .child(`${d.type || 'Dependency'}: ${d.depends_on_id}`)
+        .on_click((_e, cx) => showTicket(d.depends_on_id, cx))));
+    const linked = this.linkedBead;
+    if (linked) body.child(div().child(`Linked: ${linked.id}`)).child(linked.data ? ticket(linked.data) : line("Detail", linked.error || "Reading…"));
+    for (const [label, key] of [["Decisions", "decisions"], ["Ready", "ready"], ["Active", "active"], ["Held", "held"]]) {
+      const rows = board[key] || [];
+      body.child(div().font_semibold().child(`${label} ${rows.length}`));
+      if (key === "decisions") body.child(div().id("work-inbox").cursor_pointer().text_color(t.accent)
+        .on_click((_e, cx) => { if (!failed) inbox(); }).child("Open inbox to Answer or Dismiss"));
+      body.children(rows.length ? rows.map(ticket) : [div().text_color(t.dim).child(`No ${label.toLowerCase()} items.`)]);
+    }
+    return body;
   }
 
   // Answer or dismiss a decision, as vega-inbox does: `vega uac answer` or `bd close --reason`.
@@ -1573,7 +1641,7 @@ export default class Agents extends View {
       .child(h_flex().gap(8).children(PROJECT_TABS.map(item => div().id(`project-tab-${item.id}`)
         .px(8).py(5).rounded(6).cursor_pointer().when(item.id === tab.id, el => el.bg(t.raised))
         .on_click((_e, cx) => { this.projectTab = item.id; if (item.id === "models") cx.spawn(cx => this.readModels(cx)); if (item.id === "board") cx.spawn(cx => this.readBoard(cx)); if (item.id === "notes") cx.spawn(cx => this.readNotes(cx)); cx.notify(); })
-        .child(item.id === "notes" && this.notes?.length ? `${item.label} ${this.notes.filter(n => n.unread).length || ""}`.trim() : item.label))))
+        .child(item.id === "board" && props().projectConfig === "github.com/durandom/vega" ? "Work" : item.id === "notes" && this.notes?.length ? `${item.label} ${this.notes.filter(n => n.unread).length || ""}`.trim() : item.label))))
       .when(Boolean(this.configError), el => el.child(div().text_color(t.blocked).child(this.configError)))
       .child(v_flex().id(`project-body-${tab.id}`).flex_1().min_h(0).overflow_y_scrollbar()
         .child(tab.id !== "config" ? this[tab.render](t) : this.loading ? div().child("Loading…") : this.nameInput ? this[tab.render](t) : div().child("Config unavailable")));

@@ -3884,6 +3884,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml_edit",
+ "vega-api",
  "vega-bd-sync",
  "vega-build",
  "vega-ci-watch",

@@ -19,6 +19,7 @@ include!("client_common.rs");
 // and may only touch the JetStream API of `VEGA_INBOX_<self>`.
 
 mod api;
+mod steering;
 mod read_model;
 mod ui_registry;
 mod agents;

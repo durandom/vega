@@ -616,6 +616,18 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
+                    "steering.get" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
+                        } else {
+                            requests.spawn(async move {
+                                let result = tokio::task::spawn_blocking(move || crate::steering::get(&request.params)).await
+                                    .unwrap_or_else(|_| Err(ApiError {code:"steering_unavailable".into(),message:"read worker failed".into(),hint:"retry".into()}));
+                                (id, result)
+                            });
+                        }
+                        continue;
+                    }
                     "notes.read" | "notes.clear" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }

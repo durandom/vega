@@ -4218,3 +4218,51 @@ test('central SQL health shows the failing clone in the context bar', async () =
   await h.mod.readContext(h.cx);
   assert.equal(h.mod.ctxData.sync, 'ok');
 });
+
+test('vega Work reads owner API, pins card, preserves edit time and links inbox', async () => {
+  const h = load('vega-sidebar');
+  const project = 'github.com/durandom/vega';
+  h.setProps({projectConfig:project, tab:'board', boardSource:{checkout:'/owner'}});
+  h.mod.expanded = new Set();
+  const card = {schema:1, eli5:'Two fixes ready', tldr:'Preview', evidence:'vega-bead:vega-kpk7f', next_decision:'None', editor:'owner/uac', edited_at:'2026-01-01T00:00:00Z'};
+  const board = {kind:'BoardV1', tracker:'tracker', mode:'off', card, decisions:[], ready:[], active:[], held:[]};
+  const calls = [];
+  h.api.exec = async (command,args) => { calls.push([command,...args]); return {code:0, stdout:JSON.stringify(board)}; };
+  await h.mod.readBoard(h.cx);
+  await h.mod.readBoard(h.cx);
+  assert.equal(calls.length,2);
+  for (const call of calls) assert.deepEqual(call.slice(0,4),['vega','api','call','steering.get']);
+  assert.equal(h.mod.lastWork.card.edited_at,card.edited_at);
+  const t = {surface:'surface',dim:'dim',blocked:'red',accent:'accent'};
+  let view = h.mod.boardTab(t);
+  assert(texts(view).includes('ELI5: Two fixes ready'));
+  assert(texts(view).indexOf('Project update') < texts(view).indexOf('Ready 0'));
+  for (const label of ['Decisions 0','Ready 0','Active 0','Held 0']) assert(texts(view).includes(label));
+  withId(view,'work-inbox').handlers.on_click(null,h.cx);
+  assert.equal(h.calls.at(-1)[1].mod,'vega-inbox');
+  withId(view,'work-evidence-0').handlers.on_click(null,h.cx);
+  assert.deepEqual(h.calls.at(-1),['open-url','vega-bead:vega-kpk7f']);
+  h.mod.workScanAt = Date.now() - 31000;
+  h.api.exec = async () => ({code:1, stderr:'database unavailable'});
+  await h.mod.readBoard(h.cx);
+  view = h.mod.boardTab(t);
+  assert(texts(view).includes('Project update · stale'));
+  assert(texts(view).includes('ELI5: Two fixes ready'));
+  assert(texts(view).some(s=>s.includes('database unavailable')));
+  const before = h.calls.length;
+  withId(view,'work-inbox').handlers.on_click(null,h.cx);
+  assert.equal(h.calls.length,before);
+});
+
+test('vega Work ignores replies for previous project', async () => {
+  const h = load('vega-sidebar');
+  h.setProps({projectConfig:'github.com/durandom/vega',tab:'board',boardSource:{checkout:'/owner'}});
+  let finish;
+  h.api.exec = () => new Promise(resolve=>{finish=resolve;});
+  const pending = h.mod.readBoard(h.cx);
+  h.setProps({projectConfig:'other/project',tab:'overview'});
+  h.mod.syncProjectTab(h.cx);
+  finish({code:0,stdout:JSON.stringify({kind:'BoardV1',card:{eli5:'wrong project'}})});
+  await pending;
+  assert.equal(h.mod.lastWork,undefined);
+});
