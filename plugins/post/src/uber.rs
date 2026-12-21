@@ -636,6 +636,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn verified_answers_emit_steering_hints_only_after_the_bead_comment_succeeds() {
+        const CHILD: &str = "VEGA_UBER_STEERING_FIXTURE";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "uber::tests::verified_answers_emit_steering_hints_only_after_the_bead_comment_succeeds"])
+                .env_clear().env(CHILD, "1").output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+            return;
+        }
+        let rx = crate::steering::dispatch::test_channel();
+        for succeeds in [false, true] {
+            let dir = setup(Level::L3);
+            let mut beads = Fake::new();
+            beads.ok = succeeds;
+            let result = run(&dir.path().join("asks"), &answer(Level::L3), &beads);
+            if succeeds {
+                assert_eq!(
+                    result.reply.as_deref(),
+                    Some(applied(ID, "applied").as_str())
+                );
+                assert_eq!(beads.comments.borrow().len(), 1);
+                let signal = rx.try_recv().unwrap();
+                assert_eq!(signal.kind, vega_herdr::steering::Kind::DecisionAnswered);
+                assert_eq!(signal.project, "github.com/durandom/vega");
+                assert_eq!(signal.reference, "vega-x.1");
+                assert_eq!(signal.id, format!("uber:{ID}"));
+            } else {
+                refused_with(&result, "bd_failed");
+                assert!(beads.comments.borrow().is_empty());
+                assert_eq!(
+                    uber_asks::load(&dir.path().join("asks"), ID).unwrap().state,
+                    State::Open
+                );
+            }
+            assert!(matches!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+        }
+    }
+
+    #[test]
     fn an_answer_queued_across_a_takeover_still_applies() {
         // The live claim moved on; the ask's recorded claim is what counts.
         let dir = setup(Level::L3);

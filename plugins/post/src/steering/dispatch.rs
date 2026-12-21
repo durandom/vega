@@ -110,6 +110,15 @@ pub fn enabled(project: &str) -> bool {
     })
 }
 static SIGNALS: std::sync::OnceLock<std::sync::mpsc::Sender<Signal>> = std::sync::OnceLock::new();
+#[cfg(test)]
+pub(crate) fn test_channel() -> std::sync::mpsc::Receiver<Signal> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(
+        SIGNALS.set(tx).is_ok(),
+        "run the observer in an isolated test process"
+    );
+    rx
+}
 /// Callbacks resolve lineage from local claim/parent files before enqueueing.
 /// The worker handles durable queue writes, Git/Beads reads and preview scans.
 pub fn signal(event: Signal) {
