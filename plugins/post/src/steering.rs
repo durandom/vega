@@ -409,10 +409,7 @@ fn project_board(
             ready.push(t);
         }
     }
-    let card = tracker["metadata"]["vega_card"].clone();
-    let card = serde_json::from_value::<vega_api::ProjectCardV1>(card)
-        .ok()
-        .filter(|c| c.schema == 1);
+    let card = vega_api::ProjectCardV1::from_metadata(&tracker["metadata"]["vega_card"]);
     Ok(
         json!({"schema":1,"kind":"BoardV1","project":project,"revision":revision,"mode":"off",
         "reasons":["Queue eligibility never authorizes a launch"],"tracker":tracker["id"],"card":card,
