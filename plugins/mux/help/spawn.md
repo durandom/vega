@@ -67,6 +67,14 @@ approved .envrc. The target checks approval for remote spawns. If approval canno
 confirmed, spawn warns and skips the file. Review it before running `direnv allow` there.
 Project exports are loaded at launch. Restart the agent to pick up changes.
 
+Triton exception to the general environment and launch rules below:
+Use --machine triton --kind codex --cwd /home/builder/src/<repo> only after grant
+approval. The saved hc target must be triton-builder with the default session.
+Vega checks UID 1001, starts builder's vegad and checks the core again before launch.
+No agent forwarding, toolbox or direnv. Only --env VEGA_GATE_ROLE=reviewer and
+FORCE_COLOR=0 or 1 are accepted. Trailing arguments may select a model, set
+model_reasoning_effort or resume a session. Never retry under the admin account.
+
 --env K=V (repeatable) sets env through hc's API environment. Tool shells also
 require the harness's environment policy to pass the variable through.
 On a local host with the toolbox launcher (~/.local/bin/hc-toolbox-shell) the spawn env, --env

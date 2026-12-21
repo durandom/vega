@@ -163,6 +163,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(name, target)| Machine {
+            default_core_id: None,
             name: name.into(),
             target: target.into(),
             host: String::new(),

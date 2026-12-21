@@ -218,6 +218,10 @@ pub fn invocation(kind: &str, session: Option<&str>) -> Result<String, Failure> 
 /// Change to the recorded cwd and resume the harness with its launch environment.
 /// As on spawn, an approved `direnv exec .` wraps the harness inside any toolbox launcher.
 pub fn command_line(r: &SpawnRecord, session: &str) -> Result<String, Failure> {
+    #[cfg(unix)]
+    if crate::builder::recovery(r, Some(session))? {
+        return command_line_with(r, session, None);
+    }
     command_line_with(r, session, crate::launch::toolbox_launcher().as_deref())
 }
 
@@ -240,10 +244,12 @@ fn command_line_with(
     };
     argv.extend(resume_args(&r.kind, Some(session))?);
     #[cfg(unix)]
-    crate::launch::apply_direnv(
-        &mut argv,
-        crate::launch::direnv_allowed(&r.kind, &r.cwd, launcher),
-    );
+    if !crate::builder::local(false)? {
+        crate::launch::apply_direnv(
+            &mut argv,
+            crate::launch::direnv_allowed(&r.kind, &r.cwd, launcher),
+        );
+    }
     let mut words = vec![];
     if let Some(l) = launcher {
         words.extend([quote(l), "env".into()]);
@@ -310,6 +316,10 @@ pub fn resume_in_place(r: &SpawnRecord, session: &str) -> Result<String, Failure
             format!("{} is not at an idle shell", r.pane),
             &format!("inspect `vega mux show {}`", r.pane),
         ));
+    }
+    #[cfg(unix)]
+    if crate::builder::local(false)? {
+        crate::builder::core(crate::mux::current()?, None, false)?;
     }
     // No caller: a shell gets the bare line, never a tagged message.
     crate::hc::rpc(

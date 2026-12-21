@@ -124,6 +124,7 @@ pub fn run(target: &str) -> Result<(), Failure> {
             "resume the harness session on its host, then run `vega uac adopt hc:<host>/<pane>` from the current UAC (see `vega mux reopen --help`)",
         ));
     }
+    vega_herdr::builder::recovery(&r, r.session.as_deref())?;
     // A kept terminal whose agent was lost (reboot) shows a shell: resume in place.
     if let Some((r, session)) = vega_herdr::resume::lost(&r.pane) {
         vega_herdr::resume::resume_in_place(&r, &session)?;

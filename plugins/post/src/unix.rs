@@ -386,7 +386,10 @@ enum RelayAction {
     #[command(
         after_help = "vegad runs in its own session, outlives the app and logs to ~/.local/state/vega/post-relay-<host>.log.\nEnv: this shell's without pane variables, plus ~/.local/state/vega/vegad.env (`relay install`).\nPATH: fixed installed-tool, mise-shim, Homebrew and system directories (see `relay install --help`).\nA host with a launchd/systemd unit from before (not migrated): the unit is kickstarted instead.\n\nExamples:\n  vega post relay start"
     )]
-    Start,
+    Start {
+        #[arg(long, hide = true)]
+        require_builder: bool,
+    },
     /// Stop the running relay (SIGTERM to the lock holder)
     Stop,
     /// Configure pinned env and login startup; running vegad is unchanged (idempotent)
@@ -521,7 +524,10 @@ fn main() -> ExitCode {
         Some(Cmd::Relay { action, once, wait }) => match action {
             Some(RelayAction::Check { json }) => return health::run(json),
             None => relay(once, wait, running_image),
-            Some(RelayAction::Start | RelayAction::Ensure) => service::start(),
+            Some(RelayAction::Start { require_builder }) => {
+                vega_herdr::builder::local(require_builder).and_then(|_| service::start())
+            }
+            Some(RelayAction::Ensure) => service::start(),
             Some(RelayAction::Stop) => service::stop(),
             Some(RelayAction::Install) => service::install(),
             Some(RelayAction::Uninstall) => service::uninstall(),
@@ -848,6 +854,13 @@ fn auth_config(
 ) -> Result<(), Failure> {
     let entries = auth::read_entries(entries, file)?;
     auth::validate_retired_hosts(&entries, retired_host)?;
+    let builder = vega_herdr::builder::HOST;
+    if inbox_only.iter().any(|h| h == builder) || lanista_writer == Some(builder) {
+        return Err(Failure::new(
+            "usage", "triton has a dedicated build host role",
+            "remove triton from --inbox-only and --lanista-writer",
+        ));
+    }
     if let Some(h) = quarantine.iter().find(|h| !inbox_only.contains(h)) {
         return Err(Failure::new(
             "usage",
@@ -867,6 +880,11 @@ fn auth_config(
         ));
     }
     for (_, subject) in &grants {
+        if subject.split('.').nth(2) == Some(builder) {
+            return Err(Failure::new(
+                "usage", "triton does not serve commands", "remove command grants targeting triton",
+            ));
+        }
         if let Some((to, "keychain" | "badges" | "lanista", _)) = cmd::parse_subject(subject) {
             if inbox_only.iter().any(|h| h == to) || !entries.iter().any(|e| e.host == to) {
                 return Err(Failure::new(
@@ -1382,6 +1400,7 @@ fn pointer(count: u64) -> String {
 }
 
 fn relay(once: bool, wait: bool, running_image: service::RunningImage) -> Result<(), Failure> {
+    vega_herdr::builder::local(false)?;
     // Held until the relay exits: a second relay would double every pointer.
     let lock = service::lock(wait)?;
     enter_daemon();
@@ -2072,17 +2091,22 @@ async fn serve(
         };
         // The command channel (cmd.rs): requests for this host. Without the
         // broker right the subscription just stays silent.
-        let mut cmds = match subscribe(format!("vega.cmd.{host}.>")).await {
-            Ok(s) => Some(s),
-            Err(e) => {
-                // No broker right yet (titan auth config): mail keeps working.
-                log(&format!("commands: not served ({})", e.message));
-                None
+        let builder = host == vega_herdr::builder::HOST;
+        let mut cmds = if builder {
+            None
+        } else {
+            match subscribe(format!("vega.cmd.{host}.>")).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    // No broker right yet (titan auth config): mail keeps working.
+                    log(&format!("commands: not served ({})", e.message));
+                    None
+                }
             }
         };
         // Quarantine (quarantine.rs): replies from inbox-only hosts become
         // notes for the human, never mail. They never enter `d` (delivery).
-        let mut quarantined = if st::is_inbox_only(&host) {
+        let mut quarantined = if builder || st::is_inbox_only(&host) {
             None
         } else {
             match subscribe(format!("vega.quarantine.{host}.>")).await {

@@ -1019,10 +1019,25 @@ pub struct KeptBrief {
     pub no_parent: bool,
 }
 
+/// A remote launch saves under its machine and qualified pane. The printed
+/// resume command carries that qualification even when --machine is omitted.
+fn brief_file(pane: &str) -> Option<PathBuf> {
+    let Some(id) =
+        crate::mux::TerminalId::parse(pane).filter(|id| id.backend == crate::mux::Backend::Hc)
+    else {
+        return state_file("undelivered", pane);
+    };
+    let id = id.with_machine(machine()).ok()?;
+    if machine().is_none() && id.machine.as_deref() == Some(&post_host()) {
+        return state_file("undelivered", pane);
+    }
+    state_file_on("undelivered", id.machine.as_deref(), &id.record_address())
+}
+
 /// Keeps the brief of a spawn that stopped before delivering it, for
 /// `spawn --resume`; false if it could not be written.
 pub fn keep_brief(pane: &str, kept: &KeptBrief) -> bool {
-    let file = state_file("undelivered", pane);
+    let file = brief_file(pane);
     write(&file, &brief_record(kept));
     // A failed write can leave a stale record for an earlier occupant.
     kept_brief(pane).as_ref() == Some(kept)
@@ -1035,7 +1050,7 @@ fn brief_record(kept: &KeptBrief) -> String {
 
 /// The brief `keep_brief` kept for `pane`.
 pub fn kept_brief(pane: &str) -> Option<KeptBrief> {
-    parse_brief(&std::fs::read_to_string(state_file("undelivered", pane)?).ok()?)
+    parse_brief(&std::fs::read_to_string(brief_file(pane)?).ok()?)
 }
 
 fn parse_brief(text: &str) -> Option<KeptBrief> {
@@ -1052,7 +1067,7 @@ fn parse_brief(text: &str) -> Option<KeptBrief> {
 
 /// Removes the saved brief of `pane` once delivered.
 pub fn drop_kept_brief(pane: &str) {
-    remove(&state_file("undelivered", pane));
+    remove(&brief_file(pane));
 }
 
 /// Local checkout observed before closing an hc agent. Only a linked

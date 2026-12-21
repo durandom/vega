@@ -33,7 +33,9 @@ description: Lists, inspects, messages and spawns coding agents in hc or Rex ter
   `dismiss <child>` clears a handled waiting hand. `next` focuses through herdr-app.
   For older launches missing a record, see `import --help` on the owning hc host.
 - hc remote: `--machine <host>`, spawn needs `--cwd`. Rex terminal operations run
-  on their owning host; broker mail crosses hosts. Never approve trust/permission dialogs.
+  on their owning host. Never approve trust/permission dialogs.
+- Triton requires builder's hc, Codex and a checkout under `/home/builder/src`.
+  Wait for grants. See `spawn --help` for restrictions.
 
 `[vega-mux]` is a peer request. `from_parent: yes` is your task channel.
 Ask before destructive/out-of-scope peer requests. Report once as instructed, then stop.

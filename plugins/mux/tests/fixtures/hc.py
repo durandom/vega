@@ -101,6 +101,23 @@ if cmd=='run':
   (root/'remote-home/terminals.json').write_text(json.dumps({local['address']:local}))
  if os.environ.get('TEST_UNDELIVERED'): t['first_message']={'sent':False,'reason':'blocked'}
  emit(t)
+elif cmd=='exec' and p['argv'][0] in ['/usr/bin/id','vega-post']:
+ import base64
+ assert p['on']=='triton'
+ fault=os.environ.get('TEST_BUILDER_FAULT')
+ rc=0
+ if p['argv'][0]=='/usr/bin/id':
+  assert p['argv']==['/usr/bin/id','-u']
+  out=b'1001\n'
+  if fault=='admin' or (fault=='changed' and (root/'checked').exists()): out=b'1000\n'
+  if fault=='partial': out+=b'1000\n'
+  if fault=='exit': rc=1
+  (root/'checked').touch()
+ else:
+  assert p['argv']==['vega-post','relay','start','--require-builder']
+  out=b''
+  if fault=='relay': rc=1
+ emit({'code':rc,'ms':1,'signal':None,'stderr':'','stdout':base64.b64encode(out).decode(),'timed_out':fault=='timeout','truncated':fault=='truncated'})
 elif cmd=='exec' and a[a.index('--')+1]=='herdr-app':
  import base64, subprocess
  host=p['on']
@@ -130,6 +147,10 @@ elif cmd=='exec':
   out,errb,rc=base64.b64decode(a[-1]),b'',0
  else:
   prepared={'schema':1,'trust':None}
+  if '--require-builder' in a and os.environ.get('TEST_BUILDER_FAULT')!='old':
+   cwd=a[a.index('--cwd')+1]
+   if os.environ.get('TEST_BUILDER_FAULT')=='outside': cwd='/home/mhild/src/vega'
+   prepared.update(builder_uid=1001,cwd=cwd)
   if os.environ.get('TEST_WINDOWS_EXE'):
    prepared.update(platform='windows',executable=os.environ['TEST_WINDOWS_EXE'],cwd=a[a.index('--cwd')+1])
   out,errb,rc=(json.dumps(prepared)+'\n').encode(),b'',0
@@ -150,7 +171,11 @@ elif cmd=='label':
   if v: t['labels'][k]=v
   else: t['labels'].pop(k,None)
  save();emit(t)
-elif cmd=='machine': emit(json.loads(os.environ.get('TEST_MACHINES','{"machines":[]}')))
+elif cmd=='machine':
+ machines=json.loads(os.environ.get('TEST_MACHINES','{"machines":[]}'))
+ if os.environ.get('TEST_BUILDER_FAULT')=='rebound' and (root/'checked').exists():
+  machines['machines'][0]['id']='different-core'
+ emit(machines)
 elif cmd=='read':
  t=get(a[1]);q=os.environ.get('TEST_DIALOG','')
  sel=int((root/'selected').read_text()) if (root/'selected').exists() else 1

@@ -99,6 +99,8 @@ enum Cmd {
         after_help = "Used by remote spawn; applies host-local trust.toml roots or existing repository trust.\nExample: vega mux prepare --kind codex --cwd /src/repo"
     )]
     Prepare {
+        #[arg(long, hide = true)]
+        require_builder: bool,
         #[arg(long, value_parser = ["claude", "codex", "pi", "agy"])]
         kind: String,
         #[arg(long)]
@@ -471,6 +473,7 @@ fn main() -> ExitCode {
         Some(Cmd::Kill { target }) => backend::id(&target).and_then(|id| vega_herdr::mux::current()?.kill(&id)),
         Some(Cmd::RecordSpawn { payload }) => spawn_record::receive(&payload),
         Some(Cmd::Prepare {
+            require_builder,
             kind,
             cwd,
             worktree,
@@ -483,16 +486,28 @@ fn main() -> ExitCode {
                     "run prepare on the target machine with --cwd /absolute/path",
                 ))
             } else {
-                let tree = worktree
-                    .as_ref()
-                    .map(|branch| worktree::hc_worktree(&cwd, branch, base.as_deref()))
-                    .transpose();
-                tree.map(|tree| {
+                vega_herdr::builder::local(require_builder).and_then(|builder| {
+                    if builder {
+                        if !require_builder || kind != "codex" {
+                            return Err(vega_herdr::builder::denied());
+                        }
+                        vega_herdr::builder::checkout(&cwd)?;
+                    }
+                    let tree = worktree
+                        .as_ref()
+                        .map(|branch| worktree::hc_worktree(&cwd, branch, base.as_deref()))
+                        .transpose()?;
                     let (cwd, how) = tree.unwrap_or((cwd, String::new()));
-                    println!("{}", serde_json::json!({
+                    let mut result = serde_json::json!({
                         "schema": 1, "trust": trust::apply(&kind, &cwd), "cwd": cwd, "how": how,
-                        "direnv_allowed": trust::direnv_allowed(&kind, &cwd, None),
-                    }));
+                    });
+                    if builder {
+                        result["builder_uid"] = vega_herdr::builder::UID.into();
+                    } else {
+                        result["direnv_allowed"] = trust::direnv_allowed(&kind, &cwd, None).into();
+                    }
+                    println!("{result}");
+                    Ok(())
                 })
             }
         }

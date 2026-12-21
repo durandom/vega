@@ -1554,3 +1554,48 @@ fn response_subjects_cannot_launder_permissions() {
         worker.abort();
     });
 }
+
+#[tokio::test]
+async fn triton_builder_broker_enforces_mail_and_denies_privileged_subjects() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (builder_seed, builder) = user();
+    let (parent_seed, parent) = user();
+    let entries = [
+        Entry { host: "triton".into(), key: builder },
+        Entry { host: "ganymede".into(), key: parent },
+    ];
+    let authz = auth::render(&entries, None, &[], &[], None, &[], &[], &[], None, &[], None);
+    let (_server, url) = start(dir.path(), &authz);
+    let mut probe = PermissionProbe::connect(&url, &builder_seed, "_INBOX_triton").await;
+    let parent = connect(&url, &parent_seed, "_INBOX_ganymede").await;
+    for (receiver, subject) in [
+        (&parent, "vega.inbox.ganymede.t7.triton"),
+        (&probe.client, "vega.inbox.triton.t8.triton"),
+    ] {
+        let mut inbox = receiver.subscribe(subject).await.unwrap();
+        receiver.flush().await.unwrap();
+        probe.client.publish(subject, "done".into()).await.unwrap();
+        let msg = tokio::time::timeout(Duration::from_secs(5), inbox.next()).await.unwrap().unwrap();
+        assert_eq!(&msg.payload[..], b"done");
+    }
+    for subject in [
+        "vega.inbox.rhea.t7.triton",
+        "vega.inbox.ganymede.t7.rhea",
+        "vega.cmd.ganymede.shell.triton",
+        "vega.quarantine.ganymede.t7.triton",
+        "$KV.VEGA_REGISTRY.ganymede.theme",
+        "$JS.API.CONSUMER.LIST.VEGA_INBOX_ganymede",
+        "$JS.API.STREAM.DELETE.VEGA_INBOX_triton",
+        "vega.history.ganymede.t7",
+    ] {
+        probe.publish_denied(subject, async_nats::HeaderMap::new(), "denied").await;
+    }
+    for subject in [
+        "vega.cmd.triton.>", "vega.quarantine.triton.>",
+        "vega.inbox.ganymede.>", "_INBOX_ganymede.>",
+    ] {
+        let _subscription = probe.client.subscribe(subject).await.unwrap();
+        probe.rejected("Subscription", subject).await;
+    }
+}

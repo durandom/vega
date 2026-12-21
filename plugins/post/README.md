@@ -9,6 +9,13 @@ Agent mail through a NATS broker, also across machines. A message is stored in t
 target pane; vegad, the relay on each host, types a one-line pointer into the pane and the target pulls its mail.
 This keeps long messages out of busy panes and lets agents on different machines talk.
 
+[Triton's builder](../../docs/design/triton-builder.md) owns the relay.
+Launch checks the account and starts vegad through the same hc core. Relay
+startup and installation reject the admin account on triton. `auth-config`
+restricts the triton host to mail to ganymede and itself, with no command or
+quarantine channel. The operator must replace the old binding and apply the
+rendered permissions after approval. Keep the builder out of inbox-only lists.
+
 `vega post relay install` pins `vegad.env` and installs a login starter (launchd
 on macOS, systemd user unit on Linux). It takes effect at next login and leaves a
 running daemon unchanged. No app is needed; the herdr-app mod stays as a fallback.

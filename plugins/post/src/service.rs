@@ -693,11 +693,15 @@ fn spawn_detached(exe: &Path) -> Result<std::process::Child, Failure> {
 /// vega mod and the inbox call it.
 pub fn start() -> Result<(), Failure> {
     load_env_file();
+    let builder = vega_herdr::builder::local(false)?;
     if let Some(pid) = lock_holder() {
         println!("relay: running (pid {pid})");
         return Ok(());
     }
     if let Some(u) = legacy_unit() {
+        if builder {
+            return Err(vega_herdr::builder::denied());
+        }
         // Not migrated yet: the unit keeps owning the relay.
         println!(
             "relay: {}",
@@ -1188,6 +1192,7 @@ fn host_warning(resolved: &str, known: bool) -> Option<String> {
 
 /// Configure the next login only. Never activate, stop or restart a daemon.
 pub fn install() -> Result<(), Failure> {
+    vega_herdr::builder::local(false)?;
     let p = plan()?;
     let m = manager().ok_or_else(|| {
         Failure::new(

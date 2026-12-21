@@ -44,6 +44,8 @@ pub fn receive(payload: &str) -> Result<(), Failure> {
     {
         return Err(invalid());
     }
+    #[cfg(unix)]
+    vega_herdr::builder::recovery(&record, record.session.as_deref())?;
     let parent = record.parent.as_ref().map(|p| {
         serde_json::json!({
             "name":record.name,"parent":p.pane,"host":p.host

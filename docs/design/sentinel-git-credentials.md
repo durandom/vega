@@ -9,6 +9,9 @@ item; neither provisioning nor real-secret access is part of development/tests.
 The PEM is never delivered to rhea/triton. App IDs are 6284061 (durandom-sentinel)
 and 6284085 (b4mad-tech-sentinel); installation IDs are separate configuration.
 
+The [triton builder](triton-builder.md) has no outbound SSH or GitHub
+grant. Ganymede supplies the bundle and fetches branches over inbound SSH.
+
 ## Request and delivery
 
 Add an explicit `vega secrets git-credential` helper, configured only for sentinel

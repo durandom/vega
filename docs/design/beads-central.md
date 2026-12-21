@@ -1,6 +1,6 @@
 # One Beads SQL server on triton
 
-Status: design approved, 2026-12-20. TLS and sentinel access on triton await Slayer decisions. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Status: design approved, 2026-12-20. TLS and [builder grants on triton](triton-builder.md) await Slayer decisions. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
 The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
 Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
 Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
