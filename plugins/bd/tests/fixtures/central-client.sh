@@ -5,9 +5,8 @@ if [ "$1" = --version ]; then
 fi
 test "$BEADS_DOLT_PASSWORD" = "$HOME"
 test "$BEADS_ACTOR" = build/member
-test "$BEADS_DOLT_SERVER_HOST:$BEADS_DOLT_SERVER_PORT" = sql.example:3306
+test "$BEADS_DOLT_SERVER_HOST:$BEADS_DOLT_SERVER_PORT:$BEADS_DOLT_SERVER_TLS" = "$2"
 test "$BEADS_DOLT_SERVER_USER" = client
-test "$BEADS_DOLT_SERVER_TLS" = 1
 test "$BEADS_DOLT_POOL_READ_TIMEOUT" = 3s
 test "$BEADS_DOLT_POOL_WRITE_TIMEOUT" = 3s
 test -f "$BEADS_DIR/metadata.json"

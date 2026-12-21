@@ -113,6 +113,19 @@ fn central_cli_explains_migration_and_reports_only_checked_registrations() {
     let plain = call(&[]);
     assert!(plain.status.success());
     assert!(String::from_utf8_lossy(&plain.stdout).contains("0 registered"));
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("central SQL over TLS"));
+    fs::write(
+        config.join("bd-central.toml"),
+        HOST_CONFIG
+            .replace("sql.example", "beads-sql.tailc66a3b.ts.net")
+            .replace("tls = true", "tls = false"),
+    )
+    .unwrap();
+    let tailnet = call(&[]);
+    assert!(tailnet.status.success());
+    let display = String::from_utf8_lossy(&tailnet.stdout);
+    assert!(display.contains("central SQL (tailnet required, SQL TLS off)"));
+    assert!(!display.contains("over TLS"));
     assert!(!root.join(".beads").exists());
 }
 

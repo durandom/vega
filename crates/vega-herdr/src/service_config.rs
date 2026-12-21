@@ -1,5 +1,5 @@
 //! Host-specific service endpoints: environment, then a local first-line file.
-//! No estate addresses are compiled in. See docs/design/config.md.
+//! No default endpoints. See docs/design/config.md.
 use std::path::Path;
 
 pub fn get(variable: &str, file: &str) -> Option<String> {

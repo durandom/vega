@@ -136,7 +136,11 @@ pub fn status(json: bool, project: Option<&str>) -> Result<(), Failure> {
         println!("{}", serde_json::json!(report));
         return Ok(());
     }
-    println!("beads: central SQL over TLS");
+    if config.tls() {
+        println!("beads: central SQL over TLS");
+    } else {
+        println!("beads: central SQL (tailnet required, SQL TLS off)");
+    }
     println!("endpoint: {endpoint}");
     if projects.is_empty() {
         println!("projects: 0 registered on this host");

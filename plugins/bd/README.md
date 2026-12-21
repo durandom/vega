@@ -7,7 +7,10 @@ Agents use the [bd shim](../../shims/bd/README.md) directly.
 
 The [central client](../../docs/design/beads-central.md#staged-client) is off by default.
 Keep it off until cutover. In central mode the plugin requires a matching host attachment
-and explicit credential grant.
+and explicit credential grant. Set `tls` explicitly in `bd-central.toml`.
+Only `beads-sql.tailc66a3b.ts.net:3306` accepts `tls = false`, relying on the
+tailnet for encryption. Other endpoints require `tls = true`. Plain `vega bd status`
+shows the configured transport. It cannot confirm network isolation.
 
 ## Central SQL after cutover
 

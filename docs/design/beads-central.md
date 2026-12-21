@@ -1,9 +1,10 @@
 # One Beads SQL server on triton
 
-Status: design approved, 2026-12-20. TLS and [builder grants on triton](triton-builder.md) await Slayer decisions. [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
+Status: design approved, 2026-12-20. The [Slayer chose tailnet transport and isolated build users](vega-bead:vega-w60ws.4.4.11). [Decision](vega-bead:vega-w60ws.4.3) · [Epic](vega-bead:vega-w60ws.4.4).
 The [Vega UAC recorded the Slayer's approval](vega-bead:vega-w60ws.4.4.1) including
 Orrery's five amendments (Vega Post messages 1961 and 1963 on rhea).
 Keep [replication](beads-sync.md) running until the Vega UAC's go and a rehearsed cutover.
+Activation also requires [moving all triton sentinels off the admin account](triton-builder.md).
 Orrery owns the service. Vega owns the clients.
 
 Every provisioned clone uses the same tailnet SQL endpoint directly, one database per project.
@@ -46,8 +47,9 @@ Verified on rhea with separate passworded users and a temporary private CA:
   produced either distinct IDs or an explicit duplicate error for one writer. Inspect the
   committed children before retrying. The probe checks titles, parent edges and working sets.
 
-These are sampled races. Fleet DNS certificates, administrative procedure restrictions,
-tailnet latency, the container and fleet recovery still need canary checks.
+These are sampled races on loopback. The [canary notes](vega-bead:vega-w60ws.4.4.9)
+track separate measurements against Orrery's isolated database, including client latency,
+concurrent commits and outage checks. Fleet access, alerting and recovery need separate sign-off.
 
 ## Service and access
 
@@ -65,18 +67,19 @@ a dedicated service OS account isolated from build users, persistent local data 
 `.doltcfg` including grants and branch control. Give the service its own Tailscale sidecar
 and DNS name. Set a dedicated tag and grant in Orrery's `cloud/tailscale` for approved
 clients on TCP 3306 only, no published host port or remotesapi.
-**TLS choice pending Slayer decision.** Propose SQL TLS over the tailnet. Orrery would
-issue a certificate for that DNS name from a private CA and distribute the CA to client trust stores.
-Require `BEADS_DOLT_SERVER_TLS=1` for init and runtime. Block rollout until bd verifies
-the chain and hostname and rejects an unknown CA, wrong name, expiry and plaintext.
-Tailnet-only transport requires an explicit decision. Never downgrade automatically.
 
-On triton's 32 threads and 124 GiB, start with two logical CPUs reserved for Dolt
-(exclude competing CI and AI workloads from those CPUs), `CPUWeight=500`,
-`MemoryMin=4G`, `MemoryHigh=8G` and `OOMScoreAdjust=-500` in the Quadlet service.
-Orrery must enforce reservations and OOM protection through the host parent units
-where rootless permissions require it. Check the actual server process and
-[cgroup limits](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+**Tailnet only.** The [transport decision](vega-bead:vega-w60ws.4.4.11) relies on Tailscale
+for encryption. Set `tls = false` only for `beads-sql.tailc66a3b.ts.net:3306`.
+The plugin checks this exact name and port and sets `BEADS_DOLT_SERVER_TLS=0` for
+attachment, health checks and project commands. It does not verify the network route.
+Check each client's DNS and tailnet route. Orrery must verify LAN isolation and denied
+hosts before rollout. Other endpoints require `tls = true` and use the system trust
+store. Missing `tls` fails configuration. A TLS failure never selects another mode.
+
+Orrery plans **no CPU reservation** at today's [measured runner limit](#rhea-canary).
+Keep `CPUWeight=500`, `MemoryMin=4G`, `MemoryHigh=8G` and `OOMScoreAdjust=-500` as
+proposed service settings. Orrery checks effective limits on the server process
+and its [parent cgroups](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
 
 Render and test one revocable SQL account per host. Trial SELECT, INSERT, UPDATE, DELETE and EXECUTE
 only on assigned databases. Test denial of cross-project access, administrative procedures
@@ -118,10 +121,10 @@ triton uses the same client path. Supersede the [UAC proxy proposal](vega-bead:v
 access for the whole host, even if unreadable or malformed. Example layout for the UAC:
 
 ```toml
-host = "sql.example.org"
+host = "beads-sql.tailc66a3b.ts.net"
 port = 3306
 user = "client"
-tls = true
+tls = false
 bd = "/opt/bin/bd"
 
 [projects."example.org/team/project"]
@@ -130,7 +133,7 @@ prefix = "project"
 project_id = "identity-from-inventory"
 ```
 
-Use the original bd binary and the system trust store. The agent shim, Vega callers
+Use the original bd binary. The agent shim, Vega callers
 and `vega bd run -- -C <checkout> ready --json` share one route. Require a registration
 matching the Git common directory or a unique registered coordination project.
 Client metadata lives under `$XDG_STATE_HOME/vega/bd/clients/v2`. The plugin checks
@@ -159,8 +162,9 @@ and restart vegad under the write fence. A direct registration has no replicatio
 and cannot start a transfer. See [daemon reads](vegad.md#beads-sync).
 
 The [client fixture](../../plugins/bd/tests/fixtures/central-client.sh) checks that the
-plugin requests TLS and 3 s pool read/write timeouts. The [direct probe](#direct-access-probe)
-tests certificate rejection with real bd. Pool timeout enforcement remains unverified.
+child receives both explicit TLS settings at the tailnet endpoint and 3 s pool read/write
+timeouts. The [direct probe](#direct-access-probe) tests certificate rejection with real bd.
+Pool timeout enforcement remains unverified.
 The plugin caps ordinary project commands at 30 s. For vegad's background reads it
 budgets 3 s including setup before the daemon's outer 5 s deadline.
 It writes two unlabeled counters to `$XDG_STATE_HOME/vega/bd/client.prom`
@@ -169,6 +173,25 @@ project commands. `vega_bd_client_connection_failures_total` counts timeouts and
 failures with recognized connection, authentication or TLS diagnostics. These are
 command-level estimates. A long command can time out after connecting, and bd can
 change its diagnostics. Check the ratio against server telemetry during the canary.
+
+### Rhea canary
+
+On 2026-12-21 the staged client attached a disposable checkout to Orrery's isolated
+Dolt 2.7.2 database. The [canary notes](vega-bead:vega-w60ws.4.4.9) record exact UTC
+intervals and checks. Each window interleaved 40 calls per operation. Times include
+Vega, credential lookup and bd 1.3.4. Each append was verified at HEAD.
+
+| Wall ms, p50 / p95 | Ready | Show | Append note |
+| --- | ---: | ---: | ---: |
+| Low load during Vega CI | 145.3 / 177.4 | 146.1 / 175.4 | 186.6 / 235.4 |
+| Six windows pooled during the Spellkave trial | 126.8 / 175.3 | 145.6 / 175.3 | 186.0 / 214.8 |
+
+Orrery observed at most two runner pods on triton during four parallel reruns.
+One-minute load rose from 1.1 to 7.23 at 17:40:48 UTC on 32 threads. The nearest
+sample ended at 17:40:47.431 UTC. The UAC judged p95 flat at the current CI ceiling
+(Post 2013 on rhea, Orrery D63). Revisit CPU reservation if the runner cap rises
+or p95 exceeds twice the idle baseline. This small database does not establish
+fleet capacity. Other clients, alert drills and recovery remain separate checks.
 
 ## Backup and restore
 

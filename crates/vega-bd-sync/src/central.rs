@@ -6,6 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use vega_herdr::{project, service_config, state, Failure};
 
+// Slayer decision vega-w60ws.4.4.11. Only this tailnet service may
+// receive the host credential without SQL TLS. Never retry a TLS failure.
+const TAILNET_SQL: (&str, u16) = ("beads-sql.tailc66a3b.ts.net", 3306);
+
 pub const IDENTITY_SQL: &str = include_str!("central-identity.sql");
 
 #[derive(Deserialize)]
@@ -85,7 +89,7 @@ impl Config {
         let config: Self = toml_edit::de::from_str(&text).map_err(|_| invalid())?;
         let mut names = BTreeSet::new();
         let mut identities = BTreeSet::new();
-        if !config.tls
+        if (!config.tls && (config.host.as_str(), config.port) != TAILNET_SQL)
             || config.port == 0
             || !config.bd.is_absolute()
             || !config.bd.is_file()
@@ -112,6 +116,10 @@ impl Config {
             return Err(invalid());
         }
         Ok(config)
+    }
+
+    pub fn tls(&self) -> bool {
+        self.tls
     }
 
     /// The host pins both the SQL name and the immutable Beads identity.

@@ -543,11 +543,15 @@ precedence; blank values fall through to the file. No endpoint is enabled by def
 | History viewer seed path | `VEGA_HISTORY_VIEWER_KEY` | `history.viewer-key` | `/secure/viewer.nk` |
 | Janitor embeddings | `VEGA_JANITOR_EMBED_ENDPOINT` | `janitor-embed.url` | `https://embedding.<tailnet>/v1` |
 
+The two Dolt entries apply to replication. The [staged central client](beads-central.md#staged-client)
+takes an explicit endpoint and TLS setting from `vega/bd-central.toml`. Its built-in
+tailnet name and port restrict where SQL TLS may be disabled. They supply no default.
+
 Before upgrading existing hosts, save their current service addresses in these
 files or retain their environment overrides. Use real deployment addresses in
 local config, not the placeholders above. Keep the files in private dotfiles and
-provision them on every host that uses the service. Existing provisioned beads
-projects retain their recorded remote; `vega bd init` needs the configured remote,
+provision them on every host that uses the service. In replication mode projects
+retain their recorded remote. `vega bd init` needs the configured remote,
 and creating a missing database also needs the SQL endpoint. Without a broker,
 vegad enters local mode only after a completed identity migration; unmigrated or
 failed-cutover hosts remain in identity quiesce. Local mode enables mux's local
