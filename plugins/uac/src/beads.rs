@@ -372,8 +372,8 @@ pub fn set_card(cwd: &Path, id: &str, card: &vega_api::ProjectCardV1) -> bool {
         return false;
     };
     let row = if value.is_array() { &value[0] } else { &value };
-    serde_json::from_value::<vega_api::ProjectCardV1>(row["metadata"]["vega_card"].clone())
-        .is_ok_and(|stored| stored == *card)
+    vega_api::ProjectCardV1::from_metadata(&row["metadata"]["vega_card"])
+        .is_some_and(|stored| stored == *card)
 }
 
 /// `<hash> <subject>` of the default branch's commits since `unix`, newest

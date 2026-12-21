@@ -26,7 +26,8 @@ elif a[0]=='show': print(json.dumps([v]))
 elif a[0]=='update':
  assert a[2]=='--set-metadata' and a[3].startswith('vega_card=')
  if not os.environ.get('DROP_CARD_WRITE'):
-  v['metadata']['vega_card']=json.loads(a[3].split('=',1)[1])
+  # Real bd keeps metadata values as JSON strings.
+  v['metadata']['vega_card']=a[3].split('=',1)[1]
   p.write_text(json.dumps(v))
 else: sys.exit(2)
 "#,
@@ -72,6 +73,8 @@ else: sys.exit(2)
         .unwrap()
         .remove("vega_card")
         .unwrap();
+    let card: Value =
+        serde_json::from_str(card.as_str().expect("bd stores a JSON string")).unwrap();
     assert_eq!(stored, before);
     assert_eq!(card["eli5"], "Two fixes ready");
     assert!(card["edited_at"].as_str().unwrap().ends_with('Z'));

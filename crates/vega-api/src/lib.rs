@@ -139,9 +139,38 @@ pub struct ProjectCardV1 {
     pub edited_at: String,
 }
 
+impl ProjectCardV1 {
+    /// Parse `metadata.vega_card`. bd stores metadata values as JSON strings;
+    /// an inline object is accepted too. Only schema 1 is valid.
+    pub fn from_metadata(value: &Value) -> Option<Self> {
+        let card: Self = match value.as_str() {
+            Some(text) => serde_json::from_str(text).ok()?,
+            None => serde_json::from_value(value.clone()).ok()?,
+        };
+        (card.schema == 1).then_some(card)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_card_reads_bd_string_and_inline_object() {
+        let card = serde_json::json!({"schema":1,"eli5":"e","tldr":"t","evidence":"v",
+            "next_decision":"n","editor":"ganymede/t1","edited_at":"2026-12-21T00:00:00Z"});
+        let stored = Value::String(card.to_string());
+        let parsed = ProjectCardV1::from_metadata(&stored).unwrap();
+        assert_eq!(Some(parsed), ProjectCardV1::from_metadata(&card));
+        let mut old = card.clone();
+        old["schema"] = 2.into();
+        assert_eq!(ProjectCardV1::from_metadata(&old), None);
+        assert_eq!(
+            ProjectCardV1::from_metadata(&Value::String("{".into())),
+            None
+        );
+        assert_eq!(ProjectCardV1::from_metadata(&Value::Null), None);
+    }
 
     #[test]
     fn hello_accepts_old_and_additive_identity_fields() {
