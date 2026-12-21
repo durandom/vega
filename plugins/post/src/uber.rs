@@ -337,6 +337,12 @@ fn resume(
         };
         return refuse("bd_failed", &why);
     }
+    crate::steering::dispatch::signal(vega_herdr::steering::Signal::now(
+        &a.ask.project,
+        vega_herdr::steering::Kind::DecisionAnswered,
+        &a.ask.bead,
+        &format!("uber:{}", p.id),
+    ));
     save(out, &Pending::owed(p.seq, p.mail.clone(), p.reply.clone())).map_err(|e| e.to_string())?;
     Ok(Outcome {
         reply: p.reply.map(|(_, _, b)| b),

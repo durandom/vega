@@ -1379,7 +1379,7 @@ fn answer(
         ));
     }
     let cwd = env::current_dir().unwrap_or_default();
-    let (title, open) = beads::show(&cwd, id).ok_or_else(|| {
+    let (title, open, decision) = beads::show_with_decision(&cwd, id).ok_or_else(|| {
         Failure::new(
             "unknown_bead",
             format!("no bead {id} in this repo"),
@@ -1392,6 +1392,24 @@ fn answer(
             format!("bd did not add the comment to {id}"),
             &format!("check `bd comments {id}`"),
         ));
+    }
+    let signal = (decision && open).then(|| {
+        vega_herdr::steering::Signal::now(
+            key,
+            vega_herdr::steering::Kind::DecisionAnswered,
+            id,
+            &format!(
+                "answer:{id}:{}:{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ),
+        )
+    });
+    if let Some(signal) = &signal {
+        let _ = vega_herdr::steering::enqueue(signal);
     }
     println!(
         "answered: {id} (comment by Slayer){}",
@@ -1426,6 +1444,10 @@ fn answer(
     }
     args.extend([pane.as_str(), mail.as_str()]);
     let sent = std::process::Command::new("vega")
+        .env(
+            vega_herdr::steering::ENV,
+            serde_json::to_string(&signal).unwrap_or_default(),
+        )
         .args(&args)
         .stdin(std::process::Stdio::null())
         .output()

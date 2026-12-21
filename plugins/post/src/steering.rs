@@ -1,6 +1,8 @@
-//! Manual Work steering and shared projection. No dispatcher is installed.
+//! Manual Work steering and shared projection with a record-only preview worker.
+pub mod dispatch;
 mod intent;
 mod operations;
+mod selection;
 mod store;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -114,17 +116,16 @@ impl operations::Beads for Live<'_> {
     }
 }
 fn owner_config(project: &str) -> Result<(), ApiError> {
-    let file = vega_herdr::platform::config_home()
-        .ok_or_else(|| error("no config directory"))?
-        .join("vega/steering.toml");
-    let text = std::fs::read_to_string(file).map_err(|_| {
-        error("configure this project's owner in vega/steering.toml before steering")
-    })?;
-    let doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| error("invalid steering.toml"))?;
-    configured_owner(&doc, project, &vega_herdr::state::post_host())
+    let cfg = vega_herdr::steering::settings(project)
+        .map_err(|e| error(format!("invalid steering configuration: {e}")))?;
+    if cfg.owner != vega_herdr::state::post_host() {
+        return Err(error(
+            "configure the matching owner in vega/steering.toml before steering",
+        ));
+    }
+    Ok(())
 }
+#[cfg(test)]
 fn configured_owner(
     doc: &toml_edit::DocumentMut,
     project: &str,
@@ -178,7 +179,32 @@ pub fn get(params: &Value) -> Result<Value, ApiError> {
             ));
         }
     }
+    let cfg = vega_herdr::steering::settings(project).unwrap_or_default();
     let policy = owner_config(project);
+    let preview_enabled = cfg.mode == vega_herdr::steering::Mode::Preview && policy.is_ok();
+    value["configured_mode"] = json!(cfg.mode.as_str());
+    value["mode"] = json!(if preview_enabled { "preview" } else { "off" });
+    value["dispatch_reason"] = json!(match cfg.mode {
+        vega_herdr::steering::Mode::Live => "Live dispatch is unavailable; automation remains off",
+        vega_herdr::steering::Mode::Preview if preview_enabled =>
+            "Preview records only; no automatic starts",
+        _ => "Automation is off",
+    });
+    value["dispatch_preview"] = json!(store.latest_scan(project, false)?);
+    value["last_dispatch_success"] = json!(store
+        .latest_scan(project, true)?
+        .map(|s| s["at_ms"].clone()));
+    value["next_check"] = json!(if preview_enabled {
+        Some(dispatch::next_tick(project, crate::now_ms() as i64 / 1000 + 1) * 1000)
+    } else {
+        None
+    });
+    value["dispatch_stale"] = json!(
+        preview_enabled
+            && value["last_dispatch_success"]
+                .as_i64()
+                .is_some_and(|at| crate::now_ms().saturating_sub(at.max(0) as u128) > 600_000)
+    );
     let available = policy.is_ok();
     value["controls_available"] = json!(available);
     if let Err(e) = policy {
@@ -273,9 +299,10 @@ fn project_board(
 ) -> Result<Value, ApiError> {
     let revision = intent::revision(rows, events);
     let tracker = tracker(rows)?;
+    let selected = selection::select(rows, events);
     let tickets: Vec<Value> = rows
         .iter()
-        .map(|r| ticket(r, rows, &revision, events))
+        .map(|r| ticket(r, rows, &revision, events, &selected))
         .collect();
     if let Some(id) = bead {
         return tickets
@@ -312,20 +339,36 @@ fn project_board(
         .filter(|c| c.schema == 1);
     Ok(
         json!({"schema":1,"kind":"BoardV1","project":project,"revision":revision,"mode":"off",
-        "reasons":["Dispatch is not implemented; manual steering only"],"tracker":tracker["id"],"card":card,
+        "reasons":["Live dispatch is unavailable"],"tracker":tracker["id"],"card":card,
         "card_error":if card.is_none() {Some("Project card missing or invalid")} else {None},
-        "last_successful_scan":now,"next_check":null,"decisions":decisions,"ready":ready,"active":active,"held":held}),
+        "last_successful_scan":now,"next_check":null,"decisions":decisions,"ready":ready,"active":active,"held":held,"qualified":selected.qualified}),
     )
 }
-fn ticket(row: &Value, rows: &[Value], revision: &str, events: &[store::Event]) -> Value {
+fn ticket(
+    row: &Value,
+    rows: &[Value],
+    revision: &str,
+    events: &[store::Event],
+    selected: &selection::Selection,
+) -> Value {
     let effective = intent::effective(row, rows, events);
     let blockers = intent::blockers(row, rows);
     let mut reasons = effective.reasons;
-    reasons.push("Dispatch is not implemented".into());
+    reasons.push("Live dispatch is unavailable".into());
     if !blockers.is_empty() {
         reasons.push("Unresolved blockers".into());
     }
     let mut t = row.clone();
+    t["qualified"] = selected
+        .tickets
+        .get(row["id"].as_str().unwrap_or(""))
+        .map(|s| s["eligible"].clone())
+        .unwrap_or(json!(false));
+    t["selection_reasons"] = selected
+        .tickets
+        .get(row["id"].as_str().unwrap_or(""))
+        .map(|s| s["reasons"].clone())
+        .unwrap_or(json!(["Unknown ticket"]));
     t["schema"] = json!(1);
     t["kind"] = json!("TicketV1");
     t["revision"] = json!(revision);

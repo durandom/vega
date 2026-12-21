@@ -1682,3 +1682,58 @@ fn ready_pr_warns_after_five_minutes_and_mails_a_late_success() {
     let mail = &poll::mails(&mut state, &panes)[0].1;
     assert!(mail.contains("green (3 pass, 1 skip)"), "{mail}");
 }
+
+#[test]
+fn steering_observer_records_head_verdict_transitions_without_mail() {
+    let _turn = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_STATE_HOME", tmp.path());
+    let target = Target::branch("github.com", "o/r", "main");
+    store::add_watch(&Watch {
+        target: target.clone(),
+        pane: "steering:github.com/o/r".into(),
+        since: 0,
+    });
+    let mut f = Fake::default();
+    f.set(
+        "repos/o/r/commits/main/status",
+        r#"{"sha":"head1","statuses":[]}"#,
+    );
+    f.set("repos/o/r/commits/head1/status", NO_STATUSES);
+    f.set(
+        "repos/o/r/commits/main/check-runs?per_page=100",
+        &runs(&[("test", "completed", Some("failure"))]),
+    );
+    let first = cycle(0, &|_| true, &mut |_, _, p, e| f.get(p, e));
+    assert!(first.mails.is_empty());
+    assert_eq!(first.changes.len(), 1);
+    assert_eq!(first.changes[0].head.as_deref(), Some("head1"));
+    assert_eq!(first.changes[0].verdict, Verdict::Red);
+    let same = cycle(SETTLED_EVERY, &|_| true, &mut |_, _, p, e| f.get(p, e));
+    assert!(same.mails.is_empty());
+    assert!(same.changes.is_empty());
+    f.set(
+        "repos/o/r/commits/main/status",
+        r#"{"sha":"head2","statuses":[]}"#,
+    );
+    f.set("repos/o/r/commits/head2/status", NO_STATUSES);
+    f.set(
+        "repos/o/r/commits/main/check-runs?per_page=100",
+        &runs(&[("test", "completed", Some("failure"))]),
+    );
+    let changed = cycle(SETTLED_EVERY * 2, &|_| true, &mut |_, _, p, e| f.get(p, e));
+    assert!(changed.mails.is_empty());
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].head.as_deref(), Some("head2"));
+    assert_eq!(
+        store::load_state(&target).unwrap().transition_at,
+        Some(SETTLED_EVERY * 2)
+    );
+    assert_eq!(store::watches().len(), 1);
+    let idle = cycle(4 * 24 * 3600, &|_| true, &mut |_, _, p, e| f.get(p, e));
+    assert!(idle.mails.is_empty());
+    assert!(store::load_state(&target).unwrap().ended.is_none());
+    cycle(4 * 24 * 3600 + 1, &|_| false, &mut |_, _, p, e| f.get(p, e));
+    assert!(store::watches().is_empty());
+    assert!(store::load_state(&target).is_none());
+}

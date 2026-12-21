@@ -4322,3 +4322,16 @@ test('Work ignores an action reply after switching projects',async()=>{
   finish({code:0,stdout:JSON.stringify({kind:'SteeringPreviewV1',id:'old',status:'preview'})});
   await action;assert.equal(h.mod.workPreview,null);
 });
+
+test('Work shows preview-only scan evidence and qualification without advancing card edit time',()=>{
+  const h=load('vega-sidebar');h.setProps({projectConfig:'github.com/durandom/vega',tab:'board'});
+  h.mod.workScanAt=Date.now();
+  h.mod.board={kind:'BoardV1',mode:'preview',dispatch_reason:'Preview records only; no automatic starts',next_check:1800000000000,last_dispatch_success:1799999700000,
+    card:{eli5:'Update',edited_at:'2026-01-01T00:00:00Z'},ready:[{id:'a',qualified:true,selection_reasons:[]}],
+    dispatch_preview:{at_ms:1799999700000,qualified:['a'],would_wake:true,would_start:[],start_status:'unknown until live guards are implemented',triggers:[{kind:'sentinel_done',reference:'worker finished'}]}};
+  const view=h.mod.boardTab({});const text=texts(view);
+  assert(withId(view,'dispatch-preview'));
+  for(const s of ['Qualified: a','Would request review: true','Would start: unknown until live guards are implemented','Queue qualified: yes'])assert(text.includes(s));
+  assert.equal(h.mod.board.card.edited_at,'2026-01-01T00:00:00Z');
+  assert.equal(h.calls.length,0);
+});

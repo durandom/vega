@@ -177,5 +177,15 @@ changed work returns a new preview and requires another click. The journal at
 verifies only the target's steering labels afterward. Unknown or unfinished writes
 block intent and retain the previous Hold. Unexpected label edits persist as
 unknown-actor conflicts, including after the labels revert. Rechecking an action ID reconciles its
-receipt; it does not invent a replacement action. No dispatcher is installed.
-See [Beads steering](../../docs/design/beads-steering.md) for batch and Hold rules.
+receipt; it does not invent a replacement action.
+
+Mode defaults to `off`. Set `mode = "preview"` in the same project table to run
+staggered five-minute checks outside the relay loop. Explicit successful decision
+answers, red-main CI changes and sentinel done/blocked events also request a
+preview scan. Ordinary child mail does not. A silent CI observer emits no extra
+mail. Event IDs and preview scans persist across restart in the local journal;
+Work shows qualification reasons, would-review evidence, next check and last
+successful check. Preview writes no Beads, sends no new mail, claims nothing and
+spawns nobody. `would_start` is empty/unknown until live guards exist; configuring
+`live` currently keeps effective mode off. See [Beads steering](../../docs/design/beads-steering.md)
+for the preview evidence, owner checks, batch and Hold rules.

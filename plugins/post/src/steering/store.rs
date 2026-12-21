@@ -63,7 +63,9 @@ impl Store {
                 project TEXT NOT NULL, bead TEXT NOT NULL, at TEXT NOT NULL,
                 actor TEXT NOT NULL, outcome TEXT NOT NULL, plan TEXT NOT NULL,
                 retired TEXT NOT NULL DEFAULT '[]');
-            CREATE INDEX IF NOT EXISTS steering_project ON steer_event(project,seq);",
+            CREATE INDEX IF NOT EXISTS steering_project ON steer_event(project,seq);
+            CREATE TABLE IF NOT EXISTS preview_signal(project TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(project,id));
+            CREATE TABLE IF NOT EXISTS preview_scan(seq INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT NOT NULL,success INTEGER NOT NULL,record TEXT NOT NULL);",
         )
         .map_err(|_| error("cannot initialize steering database"))?;
         Ok(Self { db, _lock: lock })
@@ -184,5 +186,70 @@ impl Store {
             let _ = self.db.execute_batch("ROLLBACK");
         }
         result
+    }
+    pub fn record_scan(&self, mut scan: super::dispatch::Scan) -> Result<bool, ApiError> {
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| error("preview journal busy"))?;
+        let result = (|| {
+            let mut fresh = vec![];
+            for signal in &scan.triggers {
+                let changed = self
+                    .db
+                    .execute(
+                        "INSERT OR IGNORE INTO preview_signal(project,id) VALUES(?,?)",
+                        params![scan.project, signal.id],
+                    )
+                    .map_err(|_| error("cannot deduplicate preview event"))?;
+                if changed != 0 {
+                    fresh.push(signal.clone());
+                }
+            }
+            if fresh.is_empty() {
+                return Ok(false);
+            }
+            scan.triggers = fresh;
+            scan.would_wake = !scan.qualified.is_empty()
+                || scan
+                    .triggers
+                    .iter()
+                    .any(|e| e.kind != vega_herdr::steering::Kind::Tick);
+            let text =
+                serde_json::to_string(&scan).map_err(|_| error("cannot encode preview scan"))?;
+            self.db
+                .execute(
+                    "INSERT INTO preview_scan(project,success,record) VALUES(?,?,?)",
+                    params![scan.project, scan.error.is_none(), text],
+                )
+                .map_err(|_| error("cannot record preview scan"))?;
+            Ok(true)
+        })();
+        if result.is_ok() {
+            self.db
+                .execute_batch("COMMIT")
+                .map_err(|_| error("cannot commit preview scan"))?;
+        } else {
+            let _ = self.db.execute_batch("ROLLBACK");
+        }
+        result
+    }
+    pub fn latest_scan(
+        &self,
+        project: &str,
+        success: bool,
+    ) -> Result<Option<serde_json::Value>, ApiError> {
+        use rusqlite::OptionalExtension;
+        let sql = if success {
+            "SELECT record FROM preview_scan WHERE project=? AND success=1 ORDER BY seq DESC LIMIT 1"
+        } else {
+            "SELECT record FROM preview_scan WHERE project=? ORDER BY seq DESC LIMIT 1"
+        };
+        let text: Option<String> = self
+            .db
+            .query_row(sql, [project], |r| r.get(0))
+            .optional()
+            .map_err(|_| error("cannot read preview scan"))?;
+        text.map(|s| serde_json::from_str(&s).map_err(|_| error("invalid preview scan")))
+            .transpose()
     }
 }

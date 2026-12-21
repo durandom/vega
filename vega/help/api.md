@@ -108,7 +108,12 @@ the adapter unavailable. Toast acknowledgements do not acknowledge notify asks.
 
 Work reads: `steering.get {project, bead?}` requires the full project ID on
 its owner host. Returns BoardV1 (card and Decisions/Ready/Active/Held) or TicketV1,
-with revision, mode and reasons. Missing facts are unknown; dispatch remains off.
+with revision, mode and reasons. Missing facts are unknown. The shared selector
+adds qualified IDs and per-ticket qualification reasons. dispatch_preview holds
+the latest scan (triggers, reasons, would_wake, error); would_start is empty with
+unknown start_status until live guards exist. last_dispatch_success and next_check
+are UTC epoch milliseconds or null. dispatch_stale marks a prior successful check
+older than ten minutes in preview, separately from Work's 30-second freshness.
 Reads never update the status cursor, acknowledge mail or wake models.
 Example: vega api call steering.get '{"project":"github.com/durandom/vega"}'
 
@@ -125,7 +130,11 @@ Set [projects."<full project ID>"] owner = "<host>" in
 $XDG_CONFIG_HOME/vega/steering.toml before steering. The owner must match the saved
 local UAC checkout and Beads must be healthy. The private journal is
 $XDG_STATE_HOME/vega/steering.sqlite. Reads may reconcile it and retire observed
-closed batch members; they never write Beads. No dispatcher is installed; mode
-remains off. Epic Go snapshots direct eligible children, including blocked tasks;
+closed batch members; they never write Beads. mode defaults to off. Set mode =
+"preview" in the project table to record staggered five-minute checks and explicit
+decision-answer, red-main CI and sentinel done/blocked events. Preview sends no
+extra mail, writes no Beads, claims nothing and starts nobody. configured_mode
+may be live, but effective mode stays off until live guards exist. Ordinary child
+mail is not a dispatcher event. Epic Go snapshots direct eligible children, including blocked tasks;
 Hold covers later descendants too. See docs/design/beads-steering.md for Clear
 and the accepted close/reopen-between-scans limit.

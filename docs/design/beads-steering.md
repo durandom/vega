@@ -92,7 +92,7 @@ Vega runs on ganymede. Only that vegad dispatches. If the owner is missing or di
 from the [live UAC claim and checkout](../../crates/vega-herdr/src/state.rs), automation is off.
 For relocation switch off, move the closed state file, change the owner and switch on by hand.
 
-For the manual-controls slice, configure the owner explicitly before using Work:
+Configure the owner explicitly before using Work. Mode defaults to `off`:
 
 ```toml
 [projects."github.com/durandom/vega"]
@@ -100,12 +100,14 @@ owner = "ganymede"
 mode = "off"
 ```
 
-Only `SteerEvent` is implemented in this slice; there is no dispatcher and the read
-model reports mode off. Missing owner configuration disables manual controls too.
-Reads can still show the board. The local UAC claim/checkout and registered Beads
-binary are checked on each read/write; the owner is rechecked before a label write.
-One host file lock serializes preview, confirmation and read reconciliation. No
-state or Beads access falls back to another clone.
+The implemented dispatcher accepts `off`, `preview` and `live`; only `preview`
+records scans. `live` is reserved for task 4 and reports effective mode `off` with
+an explicit reason. To begin measuring, set `mode = "preview"` on the owner.
+Missing owner configuration disables manual controls too. Reads can still show
+the board. The local UAC claim/checkout and registered Beads binary are checked on
+each read/write; the owner is rechecked before a label write and after a preview
+scan's Beads read. One host file lock serializes scans, confirmation and read
+reconciliation. No state or Beads access falls back to another clone.
 
 A preview is a durable event with outcome `preview`. Confirm sends its ID; changed
 revision or membership saves a new preview, without writing labels, and needs
@@ -135,7 +137,14 @@ authorize a start. After [central SQL cutover](beads-central.md#staged-client), 
 [client::run](../../plugins/bd/src/client.rs). On errors stop and show the reason.
 Never fall back to another clone.
 
-The owner's vegad keeps three tables in `$XDG_STATE_HOME/vega/steering.sqlite`.
+The owner's vegad keeps `SteerEvent` and preview evidence in
+`$XDG_STATE_HOME/vega/steering.sqlite`. The implemented `preview_signal` table
+uniquely records project/event IDs across restarts; `preview_scan` appends the
+scan time, revision, triggers, qualification reasons and would-wake result,
+including failed reads. Review hints wait durably in `vega/steering-signals`
+beside the database until a scan is recorded. Reads reconcile only the local
+journal. The following request/dispatch tables and live actions are planned for
+task 4:
 
 * `SteerEvent` records action ID, UTC time, project, bead, Slayer via Work, old and new
   labels, revision, child IDs and outcome. Record pending before writing labels and
@@ -152,24 +161,43 @@ The owner's vegad keeps three tables in `$XDG_STATE_HOME/vega/steering.sqlite`.
 
 Start a worker in [Jobs::spawn](../../plugins/post/src/unix.rs) outside the relay loop.
 Stagger five-minute checks by a stable hash of project ID modulo 300 seconds.
-Coalesce missed ticks. No quiet hours. Recheck blocked Go tickets on every scan.
+Coalesce missed ticks into one scan; do not replay every missed interval. No quiet
+hours. Recheck blocked Go tickets on every scan. The worker runs once per second
+outside the relay loop, reading Beads only for a due tick or queued explicit event.
+A slow read coalesces events on the next pass. Work exposes `next_check`, the latest
+preview and the last successful dispatcher check, separately from card edit time
+and the Work view's own last read. A successful dispatcher check older than ten
+minutes is marked stale; before the first success its timestamp is unknown.
 
 Select open, unassigned [ready work](../research/beads-factories.md#beads-supplies-the-queue)
-with effective Go. Skip epics, trackers, decisions, holds, conflicts, unresolved blockers,
-unsettled dispatches and unknown inputs. Check the limits below. Sort by priority, oldest
-first, then ID. Use the same selection and reasons in Work and in both dispatcher modes.
+with effective Go. The implemented pure selector skips epics, trackers, decisions,
+holds, conflicts, unresolved blockers, owned work, and unknown priority or creation
+time. Sort by priority, oldest UTC creation time first, then ID. Work and preview
+use the same selector and per-ticket reasons. Unsettled dispatches and the launch
+limits below are task 4 guards; preview does not predict starts without them.
 
-Review these events immediately. Reuse existing mail for the wake and deduplicate by
-event ID. Create or update one review request even if there is no free lane.
+Review these explicit events immediately, without waiting for the next tick.
+Deduplicate by event ID across restart. In preview this records evidence only;
+existing mail already wakes the UAC and gets no second wake.
 
-* An answered decision via [UAC answer](../../plugins/uac/src/main.rs) or [verified Uber answer](../../plugins/post/src/uber.rs).
-* Red CI on main. Maintain a [Watch](../../crates/vega-ci-watch/src/store.rs) and pass head
-  and verdict changes from [poll::Outcome](../../crates/vega-ci-watch/src/poll.rs) to [ci::Event](../../plugins/post/src/ci.rs).
-* Sentinel [done or blocked mail](../../plugins/post/src/client_common.rs). Keep [one wake per report](vegad.md#supervision-from-orca-orchestration).
+* An open `slayer-decision` answered successfully via [UAC answer](../../plugins/uac/src/main.rs)
+  or [verified Uber answer](../../plugins/post/src/uber.rs). The local answer queues
+  a hint; remote answers piggyback a typed hint on their existing mail.
+* Red CI on main. A silent `steering:<project>` [Watch](../../crates/vega-ci-watch/src/store.rs)
+  follows head/verdict changes from [poll::Outcome](../../crates/vega-ci-watch/src/poll.rs)
+  through [ci::Event](../../plugins/post/src/ci.rs). It sends no agent mail and remains
+  watched beyond the ordinary idle cutoff while preview is enabled. Head and
+  transition time identify an event; cached red state is recovered after restart.
+* A validated sentinel done report, with any outcome, or explicit blocked status
+  from the local waiting ledger or fresh registry lineage. Ordinary child mail is
+  not a dispatcher event. Keep [one wake per report](vegad.md#supervision-from-orca-orchestration).
 
-**Preview** records only what would qualify, wake or start and why. It sends no mail,
-changes no beads, claims nothing and starts nobody. Existing mail and explicit Slayer
-actions continue. Real Holds still apply.
+**Preview** records what qualifies and why, plus whether an immediate review event
+or a nonempty qualified queue would request review. `would_start` remains empty
+and `start_status` unknown until task 4's live guards exist. Failed reads record an
+error and unknown queue evidence. Preview sends no mail, changes no beads, claims
+nothing and starts nobody. Existing mail and explicit Slayer actions continue.
+Real Holds still apply.
 
 **Live** saves a request before mailing the UAC its sequence. Coalesce changes on that
 sequence and bump the revision. Require `vega uac dispatch ack` from the current UAC

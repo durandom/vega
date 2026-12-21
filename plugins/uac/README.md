@@ -33,7 +33,10 @@ local registrations only for Beads. Replication remains the default.
 `vega uac unpark <pane>`; new work from the parent also clears a hold.
 
 Done reports arrive by mail without a duplicate attention wake. Silent gate/CI
-waits, parked children and closed hc terminals remain quiet. Spawn briefs request
+waits, parked children and closed hc terminals remain quiet. With dispatcher
+preview enabled on the owner, a successful answer to an open slayer-decision
+also records a review hint, piggybacked on the existing mail for remote answers;
+it does not send an extra wake. Spawn briefs request
 only done, blocked, or requested CI verdict mail, without acknowledgement or progress.
 
 On the receiving vegad host, `vega uac grant puck:t15 proteus:t3 --expires 2h`

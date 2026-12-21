@@ -37,7 +37,8 @@ const PINNED_ENV: [&str; 4] = [
 ];
 /// Env of the starting terminal that vegad must not inherit.
 fn terminal_env(key: &str) -> bool {
-    key.starts_with("VEGA_PLUGIN_")
+    key == vega_herdr::steering::ENV
+        || key.starts_with("VEGA_PLUGIN_")
         || key == "VEGA_INTERNAL_PLUGIN_STACK"
         || key.starts_with("HC_")
         || key.starts_with("REX_")

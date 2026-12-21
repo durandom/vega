@@ -336,6 +336,66 @@ fi
         assert!(!remote_park.exists());
         call(&["ask", "status?"]);
         assert!(call(&["answer", "decision-1", "yes"]).contains("you (no mail)"));
+        let queue = root.join("state/vega/steering-signals");
+        fs::create_dir_all(root.join("config/vega")).unwrap();
+        fs::write(
+            root.join("config/vega/steering.toml"),
+            "[projects.\"github.com/example/project\"]\nowner='fixture'\nmode='preview'\n",
+        )
+        .unwrap();
+        // Ordinary bead comments are not decision events, even in preview.
+        call(&["answer", "decision-1", "ordinary"]);
+        assert!(!queue.exists());
+        script(
+            &bin,
+            "bd",
+            r#"case "$1" in
+ show) echo '[{"id":"decision-1","status":"open","labels":["slayer-decision"]}]' ;;
+ *) echo '[]' ;;
+esac"#,
+        );
+        assert!(call(&["answer", "decision-1", "approved"]).contains("you (no mail)"));
+        let files: Vec<_> = fs::read_dir(&queue).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let event: vega_herdr::steering::Signal =
+            serde_json::from_slice(&fs::read(files[0].as_ref().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(event.kind, vega_herdr::steering::Kind::DecisionAnswered);
+        assert_eq!(event.project, "github.com/example/project");
+        script(&bin, "bd", "exit 1");
+        assert!(!invoke(&["answer", "decision-1", "failed read"])
+            .status
+            .success());
+        script(
+            &bin,
+            "bd",
+            r#"case "$1" in
+ show) echo '[{"id":"decision-1","status":"open","labels":["slayer-decision"]}]' ;;
+ *) exit 1 ;;
+esac"#,
+        );
+        assert!(!invoke(&["answer", "decision-1", "failed comment"])
+            .status
+            .success());
+        script(
+            &bin,
+            "bd",
+            r#"case "$1" in
+ show) echo '[{"id":"decision-1","status":"closed","labels":["slayer-decision"]}]' ;;
+ *) echo '[]' ;;
+esac"#,
+        );
+        call(&["answer", "decision-1", "already closed"]);
+        assert_eq!(fs::read_dir(&queue).unwrap().count(), 1);
+        script(
+            &bin,
+            "bd",
+            r#"printf '%s\n' "$*" >> "$HOME/bd-calls"
+case "$1" in
+ show) echo '[{"id":"decision-1","title":"Decision","status":"open"}]' ;;
+ create) echo '{"id":"tracker-1"}' ;;
+ *) echo '[]' ;;
+esac"#,
+        );
         assert!(fs::read_to_string(root.join("mail"))
             .unwrap()
             .contains("post ask"));

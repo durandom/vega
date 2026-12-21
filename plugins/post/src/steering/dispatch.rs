@@ -1,0 +1,526 @@
+//! Read-only preview worker. Its dependency is a read closure, never a writer/spawner.
+use super::{error, intent, operations, selection, store::Store, Live};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
+use vega_api::ApiError;
+use vega_herdr::steering::{self, Kind, Mode, Signal};
+
+pub const PERIOD: i64 = 300;
+pub fn offset(project: &str) -> i64 {
+    let hash = Sha256::digest(project.as_bytes());
+    let mut b = [0; 8];
+    b.copy_from_slice(&hash[..8]);
+    (u64::from_be_bytes(b) % PERIOD as u64) as i64
+}
+pub fn next_tick(project: &str, now: i64) -> i64 {
+    let at = (now - offset(project)).div_euclid(PERIOD) * PERIOD + offset(project);
+    if at < now {
+        at + PERIOD
+    } else {
+        at
+    }
+}
+#[derive(Default)]
+pub struct Schedule {
+    next: BTreeMap<String, i64>,
+}
+impl Schedule {
+    pub fn due(&mut self, project: &str, now: i64) -> bool {
+        let at = self
+            .next
+            .entry(project.into())
+            .or_insert_with(|| next_tick(project, now));
+        if now < *at {
+            return false;
+        }
+        *at = next_tick(project, now.saturating_add(1));
+        true
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scan {
+    pub schema: u32,
+    pub project: String,
+    pub at_ms: i64,
+    pub revision: String,
+    pub mode: String,
+    pub qualified: Vec<String>,
+    pub reasons: BTreeMap<String, Value>,
+    pub triggers: Vec<Signal>,
+    pub would_wake: bool,
+    pub would_start: Vec<String>,
+    pub start_status: String,
+    pub next_check: i64,
+    pub error: Option<String>,
+}
+/// This boundary has no Beads write, mail, claim or spawn capability.
+pub fn record(
+    mode: Mode,
+    store: &Store,
+    project: &str,
+    triggers: Vec<Signal>,
+    now: i64,
+    read: &mut dyn FnMut() -> Result<Vec<Value>, ApiError>,
+) -> Result<bool, ApiError> {
+    if mode != Mode::Preview {
+        return Ok(false);
+    }
+    let result = read();
+    let mut scan = Scan {
+        schema: 1,
+        project: project.into(),
+        at_ms: now * 1000,
+        revision: String::new(),
+        mode: "preview".into(),
+        qualified: vec![],
+        reasons: BTreeMap::new(),
+        triggers,
+        would_wake: false,
+        would_start: vec![],
+        start_status: "unknown until live guards are implemented".into(),
+        next_check: next_tick(project, now + 1) * 1000,
+        error: None,
+    };
+    match result {
+        Ok(rows) => {
+            let events = operations::reconcile(store, &rows, project)?;
+            let selection = selection::select(&rows, &events);
+            scan.revision = intent::revision(&rows, &events);
+            scan.qualified = selection.qualified;
+            scan.reasons = selection
+                .tickets
+                .into_iter()
+                .filter(|(id, _)| {
+                    rows.iter()
+                        .any(|r| r["id"] == id.as_str() && super::open(r))
+                })
+                .collect();
+        }
+        Err(e) => scan.error = Some(e.message),
+    }
+    store.record_scan(scan)
+}
+pub fn enabled(project: &str) -> bool {
+    steering::settings(project).is_ok_and(|s| {
+        s.owner == vega_herdr::state::post_host()
+            && s.mode == Mode::Preview
+            && super::local_owner(project).is_ok()
+    })
+}
+static SIGNALS: std::sync::OnceLock<std::sync::mpsc::Sender<Signal>> = std::sync::OnceLock::new();
+/// Relay callbacks only enqueue; filesystem, Git and Beads IO stay on the worker.
+pub fn signal(event: Signal) {
+    if let Some(tx) = SIGNALS.get() {
+        let _ = tx.send(event);
+    }
+}
+
+fn tick(project: &str, now: i64) -> Signal {
+    Signal::now(
+        project,
+        Kind::Tick,
+        "five-minute check",
+        &format!("tick:{}", (now - offset(project)).div_euclid(PERIOD)),
+    )
+}
+fn queued() -> Vec<(PathBuf, Signal)> {
+    let Ok(root) = steering::queue_dir() else {
+        return vec![];
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|s| s == "json"))
+        .filter_map(|e| {
+            fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Signal>(&b).ok())
+                .filter(Signal::valid)
+                .map(|s| (e.path(), s))
+        })
+        .collect()
+}
+pub fn spawn() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if SIGNALS.set(tx).is_err() {
+        return;
+    }
+    let worker = std::thread::Builder::new()
+        .name("vega-steering-preview".into())
+        .spawn(move || {
+            let mut schedule = Schedule::default();
+            let mut last_error = String::new();
+            loop {
+                let now = vega_ci_watch::unix_now();
+                let result = (|| -> Result<(), ApiError> {
+                    for event in rx.try_iter() {
+                        steering::enqueue(&event)
+                            .map_err(|e| error(format!("cannot record review hint: {e}")))?;
+                    }
+                    let projects = steering::projects()
+                        .map_err(|e| error(format!("steering configuration: {e}")))?;
+                    let queued = queued();
+                    for (project, cfg) in projects {
+                        if cfg.owner != vega_herdr::state::post_host()
+                            || cfg.mode != Mode::Preview
+                            || super::local_owner(&project).is_err()
+                        {
+                            continue;
+                        }
+                        maintain_watch(&project);
+                        let pending: Vec<_> = queued
+                            .iter()
+                            .filter(|(_, e)| e.project == project)
+                            .collect();
+                        let mut triggers: Vec<_> =
+                            pending.iter().map(|(_, e)| (*e).clone()).collect();
+                        if schedule.due(&project, now) {
+                            let event = tick(&project, now);
+                            steering::enqueue(&event)
+                                .map_err(|e| error(format!("cannot record tick: {e}")))?;
+                            triggers.push(event);
+                        }
+                        if triggers.is_empty() {
+                            continue;
+                        }
+                        // A changed/off owner is checked again after the potentially slow read.
+                        let store = super::state_store()?;
+                        use super::operations::Beads;
+                        let mut live = Live(&project);
+                        let rows = live.read();
+                        if !enabled(&project) {
+                            continue;
+                        }
+                        let mut once = Some(rows);
+                        record(
+                            Mode::Preview,
+                            &store,
+                            &project,
+                            triggers.clone(),
+                            now,
+                            &mut || {
+                                once.take()
+                                    .unwrap_or_else(|| Err(error("scan already read")))
+                            },
+                        )?;
+                        // Include this pass's tick too, so it cannot cause a second read.
+                        for event in &triggers {
+                            steering::acknowledge(event).map_err(|e| {
+                                error(format!("cannot acknowledge review hint: {e}"))
+                            })?;
+                        }
+                    }
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => last_error.clear(),
+                    Err(e) => {
+                        if e.message != last_error {
+                            crate::log(&format!("steering preview: {}", e.message));
+                            last_error = e.message;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    if let Err(e) = worker {
+        crate::log(&format!("steering preview worker unavailable: {e}"));
+    }
+}
+
+fn maintain_watch(project: &str) {
+    let Some((host, repo)) = project.split_once('/') else {
+        return;
+    };
+    let mut target = vega_ci_watch::target::Target::branch(host, repo, "main");
+    if host != vega_ci_watch::target::GITHUB {
+        let known = vega_ci_watch::store::load_forges();
+        let Some(forge) = known.get(host) else {
+            return;
+        };
+        target.forge = *forge;
+    }
+    let pane = format!("steering:{project}");
+    if !vega_ci_watch::store::watches()
+        .iter()
+        .any(|w| w.pane == pane && w.target == target)
+    {
+        let _ = vega_ci_watch::store::add_watch(&vega_ci_watch::store::Watch {
+            target: target.clone(),
+            pane,
+            since: vega_ci_watch::unix_now(),
+        });
+    }
+    if let Some(state) = vega_ci_watch::store::load_state(&target) {
+        ci_change(&vega_ci_watch::poll::Change {
+            target,
+            head: state.head.clone(),
+            verdict: state.summary().verdict,
+            at: state.transition_at.unwrap_or(0),
+        });
+    }
+}
+
+pub fn ci_change(change: &vega_ci_watch::poll::Change) {
+    if change.target.branch.as_deref() != Some("main")
+        || change.verdict != vega_ci_watch::checks::Verdict::Red
+    {
+        return;
+    }
+    let project = format!("{}/{}", change.target.host, change.target.repo);
+    signal(Signal::now(
+        &project,
+        Kind::MainRed,
+        change.head.as_deref().unwrap_or("unknown"),
+        &format!(
+            "ci:{}:{}",
+            change.head.as_deref().unwrap_or("unknown"),
+            change.at
+        ),
+    ));
+}
+pub fn received_answer(to: &str, header: &str) {
+    if let Ok(e) = serde_json::from_str::<Signal>(header) {
+        if e.kind == Kind::DecisionAnswered
+            && vega_herdr::state::project_uac_of(&e.project)
+                .is_some_and(|(pane, host)| host == vega_herdr::state::post_host() && pane == to)
+        {
+            signal(e);
+        }
+    }
+}
+pub fn done_report(to: &str, from: &str, host: &str, sent: &str, outcome: &str, text: &str) {
+    for (project, parent, _) in vega_herdr::state::project_uac_records() {
+        if parent == to {
+            let id = format!(
+                "done:{host}:{from}:{sent}:{:x}",
+                Sha256::digest(text.as_bytes())
+            );
+            signal(Signal::now(
+                &project,
+                Kind::SentinelDone,
+                &format!("{host}/{from}: {outcome}"),
+                &id,
+            ));
+        }
+    }
+}
+pub fn local_blocked(pane: &str, since: i64) {
+    for c in vega_herdr::state::children().into_iter().filter(|c| {
+        c.machine.is_none() && c.pane == pane && c.parent.host == vega_herdr::state::post_host()
+    }) {
+        for (project, parent, _) in vega_herdr::state::project_uac_records() {
+            if parent == c.parent.pane {
+                signal(Signal::now(
+                    &project,
+                    Kind::SentinelBlocked,
+                    pane,
+                    &format!("blocked:{}:{pane}:{since}", vega_herdr::state::post_host()),
+                ));
+            }
+        }
+    }
+}
+pub fn blocked_view(view: &vega_registry::View) {
+    for (host, entry) in view.agents() {
+        if entry["status"] != "blocked" || entry["waiting"]["status"] != "blocked" {
+            continue;
+        }
+        let (Some(project), Some(pane), Some(since)) = (
+            entry["project"].as_str(),
+            entry["pane"].as_str(),
+            entry["waiting"]["since"].as_i64(),
+        ) else {
+            continue;
+        };
+        if vega_herdr::state::project_uac_of(project).is_some_and(|(parent, owner)| {
+            owner == vega_herdr::state::post_host()
+                && entry["lineage"]["host"] == owner
+                && entry["lineage"]["pane"] == parent
+        }) {
+            signal(Signal::now(
+                project,
+                Kind::SentinelBlocked,
+                &format!("{host}/{pane}"),
+                &format!("blocked:{host}:{pane}:{since}"),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn world() -> (Vec<Value>, Vec<super::super::store::Event>) {
+        let mut rows = vec![
+            json!({"id":"tracker","status":"open","issue_type":"epic","labels":["uac-tracker"],"metadata":{"last_status":"cursor"}}),
+            json!({"id":"epic","issue_type":"epic","status":"open","labels":[]}),
+            json!({"id":"a","status":"open","issue_type":"task","priority":1,"created_at":"2026-01-02T00:00:00Z","parent":"epic","labels":[]}),
+            json!({"id":"b","status":"open","issue_type":"task","priority":1,"created_at":"2026-01-01T00:00:00Z","parent":"epic","labels":[]}),
+        ];
+        let store = Store::memory();
+        let plan = intent::prepare("host/project", "epic", intent::Action::Go, &rows, &[]).unwrap();
+        let e = store.preview(plan).unwrap();
+        intent::replace_labels(&mut rows[1], &["steer:go".into()]);
+        store.applied(&e).unwrap();
+        (rows, store.events("host/project").unwrap())
+    }
+    fn seeded(events: &[super::super::store::Event]) -> Store {
+        let store = Store::memory();
+        for e in events {
+            let e = store.preview(e.plan.clone()).unwrap();
+            store.applied(&e).unwrap();
+        }
+        store
+    }
+    #[test]
+    fn staggered_clock_is_stable_and_missed_ticks_coalesce() {
+        let p = "host/project";
+        let start = offset(p) + 1;
+        let mut schedule = Schedule::default();
+        assert_eq!(offset(p), offset(p));
+        assert!((0..PERIOD).contains(&offset(p)));
+        assert_ne!(offset(p), offset("host/other"));
+        assert!(!schedule.due(p, start));
+        let at = next_tick(p, start);
+        assert!(schedule.due(p, at));
+        assert!(!schedule.due(p, at));
+        assert!(schedule.due(p, at + PERIOD * 9 + 2));
+        assert!(!schedule.due(p, at + PERIOD * 9 + 2));
+        assert_eq!(next_tick(p, at + PERIOD * 9 + 3), at + PERIOD * 10);
+    }
+    #[test]
+    fn work_and_preview_share_qualification_and_never_advance_status_cursor() {
+        let (rows, events) = world();
+        let before = rows.clone();
+        let store = seeded(&events);
+        let events = store.events("host/project").unwrap();
+        let work = super::super::project_board("host/project", &rows, None, 1000, &events).unwrap();
+        assert!(record(
+            Mode::Preview,
+            &store,
+            "host/project",
+            vec![tick("host/project", 1000)],
+            1000,
+            &mut || Ok(rows.clone())
+        )
+        .unwrap());
+        let scan = store.latest_scan("host/project", false).unwrap().unwrap();
+        assert_eq!(scan["qualified"], work["qualified"]);
+        assert_eq!(scan["qualified"], json!(["b", "a"]));
+        for ticket in work["ready"].as_array().unwrap() {
+            assert_eq!(
+                scan["reasons"][ticket["id"].as_str().unwrap()]["eligible"],
+                ticket["qualified"]
+            );
+            assert_eq!(
+                scan["reasons"][ticket["id"].as_str().unwrap()]["reasons"],
+                ticket["selection_reasons"]
+            );
+        }
+        assert_eq!(scan["would_start"], json!([]));
+        assert_eq!(scan["would_wake"], true);
+        assert_eq!(rows, before);
+        assert_eq!(rows[0]["metadata"]["last_status"], "cursor");
+    }
+    #[test]
+    fn immediate_events_bypass_tick_and_duplicate_delivery_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preview.sqlite");
+        let project = "host/project";
+        let mut schedule = Schedule::default();
+        let now = offset(project) + 2;
+        assert!(!schedule.due(project, now));
+        for kind in [
+            Kind::DecisionAnswered,
+            Kind::SentinelDone,
+            Kind::SentinelBlocked,
+            Kind::MainRed,
+        ] {
+            let event = Signal::now(project, kind, "explicit review", &format!("{kind:?}"));
+            {
+                let store = Store::open(&file).unwrap();
+                assert!(record(
+                    Mode::Preview,
+                    &store,
+                    project,
+                    vec![event.clone()],
+                    now,
+                    &mut || Ok(vec![])
+                )
+                .unwrap());
+                let scan = store.latest_scan(project, false).unwrap().unwrap();
+                assert_eq!(scan["would_wake"], true);
+                assert_eq!(scan["would_start"], json!([]));
+            }
+            let store = Store::open(&file).unwrap();
+            assert!(!record(
+                Mode::Preview,
+                &store,
+                project,
+                vec![event],
+                now + 1,
+                &mut || Ok(vec![])
+            )
+            .unwrap());
+        }
+    }
+    #[test]
+    fn off_and_live_have_zero_scan_or_record_effects_and_errors_stay_unknown() {
+        let store = Store::memory();
+        for mode in [Mode::Off, Mode::Live] {
+            assert!(!record(
+                mode,
+                &store,
+                "host/project",
+                vec![tick("host/project", 1)],
+                1,
+                &mut || panic!("mode must not read Beads")
+            )
+            .unwrap());
+        }
+        assert!(store.latest_scan("host/project", false).unwrap().is_none());
+        record(
+            Mode::Preview,
+            &store,
+            "host/project",
+            vec![tick("host/project", 1)],
+            1,
+            &mut || Err(error("Beads unavailable")),
+        )
+        .unwrap();
+        let scan = store.latest_scan("host/project", false).unwrap().unwrap();
+        assert_eq!(scan["error"], "Beads unavailable");
+        assert_eq!(scan["qualified"], json!([]));
+        assert_eq!(scan["would_wake"], false);
+        assert!(store.latest_scan("host/project", true).unwrap().is_none());
+    }
+    #[test]
+    fn qualification_excludes_owned_blocked_unknown_and_unapproved_late_work() {
+        let (mut rows, events) = world();
+        rows[2]["assignee"] = json!("worker");
+        rows[3]["dependencies"] = json!([{"type":"blocks","depends_on_id":"missing"}]);
+        rows.push(json!({"id":"late","status":"open","issue_type":"task","parent":"epic","priority":0,"created_at":"2026-01-01T00:00:00Z"}));
+        let result = selection::select(&rows, &events);
+        assert!(result.qualified.is_empty());
+        assert!(result.tickets["a"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "Already owned"));
+        assert!(result.tickets["b"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "Unresolved blockers"));
+        rows[2]["assignee"] = json!("");
+        rows[2]["priority"] = Value::Null;
+        assert!(selection::select(&rows, &events).qualified.is_empty());
+    }
+}

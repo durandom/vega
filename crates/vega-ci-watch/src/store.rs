@@ -150,6 +150,9 @@ pub fn waiting(now: i64) -> BTreeMap<String, Vec<String>> {
 /// vegad's cache of one target.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
+    /// Head/verdict transition identity for silent preview observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_at: Option<i64>,
     pub target: Option<Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) issue: Option<crate::poll::issue::Issue>,

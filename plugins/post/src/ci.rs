@@ -31,7 +31,8 @@ pub struct LiveState {
 
 impl LiveState {
     pub fn snapshot(&mut self, panes: impl Iterator<Item = String>) {
-        self.panes.retain(|p| !crate::terminals::is_local_terminal(p));
+        self.panes
+            .retain(|p| !crate::terminals::is_local_terminal(p));
         self.panes.extend(panes);
         self.hc = true;
     }
@@ -55,6 +56,9 @@ fn keep_watch(
     inventory: &OnceCell<Option<HashSet<String>>>,
     read: impl FnOnce() -> Option<HashSet<String>>,
 ) -> bool {
+    if let Some(project) = pane.strip_prefix("steering:") {
+        return crate::steering::dispatch::enabled(project);
+    }
     if !crate::terminals::is_terminal(pane) {
         return false;
     }
@@ -80,6 +84,7 @@ fn local_live() -> Option<HashSet<String>> {
 
 /// (pane, text) mails and log lines for the relay loop.
 pub enum Event {
+    Change(poll::Change),
     Mail(String, String),
     Log(String),
 }
@@ -99,6 +104,11 @@ pub fn spawn(tx: UnboundedSender<Event>, live: Live) {
             Ok(r)
         };
         let out = poll::cycle(now, &alive, &mut fetch);
+        for change in out.changes {
+            if tx.send(Event::Change(change)).is_err() {
+                return;
+            }
+        }
         for l in out.log {
             if tx.send(Event::Log(l)).is_err() {
                 return;
@@ -134,14 +144,20 @@ mod tests {
         live.lock().unwrap().snapshot(["t1".into()].into_iter());
         let inventory = OnceCell::new();
         for pane in ["t1", "hc:rhea/t34"] {
-            assert!(keep_watch(&live, pane, &inventory, || panic!("unexpected list")));
+            assert!(keep_watch(&live, pane, &inventory, || panic!(
+                "unexpected list"
+            )));
         }
-        assert!(!keep_watch(&live, "w1:p1", &inventory, || panic!("obsolete id")));
+        assert!(!keep_watch(&live, "w1:p1", &inventory, || panic!(
+            "obsolete id"
+        )));
         assert!(keep_watch(&live, "hc:t34", &inventory, || {
             assert!(live.try_lock().is_ok());
             Some(HashSet::from(["t34".into()]))
         }));
-        assert!(!keep_watch(&live, "t2", &inventory, || panic!("second list")));
+        assert!(!keep_watch(&live, "t2", &inventory, || panic!(
+            "second list"
+        )));
         assert!(keep_watch(&live, "t2", &OnceCell::new(), || None));
     }
 

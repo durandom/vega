@@ -839,8 +839,16 @@ pub fn paused(rate: Option<&Rate>, now: i64) -> bool {
     rate.is_some_and(|r| r.reset > now && r.remaining < STOP_BELOW)
 }
 
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub target: Target,
+    pub head: Option<String>,
+    pub verdict: Verdict,
+    pub at: i64,
+}
 #[derive(Debug, Default)]
 pub struct Outcome {
+    pub changes: Vec<Change>,
     /// (pane, text) to mail.
     pub mails: Vec<(String, String)>,
     /// Lines for vegad's log.
@@ -928,10 +936,20 @@ pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcom
         let rate = t.forge.is_github().then(store::load_rate).flatten();
         if s.ended.is_none() && now >= s.next && !paused(rate.as_ref(), now) {
             let was = s.summary().verdict;
+            let old_head = s.head.clone();
             match poll(&mut s, now, &mut fetch_once) {
                 Ok(changed) => {
                     s.error = None;
                     let verdict = s.summary().verdict;
+                    if old_head != s.head || was != verdict {
+                        s.transition_at = Some(now);
+                        out.changes.push(Change {
+                            target: t.clone(),
+                            head: s.head.clone(),
+                            verdict,
+                            at: now,
+                        });
+                    }
                     let rate = t.forge.is_github().then(store::load_rate).flatten();
                     s.next = next_poll(verdict, rate.as_ref(), now);
                     if changed && verdict != was {
@@ -957,11 +975,15 @@ pub fn cycle(now: i64, live: &dyn Fn(&str) -> bool, fetch: &mut Fetch) -> Outcom
                 }
             }
         }
-        if s.ended.is_none() && now - s.changed > IDLE_END {
+        if s.ended.is_none()
+            && now - s.changed > IDLE_END
+            && !watchers.iter().any(|(p, _)| p.starts_with("steering:"))
+        {
             s.ended = Some("no change for 3 days".into());
         }
         let panes: Vec<_> = watchers
             .iter()
+            .filter(|(pane, _)| !pane.starts_with("steering:"))
             .filter_map(|(pane, _)| {
                 if s.pr_state.is_some() && s.issue.is_none() && forced_issue.contains(pane) {
                     store::remove_watch(t, pane);
