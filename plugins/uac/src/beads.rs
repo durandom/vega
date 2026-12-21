@@ -340,6 +340,36 @@ pub fn set_tracker_since(cwd: &Path, id: &str, rfc3339: &str) -> bool {
     .is_some()
 }
 
+/// Publish only this metadata key and verify the stored document.
+pub fn set_card(cwd: &Path, id: &str, card: &vega_api::ProjectCardV1) -> bool {
+    let Ok(value) = serde_json::to_string(card) else {
+        return false;
+    };
+    if run(
+        cwd,
+        "bd",
+        &[
+            "update",
+            id,
+            "--set-metadata",
+            &format!("vega_card={value}"),
+        ],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let Some(text) = run(cwd, "bd", &["show", id, "--json"]) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let row = if value.is_array() { &value[0] } else { &value };
+    serde_json::from_value::<vega_api::ProjectCardV1>(row["metadata"]["vega_card"].clone())
+        .is_ok_and(|stored| stored == *card)
+}
+
 /// `<hash> <subject>` of the default branch's commits since `unix`, newest
 /// first (first parent only: one line per landed merge).
 pub fn commits_since(cwd: &Path, unix: i64) -> Option<Vec<String>> {

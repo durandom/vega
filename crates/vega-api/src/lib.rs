@@ -17,6 +17,7 @@ pub const METHODS: &[&str] = &[
     "machines.get",
     "machines.watch",
     "project.overview",
+    "steering.get",
     "notes.list",
     "notes.read",
     "notes.clear",
@@ -122,6 +123,19 @@ mod client;
 pub use client::Client;
 #[cfg(unix)]
 pub mod terminal;
+
+/// UAC-authored text. Scan freshness is deliberately outside this document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCardV1 {
+    pub schema: u32,
+    pub eli5: String,
+    pub tldr: String,
+    pub evidence: String,
+    pub next_decision: String,
+    pub editor: String,
+    pub edited_at: String,
+}
 
 #[cfg(test)]
 mod tests {

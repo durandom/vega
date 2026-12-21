@@ -145,6 +145,13 @@ fn main() -> ExitCode {
     match args.as_slice() {
         [] => run(Mode::View),
         [a] if a == "status" => run(Mode::Status),
+        [a, b] if a == "card" && b == "set" => match card_set() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(f) => {
+                print_failure(&f);
+                ExitCode::from(if f.code == "usage" { 2 } else { 1 })
+            }
+        },
         #[cfg(unix)]
         [a, rest @ ..] if a == "capacity" => done(capacity_alias(rest)),
         [a] if a == "claim" => run(Mode::Claim),
@@ -192,7 +199,7 @@ fn main() -> ExitCode {
         }
         _ => {
             let message = format!(
-                "unknown argument {}; vega uac takes `status`, `ask [--within <d>] \"<question>\"`, `claim`, `release`, `adopt <pane>`, `answer <bead> \"<answer>\"`, `capacity [...]`, `park <pane> --bead <id>`, `hold <pane>`, `unpark <pane>`, `rules` or no argument",
+                "unknown argument {}; vega uac takes `status`, `card set`, `ask [--within <d>] \"<question>\"`, `claim`, `release`, `adopt <pane>`, `answer <bead> \"<answer>\"`, `capacity [...]`, `park <pane> --bead <id>`, `hold <pane>`, `unpark <pane>`, `rules` or no argument",
                 args[0]
             );
             print_failure(&Failure::new("usage", message, "valid usage below"));
@@ -2043,6 +2050,89 @@ fn shorten(s: &str, max: usize) -> String {
     } else {
         format!("{}…", s.chars().take(max - 1).collect::<String>())
     }
+}
+
+/// Publishing is explicit: a claim cannot invent the UAC's project summary.
+fn card_set() -> Result<(), Failure> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        eli5: String,
+        tldr: String,
+        evidence: String,
+        next_decision: String,
+    }
+    let fail = || {
+        Failure::new(
+            "card_failed",
+            "card was not published or verified",
+            "check bd and the one open uac-tracker epic",
+        )
+    };
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|_| fail())?;
+    if bytes.len() > 65536 {
+        return Err(Failure::new(
+            "usage",
+            "maximum input 64 KiB",
+            "vega uac card set < card.json",
+        ));
+    }
+    let input: Input = serde_json::from_slice(&bytes).map_err(|_| {
+        Failure::new(
+            "usage",
+            "expected JSON fields eli5, tldr, evidence, next_decision",
+            "vega uac card set < card.json",
+        )
+    })?;
+    if [
+        &input.eli5,
+        &input.tldr,
+        &input.evidence,
+        &input.next_decision,
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        return Err(Failure::new(
+            "usage",
+            "card fields must be nonempty; maximum input 64 KiB",
+            "vega uac card set < card.json",
+        ));
+    }
+    let cwd = env::current_dir().map_err(|_| fail())?;
+    let found = beads::trackers(&cwd).ok_or_else(fail)?;
+    let [tracker] = found.as_slice() else {
+        return Err(fail());
+    };
+    let editor = format!(
+        "{}/{}",
+        st::post_host(),
+        vega_herdr::mux::current()
+            .ok()
+            .and_then(|m| m.agent_caller().ok().flatten())
+            .map(|id| id.record_address())
+            .unwrap_or_else(|| "unknown".into())
+    );
+    let edited_at = rfc3339(unix_now());
+    let card = vega_api::ProjectCardV1 {
+        schema: 1,
+        eli5: input.eli5,
+        tldr: input.tldr,
+        evidence: input.evidence,
+        next_decision: input.next_decision,
+        editor,
+        edited_at,
+    };
+    if !beads::set_card(&cwd, &tracker.id, &card) {
+        return Err(fail());
+    }
+    println!("card: {} (verified)", tracker.id);
+    Ok(())
 }
 
 #[cfg(test)]

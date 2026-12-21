@@ -408,7 +408,15 @@ project badges no older than 60 seconds. It prefers the clicked machine and uses
 the shared Beads store to identify linked worktrees. A prefix shared by separate
 projects requires clicking from the intended checkout.
 
-The link opens the project's Board in the same window as the footer's Beads
+For the `github.com/durandom/vega` pilot, Board is labelled **Work** while keeping
+its `board` ID. It calls read-only `steering.get` via `vega api call` in the owner
+checkout: BoardV1 pins the tracker card above Decisions/Ready/Active/Held, and
+TicketV1 opens linked IDs, including blocked, closed and epic tickets. Failed reads
+retain the last card, marked stale after 30 seconds; edit age and scan time are
+separate. Decisions open VegaInbox for Answer or Dismiss. Only vega gets Work in
+this slice because the one-lane pilot is scoped to vega; other projects retain Board.
+
+For other projects, the link opens Board in the same window as the footer's Beads
 segment. The Board reads `bd show <id> --readonly --json` in the resolved checkout
 and displays an expanded Linked row with its status, including for closed beads.
 It highlights the matching row if it also appears below. The × beside Linked
@@ -530,7 +538,9 @@ context, the project window holds details and actions.
   `vega` mod directory because Herdr resolves imports within each mod. Remove the toggle
   when [herdr-app #353](https://github.com/herdrdev/herdr-app/issues/353) ships native resizing.
   Tabs: Overview (UAC, needs-you tiles, beads counts, sentinels with beads, CI watches,
-  capacity bars), Board (linked bead and expandable in progress / ready / blocked rows from `bd`),
+  capacity bars), Work for vega (pinned card and Decisions/Ready/Active/Held via
+  `steering.get`), Board for other projects (linked bead and expandable
+  in progress / ready / blocked rows from `bd`),
   Decisions (answer via `vega uac answer`, dismiss via `bd close --reason`), Asks
   (`vega notify list --json --project <id>`, read locally for every project because the list
   comes from the registry; Ack and Resolve run `vega notify ack|resolve <host>=<id>`, which

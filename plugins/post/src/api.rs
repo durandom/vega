@@ -616,6 +616,18 @@ async fn serve(stream: UnixStream, state: &State) {
                         }
                         continue;
                     }
+                    "steering.get" => {
+                        if requests.len() >= 16 {
+                            if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
+                        } else {
+                            requests.spawn(async move {
+                                let result = tokio::task::spawn_blocking(move || crate::steering::get(&request.params)).await
+                                    .unwrap_or_else(|_| Err(ApiError {code:"steering_unavailable".into(),message:"read worker failed".into(),hint:"retry".into()}));
+                                (id, result)
+                            });
+                        }
+                        continue;
+                    }
                     "notes.read" | "notes.clear" => {
                         if requests.len() >= 16 {
                             if !send(&mut io, failure(id, "busy", "too many requests", "retry later")).await { return; }
@@ -785,6 +797,17 @@ mod tests {
         let mut line = String::new();
         io.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn steering_errors_keep_the_connection_usable() {
+        let (_dir, path, _, _server) = fixture();
+        let mut client = vega_api::Client::connect(&path).unwrap();
+        for params in [json!({"project":"missing/steering-fixture"}), json!({"project":"p","bead":""}), json!({"project":"p","unknown":true})] {
+            let error = client.call("steering.get", params).unwrap_err();
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ApiError>().unwrap().code, "steering_unavailable");
+            assert!(client.call("health", json!({})).unwrap().is_object());
+        }
     }
 
     #[test]

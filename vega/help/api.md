@@ -83,6 +83,7 @@ Read model methods:
   attention.get / attention.watch {project?, host?}
   machines.get / machines.watch {}
   project.overview {project}
+  steering.get {project, bead?}  # owner Beads query; read-only Work
   notes.list / notes.watch {project?, host?}
   notes.read / notes.clear {upto?: {<host>: <id>}}
 
@@ -102,3 +103,9 @@ revision; state.rev provides a 5 s heartbeat and an availability deadline.
 Only a toast: true lease offers the projection toast capability; ordinary
 reads/watches do not. Expired/revoked leases and missing acknowledgements make
 the adapter unavailable. Toast acknowledgements do not acknowledge notify asks.
+
+Read-only Work: `steering.get {project, bead?}` requires the full project ID on
+its owner host. Returns BoardV1 (card and Decisions/Ready/Active/Held) or TicketV1,
+with revision, mode and reasons. Missing facts are unknown; dispatch remains off.
+Reads never update the status cursor, acknowledge mail or wake models.
+Example: vega api call steering.get '{"project":"github.com/durandom/vega"}'

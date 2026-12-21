@@ -5,6 +5,14 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
+## 358 · 2026-12-21
+
+- feature: UACs publish project updates with `vega uac card set < card.json`.
+  Vega's Board tab is now Work: a pinned update and read-only Decisions,
+  Ready, Active and Held lists. Read failures keep the last card visible and
+  mark it stale 30 seconds after the last successful scan. Steering controls and automatic
+  dispatch are not enabled.
+
 ## 357 · 2026-12-21
 
 - migration: Triton sentinel launches require builder's default hc core

@@ -125,3 +125,10 @@ a Unix coordinator.
 
 Pre-move inventory: vega uac audit [--repo PATH] (read-only local state).
 See vega uac audit --help for tables and cached-state limitations.
+
+Publish a project update: `vega uac card set < card.json`. JSON fields: `eli5`,
+`tldr`, `evidence`, `next_decision` (nonempty strings, at most 64 KiB total).
+The command stamps editor and UTC edit time, writes only metadata.vega_card on
+one open uac-tracker epic and verifies it by reading back. Publish on first claim
+and after a material landing, failure, blocker, decision or handover. Reads and
+publishing leave the status cursor unchanged.
