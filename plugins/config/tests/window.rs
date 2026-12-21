@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Full CLI exercise, with every hc/app call handled by fakes in a private HOME.
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
@@ -29,6 +30,9 @@ if pathlib.Path(sys.argv[0]).name == 'hc':
     method, p = req['method'], req['params']
     if method == 'terminal.list':
         result = {'terminals':terms,'hidden_finished':0}
+    elif method == 'machine.list':
+        result = {'machines':[dict(name=h, target=h, host=h, id='core-'+h, version='0.1.23', state='connected')
+                              for h in ('proteus','ganymede','io')]}
     elif method == 'machine.exec':
         assert p['on'] == 'io' and p['timeout'] == 10
         assert p['argv'] == ['sh','-lc','command -v -- "$1" >/dev/null','vega-window','btop']
