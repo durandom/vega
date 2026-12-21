@@ -220,15 +220,21 @@ pub fn invocation(kind: &str, session: Option<&str>) -> Result<String, Failure> 
 pub fn command_line(r: &SpawnRecord, session: &str) -> Result<String, Failure> {
     #[cfg(unix)]
     if crate::builder::recovery(r, Some(session))? {
-        return command_line_with(r, session, None);
+        return command_line_with(r, session, None, false);
     }
-    command_line_with(r, session, crate::launch::toolbox_launcher().as_deref())
+    command_line_with(
+        r,
+        session,
+        crate::launch::toolbox_launcher().as_deref(),
+        true,
+    )
 }
 
 fn command_line_with(
     r: &SpawnRecord,
     session: &str,
     launcher: Option<&str>,
+    allow_direnv: bool,
 ) -> Result<String, Failure> {
     let mut argv = if r.argv.is_empty() {
         let mut a = vec![r.kind.clone()];
@@ -243,8 +249,8 @@ fn command_line_with(
         r.argv.clone()
     };
     argv.extend(resume_args(&r.kind, Some(session))?);
-    #[cfg(unix)]
-    if !crate::builder::local(false)? {
+    if allow_direnv {
+        #[cfg(unix)]
         crate::launch::apply_direnv(
             &mut argv,
             crate::launch::direnv_allowed(&r.kind, &r.cwd, launcher),
@@ -843,12 +849,12 @@ mod tests {
         let mut r = record("claude", "t1", Some("s1"));
         r.env = vec!["BEADS_ACTOR=proteus/fix".into(), "BAD-KEY=x".into()];
         assert_eq!(
-            command_line_with(&r, "s1", None).unwrap(),
+            command_line_with(&r, "s1", None, true).unwrap(),
             "cd '/work tree' && BEADS_ACTOR=proteus/fix claude --dangerously-skip-permissions --model m1 --resume s1"
         );
         let r = record("codex", "t1", None);
         assert_eq!(
-            command_line_with(&r, "c1", None).unwrap(),
+            command_line_with(&r, "c1", None, true).unwrap(),
             "cd '/work tree' && codex --no-daemon --dangerously-bypass-approvals-and-sandbox -c check_for_update_on_startup=false --model m1 resume c1"
         );
         let mut r = record("pi", "t1", None);
@@ -859,7 +865,7 @@ mod tests {
             "glm".into(),
         ];
         assert_eq!(
-            command_line_with(&r, "p1", None).unwrap(),
+            command_line_with(&r, "p1", None, true).unwrap(),
             "cd '/work tree' && pi --approve --provider zai --model glm --session p1"
         );
         // A recorded launch argv wins over defaults + extra.
@@ -870,7 +876,7 @@ mod tests {
             "shell_environment_policy.inherit=\"all\"".into(),
         ];
         assert_eq!(
-            command_line_with(&r, "c1", None).unwrap(),
+            command_line_with(&r, "c1", None, true).unwrap(),
             r#"cd '/work tree' && codex -c 'shell_environment_policy.inherit="all"' resume c1"#
         );
     }
@@ -881,11 +887,11 @@ mod tests {
         r.env = vec!["BEADS_ACTOR=proteus/fix".into()];
         r.argv = vec!["claude".into(), "--x".into()];
         assert_eq!(
-            command_line_with(&r, "s1", Some("/h/.local/bin/hc-toolbox-shell")).unwrap(),
+            command_line_with(&r, "s1", Some("/h/.local/bin/hc-toolbox-shell"), true).unwrap(),
             "cd '/work tree' && /h/.local/bin/hc-toolbox-shell env BEADS_ACTOR=proteus/fix claude --x --resume s1"
         );
         assert_eq!(
-            command_line_with(&r, "s1", None).unwrap(),
+            command_line_with(&r, "s1", None, true).unwrap(),
             "cd '/work tree' && BEADS_ACTOR=proteus/fix claude --x --resume s1"
         );
         // The record keeps the harness argv: no launcher in it.

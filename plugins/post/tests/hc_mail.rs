@@ -141,6 +141,7 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", h.join("config"))
             .env("PATH", format!("{}:/usr/bin:/bin", h.join("bin").display()))
             .env("FAKE_PID", std::process::id().to_string())
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", &self.host)
             .env("VEGA_NATS_URL", &self.url)
             .env("VEGA_POST_TEST_SPEEDUP", "20")

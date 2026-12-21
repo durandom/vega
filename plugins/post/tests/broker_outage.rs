@@ -182,6 +182,7 @@ fn a_lost_broker_leaves_the_sidebar_running_and_vegad_reconnects() {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("PATH", &path)
             .env("VEGA_NATS_URL", &url)
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "testhost")
             .env("VEGA_POST_TEST_SPEEDUP", SPEEDUP.to_string())
             // The test hosts every terminal's process, the sender's too.

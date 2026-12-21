@@ -97,6 +97,8 @@ Checked on rhea against hc 0.1.23 machine add/rm and exec help, Codex login
 help and the linked source. [Fake hc](../../plugins/mux/tests/hc_mux.rs) covers
 launch order, alias and identity rejection and retained briefs. A
 [loopback NATS test](../../plugins/post/src/registry_read_test.rs) checks
-parent/self mail and broker denials. Tests that simulate other accounts
-need an isolated hostname on triton. Real SSH, process ownership, live broker
+parent/self mail and broker denials. Debug test harnesses use
+`VEGA_TEST_NATIVE_HOST=fixture` for simulated launches with a separate Post
+identity. Release builds ignore this marker. An explicit builder requirement
+or the triton Post identity still invokes the guard. Real SSH, process ownership, live broker
 permissions, Codex login and end-to-end recovery remain unverified.

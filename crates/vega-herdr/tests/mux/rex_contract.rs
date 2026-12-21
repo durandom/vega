@@ -65,6 +65,7 @@ fn command(path: &Path, case: &str) -> Command {
     .env("HOME", path)
     .env("XDG_CONFIG_HOME", path.join("config"))
     .env("XDG_STATE_HOME", path.join("state"))
+    .env("VEGA_TEST_NATIVE_HOST", "fixture")
     .env("VEGA_POST_HOST", "callisto")
     .env("FAKE_REX_ROOT", path)
     .env("REX_CONTRACT_CASE", case)

@@ -60,6 +60,7 @@ impl Fixture {
             .env("XDG_DATA_HOME", h.join("data"))
             .env("XDG_CACHE_HOME", h.join("cache"))
             .env("XDG_RUNTIME_DIR", h.join("run"))
+            .env("VEGA_TEST_NATIVE_HOST", "fixture")
             .env("VEGA_POST_HOST", "fixture-host")
             .env("HC_TERMINAL_ID", "fixture-terminal")
             .args(args)
