@@ -44,6 +44,7 @@ the current reference. Some describe proposals, research or one-time cutovers; c
 | [project-registry-cutover.md](design/project-registry-cutover.md) | Registry, UAC, post and pins move to project IDs |
 | [project-local-sync-cutover.md](design/project-local-sync-cutover.md) | Per-location bd and git sync state |
 | [project-local-consumers-cutover.md](design/project-local-consumers-cutover.md) | The remaining local consumers of project IDs |
+| [beads-steering.md](design/beads-steering.md) | The vega pilot for a pinned project card, Slayer steering in herdr-app and timed UAC dispatch |
 | [beads-sync.md](design/beads-sync.md) | `vega bd init`; vegad syncs each project's beads over a Dolt remote |
 | [beads-central.md](design/beads-central.md) | Approved design for direct Beads access to triton, pending TLS and sentinel access decisions |
 | [beads-cutover.md](design/beads-cutover.md) | Disposable Dolt rehearsal, manifest checks and rollback runbook |

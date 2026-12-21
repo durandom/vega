@@ -1,0 +1,197 @@
+# Steering vega from Beads
+
+## TLDR
+
+Pin a short project update above the work list in herdr-app. The Slayer marks tasks
+or a reviewed set of epic children Go. Hold stops starts and landing. A running
+sentinel finishes its current step, commits on its branch and waits.
+
+The owning vegad checks every five minutes. It asks the UAC to act only when there
+is work. Run vega in preview for seven days, then enable one lane with an off switch.
+
+**Proposed design, 2026-12-21.** [Pilot decision](vega-bead:vega-kpk7f.2) ·
+[Research](../research/beads-factories.md#staged-proposal-for-the-slayer)
+
+## Work in the sidebar
+
+Extend the [sidebar mod](../../config/herdr-app/mods/vega-sidebar/main.js).
+For vega, show **Work** in the existing Board tab. Keep the `board` ID for deep links.
+Reuse `readBoard`, `boardTab` and `inCheckout`. Refresh on open, after actions and
+every 15 seconds while visible. Ignore late replies for the previous project.
+
+Pin the one open `uac-tracker` epic above the lists, even while the UAC sleeps.
+[UAC claim](../../plugins/uac/src/main.rs) creates a missing tracker and refuses
+duplicates. Show missing or duplicate trackers as errors and suspend dispatch.
+
+Add `vega uac card set`. The UAC publishes on first claim and after a material change
+such as a landing, failure, blocker, decision or handover. Accept JSON on stdin.
+Write only **`metadata.vega_card`** with `update --set-metadata` and verify by reading
+it back. Keep the tracker description, notes and [status cursor](../../plugins/uac/src/beads.rs)
+intact. Neither reading nor publishing calls `vega uac status` or changes `metadata.last_status`.
+
+| Card field | Example |
+| --- | --- |
+| ELI5 | Two fixes are ready. We are testing the queue before it can start anyone. |
+| TLDR | Preview day four. One blocked ticket still needs a test. |
+| Evidence | [Pilot scope](vega-bead:vega-kpk7f) and links to the relevant commits and checks |
+| Next decision | None. The UAC will review the preview on day seven. |
+
+Store those four fields, editor and UTC edit time in `ProjectCardV1`. Show edit age,
+last successful scan and next check separately. On read failure show the error and
+disable controls. After two missed checks mark the last displayed card **stale**.
+A successful scan never advances the edit time.
+
+* **Decisions** shows open `slayer-decision` items. Open [VegaInbox](../../config/herdr-app/mods/vega-inbox/main.js)
+  for Answer or Dismiss.
+* **Ready** shows unowned, unblocked work, including tickets awaiting Go.
+* **Active** shows claims, workers and results awaiting landing.
+* **Held** shows direct and inherited holds, pending checkpoints and conflicts.
+
+Keep blocked tickets and epics accessible by ID and through dependencies. A ticket shows
+priority, status, blockers, owner, branch, head, last action, gate verdict and tested SHA.
+Show effective intent, its source and why the ticket cannot run. Missing facts read **unknown**.
+
+Add read-only `steering.get` to the [vegad socket](../../plugins/post/src/api.rs) and
+[API method list](../../crates/vega-api/src/lib.rs). Pass the full project ID and optional
+bead ID. Return `BoardV1` or `TicketV1` JSON with revision, mode and reasons.
+The mod uses [vega api call](../../vega/src/api.rs) on the owner via `inCheckout`.
+A later TUI can use the same read path. Reads never acknowledge mail or wake a model.
+
+## Go, Hold and Clear
+
+Only the Slayer steers through the mod. Use the same trust as the inbox Answer button.
+The owner trusts the mod's request on its socket. This relies on agents following the
+rule. The socket alone cannot prove who clicked. Add this to [PRIME](../../.beads/PRIME.md#rules)
+when shipping the controls.
+
+> Agents never add, change or remove `steer:*` labels or call `steering.apply`.
+> Ask the Slayer to use Work in herdr-app.
+
+Offer all three controls on tasks and epics. Exclude trackers and decisions.
+`steering.preview` shows the label diff, affected children, exclusions, blockers and
+running workers. On the second click `steering.apply` rechecks the revision and child
+set. If either changed, show a fresh preview. Replace only the target's `steer:*` labels.
+
+| Action | Effect |
+| --- | --- |
+| Go | Set `steer:go`. Allow selection once ready. No approval of prompts, spending exceptions or merges. |
+| Hold | Set `steer:hold`. Cancel pending starts. Veto new work, resumes and landing. Keep the claim. |
+| Clear | Remove steering labels on the target. Leave it for manual triage. Never start or resume it automatically. |
+
+Epic Go records the direct child IDs shown at confirmation, including blocked tasks.
+Exclude closed children, nested epics, trackers and decisions. Never spawn the epic.
+Later children need their own Go. Reopened tasks need fresh Go. Epic Hold covers the
+whole subtree, including later additions. Any Hold wins. Clearing a child opts it out
+of the current batch. Clearing an epic retires its batch or Hold and preserves direct
+child actions. Preview any child Go that would become effective again.
+
+## One owner and one state file
+
+Set the owner by [project ID](project-identity.md) in `$XDG_CONFIG_HOME/vega/steering.toml`.
+Vega runs on ganymede. Only that vegad dispatches. If the owner is missing or differs
+from the [live UAC claim and checkout](../../crates/vega-herdr/src/state.rs), automation is off.
+For relocation switch off, move the closed state file, change the owner and switch on by hand.
+
+Read and write Beads only in the owner's clone. With [replication](beads-sync.md),
+use the [registered binary](../../crates/vega-bd-sync/src/bd.rs) and check
+[sync health](../../crates/vega-bd-sync/src/store.rs). A claim on another copy cannot
+authorize a start. After [central SQL cutover](beads-central.md#staged-client), the same
+[command helper](../../crates/vega-herdr/src/service_config.rs) routes through
+[client::run](../../plugins/bd/src/client.rs). On errors stop and show the reason.
+Never fall back to another clone.
+
+The owner's vegad keeps three tables in `$XDG_STATE_HOME/vega/steering.sqlite`.
+
+* `SteerEvent` records action ID, UTC time, project, bead, Slayer via Work, old and new
+  labels, revision, child IDs and outcome. Record pending before writing labels and
+  verify before marking applied. On timeout reconcile by ID. A `steer:*` label without
+  a matching event is a conflict. So are both labels, unknown labels in that namespace
+  and missing expected labels. Show conflicts and block dispatch and landing on pending
+  or conflicting writes. Keep the last Hold until resolved.
+* `Request` stores sequence, revision, candidates, reasons, timestamps and ack. Allow one pending
+  request per project. Increase the sequence for each new request across restarts.
+* `Dispatch` stores ID, project, bead, start time, phase, pane, branch and result.
+  Allow at most one unsettled dispatch per bead. Count starts from these rows.
+
+## When vegad acts
+
+Start a worker in [Jobs::spawn](../../plugins/post/src/unix.rs) outside the relay loop.
+Stagger five-minute checks by a stable hash of project ID modulo 300 seconds.
+Coalesce missed ticks. No quiet hours. Recheck blocked Go tickets on every scan.
+
+Select open, unassigned [ready work](../research/beads-factories.md#beads-supplies-the-queue)
+with effective Go. Skip epics, trackers, decisions, holds, conflicts, unresolved blockers,
+unsettled dispatches and unknown inputs. Check the limits below. Sort by priority, oldest
+first, then ID. Use the same selection and reasons in Work and in both dispatcher modes.
+
+Review these events immediately. Reuse existing mail for the wake and deduplicate by
+event ID. Create or update one review request even if there is no free lane.
+
+* An answered decision via [UAC answer](../../plugins/uac/src/main.rs) or [verified Uber answer](../../plugins/post/src/uber.rs).
+* Red CI on main. Maintain a [Watch](../../crates/vega-ci-watch/src/store.rs) and pass head
+  and verdict changes from [poll::Outcome](../../crates/vega-ci-watch/src/poll.rs) to [ci::Event](../../plugins/post/src/ci.rs).
+* Sentinel [done or blocked mail](../../plugins/post/src/client_common.rs). Keep [one wake per report](vegad.md#supervision-from-orca-orchestration).
+
+**Preview** records only what would qualify, wake or start and why. It sends no mail,
+changes no beads, claims nothing and starts nobody. Existing mail and explicit Slayer
+actions continue. Real Holds still apply.
+
+**Live** saves a request before mailing the UAC its sequence. Coalesce changes on that
+sequence and bump the revision. Require `vega uac dispatch ack` from the current UAC
+with sequence, revision and action or refusal reason. Ignore duplicate acks and reject
+stale ones. Inbox reads do not count. Withdraw empty requests without another wake.
+After five minutes check [delivery](../../plugins/post/src/delivery.rs). Retry confirmed
+failures after 5, 10 and 20 minutes on the same sequence. Flag missing ack after two ticks.
+Never start a replacement on uncertain delivery.
+
+The UAC rereads the ticket and checks Hold before claiming that ID with `--claim`.
+It renews the lease and writes notes for workers without bd. Reserve the slot and
+daily count in one transaction before [mux spawn](../../plugins/mux/src/hc_spawn.rs). Carry the
+dispatch ID in the brief and [SpawnRecord](../../crates/vega-herdr/src/state.rs).
+On a missing receipt inspect pane, mail and branch before retrying. Keep uncertain slots.
+
+* Cap automatic work at **two concurrent sentinels per project** and **eight starts per UTC day**.
+* Require `tier:flagship` for flagship in [tier::Policy](../../plugins/mux/src/tier.rs).
+* Before launch require fresh [Codex headroom](../../crates/vega-herdr/src/capacity.rs)
+  of **at least 20%**. Compare unrounded `Headroom.left`. Unknown capacity blocks launch.
+
+Hold takes effect immediately. The UAC asks the sentinel to finish the current step,
+commit on its feature branch, report the SHA and wait. Show checkpoint pending until
+confirmed. Retain the claim and [park the pane](uac-role.md#keep-the-state-in-beads).
+Recheck Hold before launch, resume, merge and each push attempt, including retries in
+[push_using](../../plugins/uac/src/land.rs). Keep the [current-head gate](uac-rules.md#landing).
+Record landing evidence before closing. A duplicate start, lost Hold, exceeded limit or
+unauthorized action switches automation off. Preserve claims and notify the UAC for review.
+
+## Vega pilot
+
+Set `mode` in `steering.toml` to `off` by default. Run seven days in `preview`. Review
+the log and test the off switch. With no violations enable `live` by hand with one lane.
+Check mode before every start. Both manual stop and the kill switch persist `off` across
+restart and leave Holds in force. Report unknown when measurements are unavailable.
+
+| Measure | Calculation |
+| --- | --- |
+| Eligible to ack | Median and p95 from first eligible scan to UAC ack. Preview has no real ack. |
+| Duplicate starts | Count extra workers for the same assignment across restarts. |
+| Empty wakes | Count dispatcher wakes with no actionable work or review event on reread. |
+| Cost per landed change | Divide UAC and worker spend by distinct landed main SHAs. Report unknown for missing usage, pricing or landings. |
+
+## Implementation tasks in order
+
+1. **Publish the card and read-only Work view.** Extend [beads.rs](../../plugins/uac/src/beads.rs),
+   [UAC main](../../plugins/uac/src/main.rs), the sidebar, API files above and new
+   `plugins/post/src/steering.rs`. Verify `card set`, stale display, inbox links and two
+   reads with unchanged `last_status` in [mod tests](../../scripts/herdr-app-mods.test.mjs) and Rust.
+2. **Steer from Work.** Add `plugins/post/src/steering/store.rs`, update [post dependencies](../../plugins/post/Cargo.toml),
+   sidebar controls and PRIME. Test second click, late children, Hold precedence, Clear,
+   conflicting edits and restart with an unfinished write.
+3. **Run preview in vegad.** Wire Jobs and the three event producers above to
+   `plugins/post/src/steering/dispatch.rs`. Prove staggered ticks, immediate events,
+   identical selection in Work and zero dispatcher side effects beyond recording.
+4. **Enable guarded live dispatch.** Extend dispatch, UAC main, mux spawn, tier,
+   SpawnRecord, [landing checks](../../plugins/uac/src/land/live.rs) and land.rs.
+   Test ack replay, limits, missing receipts, Hold during checks and shutdown on violation.
+5. **Measure and open one lane.** Add `plugins/post/src/steering/metrics.rs` and report
+   the four measures in `docs/design/beads-steering-pilot.md`. Record seven preview days,
+   a successful stop drill and the one-lane result.
