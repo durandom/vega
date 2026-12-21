@@ -465,14 +465,14 @@ runtime probe, terminal input or live app operation was used.
   counts. Check `sources` for errors. The health report has a 7 s deadline and each
   requested summary has 5 s.
 - `steering.get {project, bead?}` reads the full project ID on its owner host.
-  It validates the saved local UAC checkout and Beads health, then runs a bounded
+  It validates the saved local UAC checkout and Beads health, then runs a time-bounded
   read-only Beads query. BoardV1 includes the one open tracker card, Decisions,
   Ready, Active and Held. Optional bead ID returns TicketV1, including blocked,
   closed and epic tickets. Both carry schema, revision, mode and reasons. Missing
   evidence is unknown. Slice one always reports mode off; labels cannot authorize
   dispatch. No status cursor, mail acknowledgement or model wake changes on read.
   Missing/duplicate trackers and read errors fail explicitly. Work retains its last
-  card and marks it stale after two missed 15-second refreshes. Card edit time is
+  card and marks it stale 30 seconds after the last successful scan, on render. Card edit time is
   independent of scan time; next dispatcher check is unknown in this slice.
 - `notes.list` / `notes.watch` return note rows with unread state and source
   errors. Optional project/host filters match exact values. `notes.read` and
