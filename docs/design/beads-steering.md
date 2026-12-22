@@ -14,8 +14,9 @@ is work. Run vega in preview for seven days, then enable one lane with an off sw
 
 ## Work in btui and herdr-app
 
-In the [btui fork](https://github.com/durandom/beads-tui), open Work on the owner host
-for the selected Vega project. In herdr-app, use the [sidebar mod](../../config/herdr-app/mods/vega-sidebar/main.js).
+For [Work in btui](vega-bead:vega-kpk7f.13), use the selected project on its owner host.
+The [fork task](vega-bead:vega-kpk7f.10) follows the [upstream survey](../research/beads-tui.md).
+In herdr-app, use the [sidebar mod](../../config/herdr-app/mods/vega-sidebar/main.js).
 For vega, show **Work** in the existing Board tab. Keep the `board` ID for deep links.
 Reuse `readBoard`, `boardTab` and `inCheckout`. Refresh on open, after actions and
 every 15 seconds while visible. Ignore late replies for the previous project.
@@ -56,7 +57,7 @@ Add read-only `steering.get` to the [vegad socket](../../plugins/post/src/api.rs
 [API method list](../../crates/vega-api/src/lib.rs). Pass the full project ID and optional
 bead ID. Return `BoardV1` or `TicketV1` JSON with revision, mode and reasons.
 Use [vega api call](../../vega/src/api.rs) on the owner in both clients. The sidebar
-uses `inCheckout`. btui uses the local socket and disables controls on other hosts.
+uses `inCheckout`. In btui, use the local socket and disable controls on other hosts.
 Reads never acknowledge mail or wake a model.
 
 ## Go, Hold and Clear
