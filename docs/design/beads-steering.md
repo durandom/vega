@@ -2,7 +2,7 @@
 
 ## TLDR
 
-Pin a short project update above the work list in herdr-app. The Slayer marks tasks
+Pin a short project update above the work list in btui or herdr-app. The Slayer marks tasks
 or a reviewed set of epic children Go. Hold stops starts and landing. A running
 sentinel finishes its current step, commits on its branch and waits.
 
@@ -12,9 +12,10 @@ is work. Run vega in preview for seven days, then enable one lane with an off sw
 **Guarded implementation, 2026-12-21; live activation remains manual after the pilot.** [Pilot decision](vega-bead:vega-kpk7f.2) ·
 [Research](../research/beads-factories.md#staged-proposal-for-the-slayer)
 
-## Work in the sidebar
+## Work in btui and herdr-app
 
-Extend the [sidebar mod](../../config/herdr-app/mods/vega-sidebar/main.js).
+In the [btui fork](https://github.com/durandom/beads-tui), open Work on the owner host
+for the selected Vega project. In herdr-app, use the [sidebar mod](../../config/herdr-app/mods/vega-sidebar/main.js).
 For vega, show **Work** in the existing Board tab. Keep the `board` ID for deep links.
 Reuse `readBoard`, `boardTab` and `inCheckout`. Refresh on open, after actions and
 every 15 seconds while visible. Ignore late replies for the previous project.
@@ -54,22 +55,22 @@ Show effective intent, its source and why the ticket cannot run. Missing facts r
 Add read-only `steering.get` to the [vegad socket](../../plugins/post/src/api.rs) and
 [API method list](../../crates/vega-api/src/lib.rs). Pass the full project ID and optional
 bead ID. Return `BoardV1` or `TicketV1` JSON with revision, mode and reasons.
-The mod uses [vega api call](../../vega/src/api.rs) on the owner via `inCheckout`.
-A later TUI can use the same read path. Reads never acknowledge mail or wake a model.
+Use [vega api call](../../vega/src/api.rs) on the owner in both clients. The sidebar
+uses `inCheckout`. btui uses the local socket and disables controls on other hosts.
+Reads never acknowledge mail or wake a model.
 
 ## Go, Hold and Clear
 
-Only the Slayer steers through the mod. Use the same trust as the inbox Answer button.
-The owner trusts the mod's request on its socket. This relies on agents following the
-rule. The socket alone cannot prove who clicked. Add this to [PRIME](../../.beads/PRIME.md#rules)
-when shipping the controls.
+Only the Slayer steers through Work in btui or herdr-app. The owner trusts
+requests on its socket, as for the inbox Answer button. The socket cannot
+prove who confirmed. Both clients rely on agents following [PRIME](../../.beads/PRIME.md#rules).
 
 > Agents never add, change or remove `steer:*` labels or call `steering.apply`.
-> Ask the Slayer to use Work in herdr-app.
+> Ask the Slayer to use Work in btui or herdr-app.
 
 Offer all three controls on tasks and epics. Exclude trackers and decisions.
 `steering.preview` shows the label diff, affected children, exclusions, blockers and
-running workers. On the second click `steering.apply` rechecks the revision and child
+running workers. On separate confirmation `steering.apply` rechecks the revision and child
 set. If either changed, show a fresh preview. Replace only the target's `steer:*` labels.
 
 | Action | Effect |
@@ -302,7 +303,7 @@ restart and leave Holds in force. Report unknown when measurements are unavailab
    `plugins/post/src/steering.rs`. Verify `card set`, stale display, inbox links and two
    reads with unchanged `last_status` in [mod tests](../../scripts/herdr-app-mods.test.mjs) and Rust.
 2. **Steer from Work.** Add `plugins/post/src/steering/store.rs`, update [post dependencies](../../plugins/post/Cargo.toml),
-   sidebar controls and PRIME. Test second click, late children, Hold precedence, Clear,
+   sidebar controls and PRIME. Test separate confirmation, late children, Hold precedence, Clear,
    conflicting edits and restart with an unfinished write.
 3. **Run preview in vegad.** Wire Jobs and the three event producers above to
    `plugins/post/src/steering/dispatch.rs`. Prove staggered ticks, immediate events,
